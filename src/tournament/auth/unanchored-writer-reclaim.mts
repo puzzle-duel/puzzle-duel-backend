@@ -114,13 +114,20 @@ export class PostgresUnanchoredWriterReclaim {
         return fail('WRITER_STILL_ACTIVE');
       }
 
+      // Lock the caller session so concurrent revoke/expiry cannot race the
+      // eligibility check before writer rebinding commits.
       const active = await client.query(
-        `SELECT device_id FROM tournament_auth_session
+        `SELECT device_id, revoked_at_ms, expires_at_ms
+         FROM tournament_auth_session
          WHERE session_id = $1 AND player_id = $2
-           AND revoked_at_ms IS NULL AND expires_at_ms > $3`,
-        [args.session.sessionId, args.session.playerId, now],
+         FOR UPDATE`,
+        [args.session.sessionId, args.session.playerId],
       );
-      if (active.rowCount !== 1) {
+      if (
+        active.rowCount !== 1 ||
+        active.rows[0].revoked_at_ms !== null ||
+        safeTime(active.rows[0].expires_at_ms) <= now
+      ) {
         await client.query('ROLLBACK');
         return fail('RECOVERY_NOT_ELIGIBLE');
       }

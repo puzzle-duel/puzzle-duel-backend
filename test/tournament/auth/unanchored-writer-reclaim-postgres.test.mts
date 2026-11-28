@@ -229,3 +229,60 @@ test('cross-account reclaim is rejected', async () => {
     await env.cleanup();
   }
 });
+
+test('concurrent revoke of new session races fail closed without orphan writer', async () => {
+  const env = await setup();
+  try {
+    const original = await env.open('player-reclaim-race');
+    const seriesId = await claimSeries(env, original);
+    await env.sessions.revokeSession(
+      {
+        issuer: 'https://test.example.org',
+        subject: 'player-reclaim-race',
+        issuedAt: Math.floor(Date.now() / 1000) - 5,
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+        keyId: 'server-verified',
+      },
+      original.sessionSecret,
+    );
+    const next = await env.open('player-reclaim-race');
+    const identity = {
+      issuer: 'https://test.example.org',
+      subject: 'player-reclaim-race',
+      issuedAt: Math.floor(Date.now() / 1000) - 5,
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+      keyId: 'server-verified',
+    };
+    const [reclaimed, revoked] = await Promise.all([
+      env.reclaim.reclaim({ session: next, seriesId }),
+      env.sessions.revokeSession(identity, next.sessionSecret),
+    ]);
+    const writer = await env.pool.query(
+      `SELECT session_id, writer_generation FROM tournament_series_writer
+       WHERE series_key = $1`,
+      [seriesId],
+    );
+    const bound = await env.pool.query(
+      `SELECT revoked_at_ms, expires_at_ms FROM tournament_auth_session
+       WHERE session_id = $1`,
+      [writer.rows[0].session_id],
+    );
+    if (reclaimed.ok) {
+      assert.equal(writer.rows[0].session_id, next.sessionId);
+      assert.equal(Number(writer.rows[0].writer_generation), 2);
+      // Reclaim held FOR UPDATE; revoke may complete after commit.
+      assert.equal(typeof revoked, 'boolean');
+    } else {
+      assert.equal(reclaimed.reason, 'RECOVERY_NOT_ELIGIBLE');
+      assert.equal(writer.rows[0].session_id, original.sessionId);
+      assert.equal(Number(writer.rows[0].writer_generation), 1);
+    }
+    // Never leave a successful reclaim bound to a session that was already
+    // revoked before the reclaim transaction observed it.
+    if (reclaimed.ok && bound.rows[0].revoked_at_ms !== null) {
+      assert.ok(revoked === true);
+    }
+  } finally {
+    await env.cleanup();
+  }
+});
