@@ -6,6 +6,7 @@
 import type pg from 'pg';
 import {
   championEvidenceKey,
+  countBadgeAwards,
   risingStarEvidenceKey,
   tryGrantBadgeAward,
   type AwardResult,
@@ -284,10 +285,16 @@ export const RISING_STAR_STATUS = {
     'No finalized league-promotion event source exists yet. Badge remains catalogued but not earnable.',
 };
 
+/** Advisory-lock namespace for practice badge sync (keeps unrelated players independent). */
+export const PRACTICE_BADGE_SYNC_LOCK_NS = 0x505a4436; // 'PZD6'
+
 /**
  * Record practice completions (idempotent) then derive awards.
  * Validates the entire batch before any insert. Rejects conflicting
  * duplicate completionId payloads. Completions only — no award keys.
+ *
+ * Concurrent disjoint batches for the same player are serialized with a
+ * transaction-scoped advisory lock acquired before any evidence read/write.
  */
 export async function recordPracticeCompletionsAndEvaluate(
   pool: pg.Pool,
@@ -295,8 +302,12 @@ export async function recordPracticeCompletionsAndEvaluate(
   rawCompletions: unknown,
 ): Promise<{
   insertedCompletions: number;
+  completionDuplicates: number;
   awardsGranted: number;
   duplicatesPrevented: number;
+  practiceMasterNewlyGranted: number;
+  practiceMasterEarnedCount: number;
+  lifetimeCompletionCount: number;
   remainingAccepted: boolean;
 }> {
   if (!Array.isArray(rawCompletions)) {
@@ -344,10 +355,19 @@ export async function recordPracticeCompletionsAndEvaluate(
 
   const client = await pool.connect();
   let insertedCompletions = 0;
+  let completionDuplicates = 0;
   let awardsGranted = 0;
   let duplicatesPrevented = 0;
+  let practiceMasterNewlyGranted = 0;
+  let practiceMasterEarnedCount = 0;
+  let lifetimeCompletionCount = 0;
   try {
     await client.query('BEGIN');
+    // Serialize same-player sync before any evidence read/insert.
+    await client.query(
+      'SELECT pg_advisory_xact_lock($1::int, hashtext($2::text))',
+      [PRACTICE_BADGE_SYNC_LOCK_NS, playerId],
+    );
     for (const input of validated) {
       const existing = await client.query<{
         utc_date: string;
@@ -366,6 +386,7 @@ export async function recordPracticeCompletionsAndEvaluate(
         ) {
           throw new Error('MALFORMED_REQUEST');
         }
+        completionDuplicates += 1;
         continue;
       }
       const insert = await client.query(
@@ -385,26 +406,39 @@ export async function recordPracticeCompletionsAndEvaluate(
           input.generatorVersion,
         ],
       );
-      if ((insert.rowCount ?? 0) > 0) insertedCompletions += 1;
+      if ((insert.rowCount ?? 0) > 0) {
+        insertedCompletions += 1;
+      } else {
+        // Concurrent insert won the PK race after our miss — treat as duplicate.
+        completionDuplicates += 1;
+      }
     }
 
     const countRes = await client.query<{ c: string | number }>(
       `SELECT count(*)::int AS c FROM player_practice_completion WHERE player_id = $1`,
       [playerId],
     );
-    const totalCompletions = Number(countRes.rows[0]?.c ?? 0);
+    lifetimeCompletionCount = Number(countRes.rows[0]?.c ?? 0);
     for (const award of await evaluatePracticeMasterMilestones(
       client,
       playerId,
-      totalCompletions,
+      lifetimeCompletionCount,
     )) {
-      if (award.granted) awardsGranted += 1;
+      if (award.granted) {
+        awardsGranted += 1;
+        practiceMasterNewlyGranted += 1;
+      }
       if (award.duplicatePrevented) duplicatesPrevented += 1;
     }
     for (const award of await reconcileLoyaltyAndUnstoppable(client, playerId)) {
       if (award.granted) awardsGranted += 1;
       if (award.duplicatePrevented) duplicatesPrevented += 1;
     }
+    practiceMasterEarnedCount = await countBadgeAwards(
+      client,
+      playerId,
+      'practice_master',
+    );
     await client.query('COMMIT');
   } catch (err) {
     try {
@@ -419,8 +453,12 @@ export async function recordPracticeCompletionsAndEvaluate(
 
   return {
     insertedCompletions,
+    completionDuplicates,
     awardsGranted,
     duplicatesPrevented,
+    practiceMasterNewlyGranted,
+    practiceMasterEarnedCount,
+    lifetimeCompletionCount,
     remainingAccepted: true,
   };
 }

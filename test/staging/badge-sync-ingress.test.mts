@@ -163,30 +163,35 @@ describePg('staging ingress practice badge sync forwarding', async (t) => {
   const now = Math.floor(Date.now() / 1000);
   const verifiedPlayerId = randomUUID();
   const verifiedPlayerBId = randomUUID();
+  const verifiedPlayerCId = randomUUID();
   const guestPlayerId = randomUUID();
   const verifiedFamilyId = randomUUID();
   const verifiedFamilyBId = randomUUID();
+  const verifiedFamilyCId = randomUUID();
   const guestFamilyId = randomUUID();
 
   await pool.query(
     `INSERT INTO public.pzd_guest_accounts (player_id, account_class)
-     VALUES ($1, 'verified'), ($2, 'verified'), ($3, 'guest')`,
-    [verifiedPlayerId, verifiedPlayerBId, guestPlayerId],
+     VALUES ($1, 'verified'), ($2, 'verified'), ($3, 'verified'), ($4, 'guest')`,
+    [verifiedPlayerId, verifiedPlayerBId, verifiedPlayerCId, guestPlayerId],
   );
   await pool.query(
-    `INSERT INTO public.pzd_guest_families (family_id, player_id) VALUES ($1, $2), ($3, $4), ($5, $6)`,
+    `INSERT INTO public.pzd_guest_families (family_id, player_id)
+     VALUES ($1, $2), ($3, $4), ($5, $6), ($7, $8)`,
     [
       verifiedFamilyId, verifiedPlayerId,
       verifiedFamilyBId, verifiedPlayerBId,
+      verifiedFamilyCId, verifiedPlayerCId,
       guestFamilyId, guestPlayerId,
     ],
   );
   await pool.query(
     `INSERT INTO public.pzd_guest_refresh (token_digest, family_id, player_id, expires_at)
-     VALUES ($1, $2, $3, $4), ($5, $6, $7, $4), ($8, $9, $10, $4)`,
+     VALUES ($1, $2, $3, $4), ($5, $6, $7, $4), ($8, $9, $10, $4), ($11, $12, $13, $4)`,
     [
       'b'.repeat(64), verifiedFamilyId, verifiedPlayerId, new Date(Date.now() + 86_400_000),
       'c'.repeat(64), verifiedFamilyBId, verifiedPlayerBId,
+      'e'.repeat(64), verifiedFamilyCId, verifiedPlayerCId,
       'd'.repeat(64), guestFamilyId, guestPlayerId,
     ],
   );
@@ -204,6 +209,7 @@ describePg('staging ingress practice badge sync forwarding', async (t) => {
   const sessions = new PostgresVerifiedIdentitySessionStore(pool);
   await sessions.migrate();
 
+  const diagnosticSinkLines: string[] = [];
   const tournamentHandler = createTournamentHttpHandler({
     verifier: stagingVerifier,
     sessions,
@@ -216,6 +222,9 @@ describePg('staging ingress practice badge sync forwarding', async (t) => {
     pool,
     rankedHttpGate: explicitTestRankedHttpGateConfig(),
     actualRuntimeEnv: { NODE_ENV: 'test' } as NodeJS.ProcessEnv,
+    diagnosticSink: (line) => {
+      diagnosticSinkLines.push(line);
+    },
     gameplayForSession: () => {
       throw new Error('gameplay_not_used');
     },
@@ -266,6 +275,14 @@ describePg('staging ingress practice badge sync forwarding', async (t) => {
     sub: verifiedPlayerBId,
     accountType: 'verified',
     familyId: verifiedFamilyBId,
+    now,
+  });
+  const verifiedBearerC = () => mintStagingAccess({
+    privateKey: pair.privateKey,
+    kid,
+    sub: verifiedPlayerCId,
+    accountType: 'verified',
+    familyId: verifiedFamilyCId,
     now,
   });
   const guestBearer = () => mintStagingAccess({
@@ -442,6 +459,61 @@ describePg('staging ingress practice badge sync forwarding', async (t) => {
     assert.equal(b.status, 200);
     assert.equal(await practiceMasterCount(player), 1);
     assert.equal(await completionCount(player), 15);
+  });
+
+  await t.test('concurrent disjoint ninth+tenth completions award Practice Master once', async () => {
+    const player = verifiedPlayerCId;
+    const bearer = verifiedBearerC();
+    const seed = await postSync(bearer, batch('lock-seed', 8, '2026-06-01'));
+    assert.equal(seed.status, 200);
+    assert.equal(await completionCount(player), 8);
+    assert.equal(await practiceMasterCount(player), 0);
+
+    const ninth = completion('lock-9', '2026-06-09');
+    const tenth = completion('lock-10', '2026-06-10');
+    const [r9, r10] = await Promise.all([
+      postSync(bearer, [ninth]),
+      postSync(bearer, [tenth]),
+    ]);
+    assert.equal(r9.status, 200);
+    assert.equal(r10.status, 200);
+    assert.equal(await completionCount(player), 10);
+    assert.equal(await practiceMasterCount(player), 1);
+    assert.equal(
+      (r9.body.insertedCompletions as number) + (r10.body.insertedCompletions as number),
+      2,
+    );
+  });
+
+  await t.test('centralized diagnostic sink records badge sync events without PII', async () => {
+    diagnosticSinkLines.length = 0;
+    const res = await postSync(verifiedBearerC(), []);
+    assert.equal(res.status, 200);
+    assert.ok(diagnosticSinkLines.length >= 2);
+    const parsed = diagnosticSinkLines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    const codes = new Set(parsed.map((e) => e.code));
+    assert.ok(codes.has('badge_sync_received'));
+    assert.ok(codes.has('badge_sync_completed'));
+    for (const event of parsed) {
+      assert.equal('playerId' in event, false);
+      assert.equal('completionId' in event, false);
+      assert.equal(event.requestId, 'a'.repeat(32));
+    }
+    // Inspector allowlist must include these codes (workflow regression).
+    const inspector = readFileSync(
+      join(root, '.github/workflows/staging-diagnostic-status.yml'),
+      'utf8',
+    );
+    for (const code of [
+      'badge_sync_received',
+      'badge_sync_completed',
+      'badge_sync_failed',
+      'practice_completion_persisted',
+      'practice_master_awarded',
+    ]) {
+      assert.match(inspector, new RegExp(`\\b${code}\\b`));
+    }
+    assert.match(inspector, /Practice badge sync operations/);
   });
 
   await t.test('account A cannot mutate or read account B evidence', async () => {

@@ -179,24 +179,28 @@ jobs:
           node --experimental-strip-types --test test/tournament/uat/utc-daily-manifest.test.mts
           npm run test:uat
       - name: PZD-56 badge catalogue, sync negatives, and PostgreSQL awards
-        env:
-          PZD_TEST_DATABASE_URL: postgresql://pzd:pzd@127.0.0.1:55432/pzd_ci
         run: |
           node --input-type=module -e "
             import pg from 'pg';
             const admin = new pg.Pool({connectionString:'postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress'});
             try {
-              await admin.query(\"SELECT 1 FROM pg_database WHERE datname='pzd_ci'\").then(async (r) => {
-                if (r.rowCount === 0) await admin.query('CREATE DATABASE pzd_ci');
-              });
+              for (const name of ['pzd_ci', 'pzd_badge_awards_test', 'pzd_badge_ingress_test']) {
+                const r = await admin.query('SELECT 1 FROM pg_database WHERE datname=\$1', [name]);
+                if (r.rowCount === 0) await admin.query('CREATE DATABASE ' + name);
+              }
             } finally { await admin.end(); }
           "
+          # Non-PG unit suites (no shared DB contention).
           node --experimental-strip-types --test \
             test/tournament/badges/badge-catalogue.test.mts \
             test/tournament/badges/badge-sync-negative.test.mts \
-            test/tournament/badges/badge-awards-pg.test.mts \
-            test/staging/badge-sync-ingress.test.mts \
+            test/tournament/badges/badge-sync-diagnostics.test.mts \
             test/staging/staging-profile-route-contract.test.mts
+          # Isolated PG DBs — never share destructive fixture teardown across suites.
+          PZD_TEST_DATABASE_URL=postgresql://pzd:pzd@127.0.0.1:55432/pzd_badge_awards_test \
+            node --experimental-strip-types --test test/tournament/badges/badge-awards-pg.test.mts
+          PZD_TEST_DATABASE_URL=postgresql://pzd:pzd@127.0.0.1:55432/pzd_badge_ingress_test \
+            node --experimental-strip-types --test test/staging/badge-sync-ingress.test.mts
 
   # Job 135081089978 and 135115620690 were cancelled by the annotation
   # "maximum execution time of 20m0s" while this step was still open.

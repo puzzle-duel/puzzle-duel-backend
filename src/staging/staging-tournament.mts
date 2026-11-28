@@ -58,7 +58,13 @@ export async function assertStagingRecoverySchemaReady(pool: pg.Pool): Promise<v
   }
 }
 
-export async function createStagingTournamentHandler(pool: pg.Pool, privateKey: KeyObject, kid: string, provenanceKey: string) {
+export async function createStagingTournamentHandler(
+  pool: pg.Pool,
+  privateKey: KeyObject,
+  kid: string,
+  provenanceKey: string,
+  options?: { diagnosticSink?: (line: string) => void },
+) {
   if (process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'prod') {
     throw new Error('Production process may not mount staging ranked routes');
   }
@@ -94,6 +100,7 @@ export async function createStagingTournamentHandler(pool: pg.Pool, privateKey: 
   const diagnosticFiles = new StagingDiagnosticReportFiles();
   return createTournamentHttpHandler({
     diagnosticReportPersist: (reportId, events) => diagnosticFiles.save(reportId, events),
+    ...(options?.diagnosticSink ? { diagnosticSink: options.diagnosticSink } : {}),
     verifier, sessions, claims, writers, fence, pool, provenanceKey,
     ...(recovery ? { sameDeviceRecovery: recovery } : {}),
     unanchoredWriterReclaim,

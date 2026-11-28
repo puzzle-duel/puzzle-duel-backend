@@ -41,10 +41,10 @@ import {
   syncPracticePersonalRecords,
 } from '../results/player-personal-records.mts';
 import { recordPracticeCompletionsAndEvaluate } from '../badges/badge-evaluators.mts';
-import { countBadgeAwards } from '../badges/badge-awards.mts';
 import {
   buildBadgeSyncDiagnostic,
   emitBadgeSyncDiagnostic,
+  type BadgeSyncDiagnostic,
 } from '../badges/badge-sync-diagnostics.mts';
 import {
   RANKED_HTTP_DISABLED_ERROR,
@@ -178,6 +178,11 @@ export interface TournamentHttpDeps {
   provenanceKey?: string;
   /** Staging-only durable persistence hook for validated diagnostic events. */
   diagnosticReportPersist?: (reportId: string, events: readonly unknown[]) => void;
+  /**
+   * Staging centralized diagnostic sink (same file as http_completed).
+   * Non-fatal: write failures must never fail the HTTP response.
+   */
+  diagnosticSink?: (line: string) => void;
   rankedHttpGate?: RankedHttpGateConfig;
   /**
    * Optional injected runtime env that may ONLY tighten denial (P0-FG02).
@@ -317,9 +322,18 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           const requestIdHeader = res.getHeader('x-request-id');
           const requestId =
             typeof requestIdHeader === 'string' ? requestIdHeader : undefined;
+          const emitSyncDiag = (event: BadgeSyncDiagnostic): void => {
+            try {
+              emitBadgeSyncDiagnostic(event, (line) => {
+                if (deps.diagnosticSink) deps.diagnosticSink(line);
+              });
+            } catch {
+              // Diagnostic I/O must never fail a committed sync response.
+            }
+          };
           const raw = await readBody(req);
           if (!raw) {
-            emitBadgeSyncDiagnostic(buildBadgeSyncDiagnostic('badge_sync_failed', {
+            emitSyncDiag(buildBadgeSyncDiagnostic('badge_sync_failed', {
               requestId,
               httpStatus: 400,
               durationMs: Number(process.hrtime.bigint() - syncStarted) / 1_000_000,
@@ -331,7 +345,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           let payload: unknown;
           try { payload = JSON.parse(raw.toString('utf8')); }
           catch {
-            emitBadgeSyncDiagnostic(buildBadgeSyncDiagnostic('badge_sync_failed', {
+            emitSyncDiag(buildBadgeSyncDiagnostic('badge_sync_failed', {
               requestId,
               httpStatus: 400,
               durationMs: Number(process.hrtime.bigint() - syncStarted) / 1_000_000,
@@ -347,7 +361,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           )
             ? ((payload as { completions: unknown[] }).completions.length)
             : undefined;
-          emitBadgeSyncDiagnostic(buildBadgeSyncDiagnostic('badge_sync_received', {
+          emitSyncDiag(buildBadgeSyncDiagnostic('badge_sync_received', {
             requestId,
             submittedCount,
           }));
@@ -358,27 +372,27 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
               payload,
             );
             const durationMs = Number(process.hrtime.bigint() - syncStarted) / 1_000_000;
-            emitBadgeSyncDiagnostic(buildBadgeSyncDiagnostic('practice_completion_persisted', {
+            emitSyncDiag(buildBadgeSyncDiagnostic('practice_completion_persisted', {
               requestId,
               acceptedCount: syncResult.insertedCompletions,
-              duplicateCount: syncResult.duplicatesPrevented,
+              duplicateCount: syncResult.completionDuplicates,
               lifetimeCompletionCount: syncResult.lifetimeCompletionCount,
             }));
             if (syncResult.practiceMasterNewlyGranted > 0) {
-              emitBadgeSyncDiagnostic(buildBadgeSyncDiagnostic('practice_master_awarded', {
+              emitSyncDiag(buildBadgeSyncDiagnostic('practice_master_awarded', {
                 requestId,
                 newlyAwardedMilestoneCount: syncResult.practiceMasterNewlyGranted,
                 practiceMasterEarnedCount: syncResult.practiceMasterEarnedCount,
               }));
             }
-            emitBadgeSyncDiagnostic(buildBadgeSyncDiagnostic('badge_sync_completed', {
+            emitSyncDiag(buildBadgeSyncDiagnostic('badge_sync_completed', {
               requestId,
               submittedCount,
               acceptedCount: syncResult.insertedCompletions,
-              duplicateCount: syncResult.duplicatesPrevented,
+              duplicateCount: syncResult.completionDuplicates,
               lifetimeCompletionCount: syncResult.lifetimeCompletionCount,
               practiceMasterEarnedCount: syncResult.practiceMasterEarnedCount,
-              newlyAwardedMilestoneCount: syncResult.awardsGranted,
+              newlyAwardedMilestoneCount: syncResult.practiceMasterNewlyGranted,
               httpStatus: 200,
               durationMs,
             }));
@@ -411,7 +425,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
               code === 'INVALID_COMPLETED_AT_MS'
                 ? 400
                 : 503;
-            emitBadgeSyncDiagnostic(buildBadgeSyncDiagnostic('badge_sync_failed', {
+            emitSyncDiag(buildBadgeSyncDiagnostic('badge_sync_failed', {
               requestId,
               submittedCount,
               httpStatus: status,
@@ -969,6 +983,7 @@ async function practiceBadgeSchemaReady(pool: pg.Pool): Promise<boolean> {
  * Server derives Loyalty / Practice Master / Unstoppable.
  * Never accepts client award keys. Not cryptographically trustworthy.
  * Tournament Guru is evaluated on authoritative tournament completion, not here.
+ * Milestone counts come from the committed transaction result — never racing before/after queries.
  */
 async function syncPracticeBadgeEvidence(
   pool: pg.Pool,
@@ -979,6 +994,7 @@ async function syncPracticeBadgeEvidence(
   insertedCompletions: number;
   awardsGranted: number;
   duplicatesPrevented: number;
+  completionDuplicates: number;
   lifetimeCompletionCount: number;
   practiceMasterEarnedCount: number;
   practiceMasterNewlyGranted: number;
@@ -997,28 +1013,20 @@ async function syncPracticeBadgeEvidence(
   if (!('completions' in body)) {
     throw new Error('MALFORMED_REQUEST');
   }
-  const practiceMasterBefore = await countBadgeAwards(pool, playerId, 'practice_master');
   const result = await recordPracticeCompletionsAndEvaluate(
     pool,
     playerId,
     body.completions,
   );
-  const lifetime = await pool.query<{ c: string | number }>(
-    `SELECT count(*)::int AS c FROM player_practice_completion WHERE player_id = $1`,
-    [playerId],
-  );
-  const practiceMasterEarnedCount = await countBadgeAwards(pool, playerId, 'practice_master');
   return {
     ok: true,
     insertedCompletions: result.insertedCompletions,
     awardsGranted: result.awardsGranted,
     duplicatesPrevented: result.duplicatesPrevented,
-    lifetimeCompletionCount: Number(lifetime.rows[0]?.c ?? 0),
-    practiceMasterEarnedCount,
-    practiceMasterNewlyGranted: Math.max(
-      0,
-      practiceMasterEarnedCount - practiceMasterBefore,
-    ),
+    completionDuplicates: result.completionDuplicates,
+    lifetimeCompletionCount: result.lifetimeCompletionCount,
+    practiceMasterEarnedCount: result.practiceMasterEarnedCount,
+    practiceMasterNewlyGranted: result.practiceMasterNewlyGranted,
   };
 }
 

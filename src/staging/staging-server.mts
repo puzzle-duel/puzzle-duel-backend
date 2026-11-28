@@ -184,7 +184,13 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
       }
       if (env.PZD_STAGING_TOURNAMENT_ENABLED === 'true') {
         const provenanceKey = env.PZD_F2B_PROVENANCE_KEY ?? '';
-        const rankedHandler = await createStagingTournamentHandler(pool, privateKey, config.keyId!, provenanceKey);
+        const rankedHandler = await createStagingTournamentHandler(
+          pool,
+          privateKey,
+          config.keyId!,
+          provenanceKey,
+          { diagnosticSink: appendStagingDiagnostic },
+        );
         tournamentHandler = async (req, res) => {
           let identity;
           try { identity = verifier.verifyAuthorizationHeader(req.headers.authorization); }
