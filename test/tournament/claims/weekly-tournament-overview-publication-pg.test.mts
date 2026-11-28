@@ -2,9 +2,12 @@
  * PZD-55 calendar 503 hotfix — fail-first against canonical F2-A publication schema.
  *
  * Proves SQLSTATE 42703 for the old `comp.all_score` reference, then verifies
- * loadWeeklyTournamentOverview reads published ALL category BIGINT scores,
- * on-time/late badges, in-progress board counts, guest privacy, and no claim
- * mutation. Requires real PostgreSQL (PZD_INGRESS_DATABASE_URL); no mock path.
+ * loadWeeklyTournamentOverview under the pzd_app_runtime role reads published
+ * ALL category BIGINT scores, on-time/late badges, in-progress board counts,
+ * guest privacy, and no claim mutation.
+ *
+ * Requires real PostgreSQL (PZD_INGRESS_DATABASE_URL); no mock path.
+ * Intentionally broken SQL lives only in this test file.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -17,10 +20,7 @@ import pg from 'pg';
 import { PinnedRs256JwtVerifier } from '../../../src/tournament/auth/pinned-jwt-verifier.mts';
 import { PostgresVerifiedIdentitySessionStore } from '../../../src/tournament/auth/postgres-verified-sessions.mts';
 import { AtomicDailyClaimBootstrap } from '../../../src/tournament/claims/atomic-claim-bootstrap.mts';
-import {
-  BROKEN_WEEKLY_OVERVIEW_ALL_SCORE_SQL,
-  loadWeeklyTournamentOverview,
-} from '../../../src/tournament/claims/weekly-tournament-overview.mts';
+import { loadWeeklyTournamentOverview } from '../../../src/tournament/claims/weekly-tournament-overview.mts';
 import {
   digestManifestPayload,
   PinnedManifestRegistry,
@@ -36,6 +36,7 @@ import { TRUSTED_GAMEPLAY_DDL } from '../../../src/tournament/adjudication/postg
 
 const url = process.env.PZD_INGRESS_DATABASE_URL;
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROLE_PASSWORD = 'pzd55-calendar-runtime-test';
 const fixture = JSON.parse(
   readFileSync(
     join(
@@ -45,6 +46,26 @@ const fixture = JSON.parse(
     'utf8',
   ),
 );
+
+/** Staging defect shape — never import from production modules. */
+const BROKEN_WEEKLY_OVERVIEW_ALL_SCORE_SQL = `
+SELECT
+  c.series_id::text AS series_id,
+  to_char(c.original_utc_date, 'YYYY-MM-DD') AS original_utc_date,
+  comp.all_score
+FROM tournament_daily_claim c
+LEFT JOIN tournament_daily_series_completion comp ON comp.series_id = c.series_id
+WHERE c.player_id = $1
+  AND c.original_utc_date >= $2::date
+  AND c.original_utc_date <= $3::date
+`;
+
+function roleUrl(role: string): string {
+  const parsed = new URL(url!);
+  parsed.username = role;
+  parsed.password = ROLE_PASSWORD;
+  return parsed.toString();
+}
 
 function buildManifest() {
   const subgames = [1, 2, 3, 4, 5, 6].map((ordinal) => ({
@@ -81,23 +102,30 @@ async function assertSqlState42703(
 }
 
 describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
-  it('fail-first: old all_score column fails; fixed query returns published ALL scores', async (t) => {
+  it('fail-first: old all_score column fails; runtime role returns published ALL scores', async (t) => {
     if (!url) {
       t.skip('PZD_INGRESS_DATABASE_URL required — no mock acceptance');
       return;
     }
-    const pool = new pg.Pool({ connectionString: url, max: 8 });
+    const adminPool = new pg.Pool({ connectionString: url, max: 8 });
     const { registry, digest } = buildManifest();
+    let runtimePool: pg.Pool | null = null;
     try {
-      await pool.query(F2A_PUBLICATION_DROP_DDL);
-      await pool.query('DROP TABLE IF EXISTS authoritative_game_snapshot CASCADE');
-      await pool.query('DROP TABLE IF EXISTS accepted_move_ledger CASCADE');
-      await pool.query('DROP TABLE IF EXISTS trusted_challenge_binding CASCADE');
-      await pool.query('DROP TABLE IF EXISTS series_fence_state CASCADE');
-      await pool.query('DROP TABLE IF EXISTS tournament_series_writer CASCADE');
-      await pool.query('DROP TABLE IF EXISTS tournament_daily_claim CASCADE');
-      await pool.query('DROP TABLE IF EXISTS tournament_auth_session CASCADE');
-      await pool.query('DROP TABLE IF EXISTS tournament_verified_identity CASCADE');
+      await adminPool.query(F2A_PUBLICATION_DROP_DDL);
+      await adminPool.query('DROP TABLE IF EXISTS authoritative_game_snapshot CASCADE');
+      await adminPool.query('DROP TABLE IF EXISTS accepted_move_ledger CASCADE');
+      await adminPool.query('DROP TABLE IF EXISTS trusted_challenge_binding CASCADE');
+      await adminPool.query('DROP TABLE IF EXISTS series_fence_state CASCADE');
+      await adminPool.query('DROP TABLE IF EXISTS tournament_series_writer CASCADE');
+      await adminPool.query('DROP TABLE IF EXISTS tournament_daily_claim CASCADE');
+      await adminPool.query('DROP TABLE IF EXISTS tournament_auth_session CASCADE');
+      await adminPool.query('DROP TABLE IF EXISTS tournament_verified_identity CASCADE');
+      await adminPool.query(`
+        DO $$ BEGIN
+          CREATE ROLE pzd_app_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+        EXCEPTION WHEN duplicate_object THEN NULL;
+        END $$;
+      `);
 
       const pair = generateKeyPairSync('rsa', { modulusLength: 2048 });
       const issuer = 'https://issuer.example.test';
@@ -140,15 +168,15 @@ describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
         );
       }
 
-      const sessions = new PostgresVerifiedIdentitySessionStore(pool);
+      const sessions = new PostgresVerifiedIdentitySessionStore(adminPool);
       await sessions.migrate();
-      const claims = new AtomicDailyClaimBootstrap(pool, registry);
+      const claims = new AtomicDailyClaimBootstrap(adminPool, registry);
       await claims.migrate();
-      await migrateF2APublicationSchema(pool);
-      await pool.query(TRUSTED_GAMEPLAY_DDL);
+      await migrateF2APublicationSchema(adminPool);
+      await adminPool.query(TRUSTED_GAMEPLAY_DDL);
 
       // Canonical migration must not invent all_score on completion.
-      const cols = await pool.query(
+      const cols = await adminPool.query(
         `SELECT column_name
          FROM information_schema.columns
          WHERE table_schema = 'public'
@@ -164,6 +192,28 @@ describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
         'fixture must exercise result_category relation',
       );
 
+      await adminPool.query('GRANT USAGE ON SCHEMA public TO pzd_app_runtime');
+      for (const table of [
+        'tournament_daily_claim',
+        'tournament_auth_session',
+        'tournament_verified_identity',
+        'tournament_daily_series_completion',
+        'tournament_daily_result_category',
+        'tournament_on_time_badge',
+        'authoritative_game_snapshot',
+      ]) {
+        await adminPool.query(
+          `GRANT SELECT ON public.${table} TO pzd_app_runtime`,
+        );
+      }
+      await adminPool.query(
+        `ALTER ROLE pzd_app_runtime LOGIN PASSWORD '${ROLE_PASSWORD}'`,
+      );
+      runtimePool = new pg.Pool({
+        connectionString: roleUrl('pzd_app_runtime'),
+        max: 4,
+      });
+
       const opened = await sessions.openAfterVerifiedJwt(
         identity('calendar-publication-player'),
       );
@@ -174,7 +224,7 @@ describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
         expiresAtMs: opened.expiresAtMs,
       };
 
-      const nowRes = await pool.query(
+      const nowRes = await adminPool.query(
         `SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS ms`,
       );
       const nowMs = Number(nowRes.rows[0].ms);
@@ -182,12 +232,11 @@ describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
       const weekStartMs = utcWeekMondayMs(todayMs);
       const today = formatUtcDate(todayMs);
       const monday = formatUtcDate(weekStartMs);
-      const tuesday = formatUtcDate(weekStartMs + 86_400_000);
-      const wednesday = formatUtcDate(weekStartMs + 2 * 86_400_000);
-
-      if (today <= wednesday) {
-        t.skip(`active week too early for publication fixture (today=${today})`);
-        return;
+      // Relative offsets within the active UTC week — never weekday-gated skips.
+      const pastDates: string[] = [];
+      for (let i = 0; i < 7; i++) {
+        const d = formatUtcDate(weekStartMs + i * 86_400_000);
+        if (d < today) pastDates.push(d);
       }
 
       async function completeDay(args: {
@@ -202,11 +251,11 @@ describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
         assert.equal(claimed.ok, true, `claim ${args.date}`);
         if (!claimed.ok) throw new Error('claim failed');
         const seriesId = claimed.claim.seriesId;
-        await pool.query(
+        await adminPool.query(
           `UPDATE tournament_daily_claim SET status = 'COMPLETED' WHERE series_id = $1`,
           [seriesId],
         );
-        await pool.query(
+        await adminPool.query(
           `INSERT INTO tournament_daily_series_completion (
              series_id, player_id, original_utc_date, claim_started_at_ms,
              completed_at_ms, manifest_digest, publication_idempotency_key, revision
@@ -230,13 +279,13 @@ describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
                 : category === 'MEDIUM'
                   ? 2000
                   : 3000;
-          await pool.query(
+          await adminPool.query(
             `INSERT INTO tournament_daily_result_category (series_id, category, score)
              VALUES ($1, $2, $3)`,
             [seriesId, category, score],
           );
         }
-        await pool.query(
+        await adminPool.query(
           `INSERT INTO tournament_on_time_badge (
              series_id, awarded, claim_started_at_ms, original_utc_date
            ) VALUES ($1,$2,$3,$4::date)`,
@@ -245,38 +294,44 @@ describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
         return seriesId;
       }
 
-      const wedScore = 10_600;
-      await completeDay({ date: wednesday, allScore: wedScore, onTime: true });
-      // Late completed Tuesday with distinct ALL score.
-      if (tuesday < today) {
-        await completeDay({ date: tuesday, allScore: 8_000, onTime: false });
+      const todayScore = 10_600;
+      await completeDay({ date: today, allScore: todayScore, onTime: true });
+
+      // Late completion on the most recent past day when the week has one.
+      if (pastDates.length >= 1) {
+        await completeDay({
+          date: pastDates[pastDates.length - 1]!,
+          allScore: 8_000,
+          onTime: false,
+        });
       }
 
-      // In-progress Monday: 3 ended boards owned by this player.
-      let mondaySeries: string | null = null;
-      if (monday < today) {
-        const mon = await claims.claimAndBootstrap({
+      // In-progress on an earlier past day (or leave unplayed when only one past).
+      let progressDate: string | null = null;
+      let progressSeries: string | null = null;
+      if (pastDates.length >= 2) {
+        progressDate = pastDates[0]!;
+        const prog = await claims.claimAndBootstrap({
           session,
-          originalUtcDate: monday,
+          originalUtcDate: progressDate,
         });
-        assert.equal(mon.ok, true);
-        if (!mon.ok) return;
-        mondaySeries = mon.claim.seriesId;
-        // Claim bootstrap may already seed snapshots — mark three as ended.
-        await pool.query(
+        assert.equal(prog.ok, true);
+        if (!prog.ok) throw new Error('progress claim failed');
+        progressSeries = prog.claim.seriesId;
+        await adminPool.query(
           `DELETE FROM authoritative_game_snapshot
            WHERE series_key = $1 AND player_id = $2`,
-          [mondaySeries, session.playerId],
+          [progressSeries, session.playerId],
         );
         for (const ordinal of [1, 2, 3]) {
-          await pool.query(
+          await adminPool.query(
             `INSERT INTO authoritative_game_snapshot (
                series_key, player_id, subgame_ordinal, challenge_id,
                board_revision, move_cursor, state_hash, score, status,
                terminal_reason, state_json, ledger_admission_seq, writer_generation
              ) VALUES ($1,$2,$3,$4,1,1,$5,10,'ended','cleared','{}'::jsonb,1,1)`,
             [
-              mondaySeries,
+              progressSeries,
               session.playerId,
               ordinal,
               `chal-${ordinal}`,
@@ -285,31 +340,40 @@ describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
           );
         }
         // Foreign-player snapshot must not inflate board count.
-        await pool.query(
+        await adminPool.query(
           `INSERT INTO authoritative_game_snapshot (
              series_key, player_id, subgame_ordinal, challenge_id,
              board_revision, move_cursor, state_hash, score, status,
              terminal_reason, state_json, ledger_admission_seq, writer_generation
            ) VALUES ($1,$2,4,$3,1,1,$4,10,'ended','cleared','{}'::jsonb,1,1)
            ON CONFLICT DO NOTHING`,
-          [mondaySeries, 'other-player', 'chal-4', 'b'.repeat(64)],
+          [progressSeries, 'other-player', 'chal-4', 'b'.repeat(64)],
         );
       }
 
-      // 1) Old query reproduces incompatible-schema failure.
-      await assertSqlState42703(pool, BROKEN_WEEKLY_OVERVIEW_ALL_SCORE_SQL, [
+      // Leave one past day unclaimed when the week has room.
+      const claimedPast = new Set(
+        [
+          pastDates.length >= 1 ? pastDates[pastDates.length - 1] : null,
+          progressDate,
+        ].filter(Boolean),
+      );
+      const unplayedPast = pastDates.find((d) => !claimedPast.has(d)) ?? null;
+
+      // 1) Old query reproduces incompatible-schema failure (never skipped).
+      await assertSqlState42703(runtimePool, BROKEN_WEEKLY_OVERVIEW_ALL_SCORE_SQL, [
         session.playerId,
         monday,
         today,
       ]);
 
-      const claimCountBefore = await pool.query(
+      const claimCountBefore = await adminPool.query(
         `SELECT count(*)::int AS n FROM tournament_daily_claim WHERE player_id = $1`,
         [session.playerId],
       );
 
-      // 2–8) Fixed overview against full publication schema.
-      const overview = await loadWeeklyTournamentOverview(pool, {
+      // 2–8) Fixed overview under runtime role against full publication schema.
+      const overview = await loadWeeklyTournamentOverview(runtimePool, {
         playerId: session.playerId,
         accountScoped: true,
       });
@@ -317,40 +381,39 @@ describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
       assert.equal(overview.accountScoped, true);
 
       const byDate = Object.fromEntries(overview.days.map((d) => [d.date, d]));
-      const wed = byDate[wednesday];
-      assert.ok(wed);
-      assert.equal(wed.status, 'COMPLETED');
-      assert.equal(wed.verifiedScore, wedScore);
-      assert.equal(wed.completionTiming, 'ON_TIME');
-      assert.equal(wed.canViewResults, true);
-      assert.equal(wed.canStart, false);
+      const todayDay = byDate[today];
+      assert.ok(todayDay);
+      assert.equal(todayDay.status, 'COMPLETED');
+      assert.equal(todayDay.verifiedScore, todayScore);
+      assert.equal(todayDay.completionTiming, 'ON_TIME');
+      assert.equal(todayDay.canViewResults, true);
+      assert.equal(todayDay.canStart, false);
 
-      if (tuesday < today) {
-        const tue = byDate[tuesday];
-        assert.ok(tue);
-        assert.equal(tue.status, 'COMPLETED');
-        assert.equal(tue.verifiedScore, 8_000);
-        assert.equal(tue.completionTiming, 'LATE');
+      if (pastDates.length >= 1) {
+        const lateDate = pastDates[pastDates.length - 1]!;
+        const lateDay = byDate[lateDate];
+        assert.ok(lateDay);
+        assert.equal(lateDay.status, 'COMPLETED');
+        assert.equal(lateDay.verifiedScore, 8_000);
+        assert.equal(lateDay.completionTiming, 'LATE');
       }
 
-      // Unplayed past day remains startable (Thu if before today and unclaimed).
-      const thursday = formatUtcDate(weekStartMs + 3 * 86_400_000);
-      if (thursday < today && !byDate[thursday]?.seriesId) {
-        assert.equal(byDate[thursday]?.status, 'AVAILABLE_PAST');
-        assert.equal(byDate[thursday]?.canStart, true);
-        assert.equal(byDate[thursday]?.verifiedScore, null);
+      if (unplayedPast) {
+        assert.equal(byDate[unplayedPast]?.status, 'AVAILABLE_PAST');
+        assert.equal(byDate[unplayedPast]?.canStart, true);
+        assert.equal(byDate[unplayedPast]?.verifiedScore, null);
       }
 
-      if (mondaySeries) {
-        const monDay = byDate[monday];
-        assert.ok(monDay);
-        assert.equal(monDay.status, 'IN_PROGRESS');
-        assert.equal(monDay.canResume, true);
-        assert.equal(monDay.completedBoardCount, 3);
-        assert.equal(monDay.verifiedScore, null);
+      if (progressSeries && progressDate) {
+        const progressDay = byDate[progressDate];
+        assert.ok(progressDay);
+        assert.equal(progressDay.status, 'IN_PROGRESS');
+        assert.equal(progressDay.canResume, true);
+        assert.equal(progressDay.completedBoardCount, 3);
+        assert.equal(progressDay.verifiedScore, null);
       }
 
-      const guest = await loadWeeklyTournamentOverview(pool, {
+      const guest = await loadWeeklyTournamentOverview(runtimePool, {
         accountScoped: false,
       });
       assert.equal(guest.accountScoped, false);
@@ -365,7 +428,7 @@ describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
         ),
       );
 
-      const claimCountAfter = await pool.query(
+      const claimCountAfter = await adminPool.query(
         `SELECT count(*)::int AS n FROM tournament_daily_claim WHERE player_id = $1`,
         [session.playerId],
       );
@@ -375,12 +438,19 @@ describe('PZD-55 weekly overview publication schema (PostgreSQL)', () => {
         'calendar overview must not create claims',
       );
 
-      // BIGINT-safe published score survives pg string decoding.
-      assert.equal(typeof wed.verifiedScore, 'number');
-      assert.ok(Number.isSafeInteger(wed.verifiedScore!));
-      assert.notEqual(randomUUID(), ''); // keep crypto import exercised for uniqueness helpers
+      assert.equal(typeof todayDay.verifiedScore, 'number');
+      assert.ok(Number.isSafeInteger(todayDay.verifiedScore!));
+      assert.notEqual(randomUUID(), '');
     } finally {
-      await pool.end();
+      if (runtimePool) await runtimePool.end();
+      try {
+        await adminPool.query(
+          'ALTER ROLE pzd_app_runtime NOLOGIN PASSWORD NULL',
+        );
+      } catch {
+        // Role may be absent on skip path.
+      }
+      await adminPool.end();
     }
   });
 });

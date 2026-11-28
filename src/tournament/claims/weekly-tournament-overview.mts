@@ -262,23 +262,6 @@ async function dbNowMs(pool: pg.Pool): Promise<number> {
   return now;
 }
 
-/**
- * Broken staging query shape that referenced a non-existent
- * `tournament_daily_series_completion.all_score` column (SQLSTATE 42703).
- * Kept for fail-first PostgreSQL regression only — never call in production.
- */
-export const BROKEN_WEEKLY_OVERVIEW_ALL_SCORE_SQL = `
-SELECT
-  c.series_id::text AS series_id,
-  to_char(c.original_utc_date, 'YYYY-MM-DD') AS original_utc_date,
-  comp.all_score
-FROM tournament_daily_claim c
-LEFT JOIN tournament_daily_series_completion comp ON comp.series_id = c.series_id
-WHERE c.player_id = $1
-  AND c.original_utc_date >= $2::date
-  AND c.original_utc_date <= $3::date
-`;
-
 function parsePublishedAllScore(raw: unknown): number | null {
   if (raw === null || raw === undefined) return null;
   // node-pg may return BIGINT as string; schema caps at Number.MAX_SAFE_INTEGER.
