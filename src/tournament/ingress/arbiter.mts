@@ -9,8 +9,9 @@ import {
 } from './series-fence.mts';
 import {
   applyThinkingExtension,
-  idleDeadlineFrom,
   isTimely,
+  playWindowAllows,
+  refreshIdleDeadlineForResume,
   type AdmittedCommand,
   type AdmitCommandInput,
   type AdmitResult,
@@ -256,7 +257,14 @@ export class SeriesCommandArbiter {
           };
         }
         const trustedNow = this.#clock.now();
-        if (isTimely(trustedNow, state.idleDeadlineAt)) {
+        if (playWindowAllows(trustedNow, state.hardCutoffAt)) {
+          return {
+            ok: false as const,
+            reason: 'NOT_EXPIRED' as const,
+            state,
+          };
+        }
+        if (state.hardCutoffAt == null) {
           return {
             ok: false as const,
             reason: 'NOT_EXPIRED' as const,
@@ -265,7 +273,7 @@ export class SeriesCommandArbiter {
         }
         const blocking = await this.#journal.listEligiblePending(
           seriesKey,
-          state.idleDeadlineAt,
+          state.hardCutoffAt,
         );
         if (blocking.length > 0) {
           return {
@@ -370,10 +378,7 @@ export class SeriesCommandArbiter {
       }
 
       const t = command.trustedReceivedAt;
-      if (!isTimely(t, current.idleDeadlineAt)) {
-        return { ok: false, reason: 'IDLE_EXPIRED', current };
-      }
-      if (current.hardCutoffAt && !isTimely(t, current.hardCutoffAt)) {
+      if (!playWindowAllows(t, current.hardCutoffAt)) {
         return { ok: false, reason: 'HARD_CUTOFF_EXPIRED', current };
       }
 
@@ -439,7 +444,7 @@ export class SeriesCommandArbiter {
           return { ok: false, reason: 'UNTRUSTED_SCORE_AUTHORITY', current };
         }
         const nextRevision = current.boardRevision + 1;
-        const nextIdle = idleDeadlineFrom(t, 300);
+        const nextIdle = refreshIdleDeadlineForResume(t, current.hardCutoffAt);
         // One ended subgame is not six-game completion. AWAIT_ADVANCE is the
         // existing nonterminal status. Publication stays with the F2-B H1 path.
         return {
@@ -474,7 +479,7 @@ export class SeriesCommandArbiter {
           ok: true,
           next: {
             ...current,
-            idleDeadlineAt: idleDeadlineFrom(t, 300),
+            idleDeadlineAt: refreshIdleDeadlineForResume(t, current.hardCutoffAt),
             status: 'ACTIVE',
             lastAppliedAdmissionId: command.admissionId,
           },

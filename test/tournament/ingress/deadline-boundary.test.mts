@@ -104,7 +104,7 @@ describe('PZD-38 Gate A — deadline boundaries', () => {
     }
   });
 
-  it('deadline-equal ingress is rejected even if processing is immediate', async () => {
+  it('soft idle equality still admits while hard cutoff remains open', async () => {
     const clock = new ControllableClock(T0);
     const journal = new MemoryAdmissionJournal({ clock });
     const fence = new MemorySeriesFenceStore();
@@ -126,9 +126,40 @@ describe('PZD-38 Gate A — deadline boundaries', () => {
       writerGeneration: 1,
     });
 
+    assert.equal(result.decision, 'apply');
+    if (result.decision === 'apply') {
+      assert.ok(result.state.idleDeadlineAt.getTime() > idleDeadlineAt.getTime());
+    }
+  });
+
+  it('hard cutoff equality rejects command admission', async () => {
+    const clock = new ControllableClock(T0);
+    const journal = new MemoryAdmissionJournal({ clock });
+    const fence = new MemorySeriesFenceStore();
+    const hardCutoffAt = idleDeadlineFrom(T0, 300);
+    await seed(fence, {
+      idleDeadlineAt: new Date(hardCutoffAt.getTime() + 60_000),
+      hardCutoffAt,
+    });
+    const arbiter = new SeriesCommandArbiter(journal, fence, {
+      resolveMoveEffect: fixedMoveEffect(1),
+      clock,
+    });
+    clock.set(hardCutoffAt);
+
+    const result = await arbiter.admitAndEvaluate({
+      seriesKey: 's1',
+      playerId: 'p1',
+      commandType: 'move',
+      idempotencyKey: 'k-hard-eq',
+      payloadHash: 'h',
+      expectedBoardRevision: 0,
+      writerGeneration: 1,
+    });
+
     assert.equal(result.decision, 'reject');
     if (result.decision === 'reject') {
-      assert.equal(result.reason, 'IDLE_EXPIRED');
+      assert.equal(result.reason, 'HARD_CUTOFF_EXPIRED');
     }
   });
 
@@ -137,7 +168,8 @@ describe('PZD-38 Gate A — deadline boundaries', () => {
     const journal = new MemoryAdmissionJournal({ clock });
     const fence = new MemorySeriesFenceStore();
     const idleDeadlineAt = idleDeadlineFrom(T0, 300);
-    await seed(fence, { idleDeadlineAt });
+    const hardCutoffAt = new Date(T0.getTime() + 60_000);
+    await seed(fence, { idleDeadlineAt, hardCutoffAt });
     const arbiter = new SeriesCommandArbiter(journal, fence, {
       resolveMoveEffect: fixedMoveEffect(1),
       clock,
@@ -154,6 +186,10 @@ describe('PZD-38 Gate A — deadline boundaries', () => {
       writerGeneration: 1,
     });
 
+    // Server clock is past hard cutoff; clientDeclaredAt cannot reopen play.
     assert.equal(result.decision, 'reject');
+    if (result.decision === 'reject') {
+      assert.equal(result.reason, 'HARD_CUTOFF_EXPIRED');
+    }
   });
 });

@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import type { IngressClock } from './clock.mts';
-import { isTimely, type SeriesFenceState, type SeriesTerminalStatus } from './types.mts';
+import {
+  isTimely,
+  playWindowAllows,
+  type SeriesFenceState,
+  type SeriesTerminalStatus,
+} from './types.mts';
 
 export const SERIES_FENCE_DDL = `
 CREATE TABLE IF NOT EXISTS series_fence_state (
@@ -258,13 +263,14 @@ export class PostgresSeriesFenceStore implements SeriesFenceStore {
   }
 
   /**
-   * Atomic inactivity forfeit under the same advisory+row lock ordering as admit.
+   * Atomic hard-cutoff forfeit under the same advisory+row lock ordering as admit.
    *
+   * PZD-55: soft idle expiry alone must never forfeit an unfinished series.
    * Under the open transaction (after advisory + FOR UPDATE):
    * 1. Sample trusted clock
-   * 2. Reject with NOT_EXPIRED if now < idleDeadlineAt (exclusive equality)
-   * 3. Count eligible pending admissions
-   * 4. FORFEITED only when expired and pending count is zero
+   * 2. Reject with NOT_EXPIRED while hardCutoffAt still allows play
+   * 3. Count eligible pending admissions (watermark = hardCutoffAt)
+   * 4. FORFEITED only when hard cutoff passed and pending count is zero
    *
    * Optional `beforeLockedBarrier` runs BEFORE acquiring locks so tests can
    * interleave a concurrent predeadline admission (TOCTOU reproduction).
@@ -314,15 +320,20 @@ export class PostgresSeriesFenceStore implements SeriesFenceStore {
       }
 
       // P1-05: trusted now sampled under the same TX/lock as pending + forfeit.
+      // Soft idle is ignored; only hard cutoff can expire the play window.
       const trustedNow = clock.now();
-      if (isTimely(trustedNow, current.idleDeadlineAt)) {
+      if (playWindowAllows(trustedNow, current.hardCutoffAt)) {
+        await client.query('COMMIT');
+        return { ok: false, reason: 'NOT_EXPIRED', state: current };
+      }
+      if (current.hardCutoffAt == null) {
         await client.query('COMMIT');
         return { ok: false, reason: 'NOT_EXPIRED', state: current };
       }
 
       const pendingCount = await listEligiblePending(
         client,
-        current.idleDeadlineAt,
+        current.hardCutoffAt,
       );
       if (pendingCount > 0) {
         await client.query('COMMIT');

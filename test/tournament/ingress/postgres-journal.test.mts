@@ -47,7 +47,7 @@ describe('PZD-38 Gate A — PostgreSQL durable journal', () => {
     await fence.migrate();
 
     const idleDeadlineAt = idleDeadlineFrom(T0, 300);
-    await fence.put(baseFence('pg-s1', { idleDeadlineAt }));
+    await fence.put(baseFence('pg-s1', { idleDeadlineAt, hardCutoffAt: idleDeadlineAt }));
     clock.set(new Date(idleDeadlineAt.getTime() - 1));
     const arbiter = new SeriesCommandArbiter(journal, fence, {
       resolveMoveEffect: fixedMoveEffect(42, true),
@@ -204,7 +204,7 @@ describe('PZD-38 Gate A — PostgreSQL durable journal', () => {
     await journal.migrate();
     await fence.migrate();
     const idleDeadlineAt = idleDeadlineFrom(T0, 300);
-    await fence.put(baseFence('pg-cas', { idleDeadlineAt }));
+    await fence.put(baseFence('pg-cas', { idleDeadlineAt, hardCutoffAt: idleDeadlineAt }));
     const arbiter = new SeriesCommandArbiter(journal, fence, {
       resolveMoveEffect: moveEffectsByKey({
         a: { scoreDelta: 2 },

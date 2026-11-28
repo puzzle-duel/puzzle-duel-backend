@@ -182,8 +182,9 @@ test('same registered device can recover once; exact retries are idempotent', as
       [seriesId],
     );
     assert.equal(Number(fence.rows[0].writer_generation),2);
-    assert.equal(String(fence.rows[0].idle_deadline_at_ms),
-      String(before.rows[0].idle_deadline_at_ms));
+    // Soft idle refreshes on successful recovery; score/board stay immutable.
+    assert.ok(Number(fence.rows[0].idle_deadline_at_ms) >=
+      Number(before.rows[0].idle_deadline_at_ms));
     assert.equal(String(fence.rows[0].score),String(before.rows[0].score));
     assert.equal(String(fence.rows[0].board_revision),
       String(before.rows[0].board_revision));
@@ -219,7 +220,7 @@ test('different key and cross-player cannot recover original writer', async()=>{
   } finally {await env.cleanup();}
 });
 
-test('active writer or expired idle deadline prevents recovery',async()=>{
+test('active writer blocks recovery; soft idle alone does not',async()=>{
   const env=await setup();
   try {
     const key=keypair(),original=await env.open('player-a');
@@ -237,8 +238,8 @@ test('active writer or expired idle deadline prevents recovery',async()=>{
       'UPDATE series_fence_state SET idle_deadline_at_ms=1 WHERE series_key=$1',
       [seriesId],
     );
-    const expired=await env.recovery.issueChallenge({session:second,seriesId});
-    assert.deepEqual(expired,{ok:false,reason:'IDLE_EXPIRED'});
+    const afterIdle=await env.recovery.issueChallenge({session:second,seriesId});
+    assert.equal(afterIdle.ok,true,JSON.stringify(afterIdle));
     const writer=await env.pool.query(
       'SELECT writer_generation FROM tournament_series_writer WHERE series_key=$1',
       [seriesId],

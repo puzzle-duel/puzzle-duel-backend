@@ -83,7 +83,7 @@ export async function bootMemory(opts?: {
     writerGeneration: auth.session.writerGeneration,
     status: 'ACTIVE',
     idleDeadlineAt: idleDeadlineFrom(T0, 300),
-    hardCutoffAt: null,
+    hardCutoffAt: new Date(T0.getTime() + 7 * 24 * 60 * 60_000),
     score: 0,
     resultsPublished: false,
     lastAppliedAdmissionId: null,

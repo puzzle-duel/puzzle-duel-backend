@@ -17,7 +17,8 @@ export function baseFence(
     writerGeneration: 1,
     status: 'ACTIVE',
     idleDeadlineAt: idleDeadlineFrom(T0, 300),
-    hardCutoffAt: null,
+    // Soft idle must not close the week-bound play window in tests.
+    hardCutoffAt: new Date(T0.getTime() + 7 * 24 * 60 * 60_000),
     score: 0,
     resultsPublished: false,
     lastAppliedAdmissionId: null,

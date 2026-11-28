@@ -16,6 +16,10 @@ import {
   canonicalDeviceRecoveryProof, verifyDeviceRecoveryProof,
   type DeviceRecoveryProofInput,
 } from './device-recovery-proof.mts';
+import {
+  playWindowAllows,
+  refreshIdleDeadlineForResume,
+} from '../ingress/types.mts';
 
 export const DEVICE_RECOVERY_DDL = [
   `CREATE TABLE IF NOT EXISTS tournament_device_credential (
@@ -44,7 +48,7 @@ export const DEVICE_RECOVERY_DDL = [
 type RecoveryStatus =
   | 'SERIES_NOT_OWNED' | 'RECOVERY_NOT_ELIGIBLE'
   | 'RECOVERY_PROOF_INVALID' | 'WRITER_STILL_ACTIVE'
-  | 'STALE_WRITER' | 'SERIES_TERMINAL' | 'IDLE_EXPIRED'
+  | 'STALE_WRITER' | 'SERIES_TERMINAL'
   | 'HARD_CUTOFF_EXPIRED' | 'SERIES_STATE_INCONSISTENT';
 
 export type RecoveryResult<T> = { ok: true; data: T } |
@@ -236,11 +240,11 @@ export class PostgresSameDeviceRecovery {
         await client.query('ROLLBACK');
         return fail('SERIES_TERMINAL');
       }
-      if (safeTime(f.idle_deadline_at_ms) < now) {
-        await client.query('ROLLBACK');
-        return fail('IDLE_EXPIRED');
-      }
-      if (f.hard_cutoff_at_ms === null || safeTime(f.hard_cutoff_at_ms) < now) {
+      const hardCutoffAt =
+        f.hard_cutoff_at_ms == null
+          ? null
+          : new Date(safeTime(f.hard_cutoff_at_ms));
+      if (!playWindowAllows(new Date(now), hardCutoffAt)) {
         await client.query('ROLLBACK');
         return fail('HARD_CUTOFF_EXPIRED');
       }
@@ -250,8 +254,8 @@ export class PostgresSameDeviceRecovery {
       }
       const challengeId = randomUUID();
       const nonce = randomBytes(32).toString('base64url');
-      const expiresAtMs = Math.min(now + 60_000,
-        safeTime(f.idle_deadline_at_ms), safeTime(f.hard_cutoff_at_ms));
+      // Challenge TTL is independent of soft idle; hard cutoff still bounds it.
+      const expiresAtMs = Math.min(now + 60_000, safeTime(f.hard_cutoff_at_ms));
       const expectedWriterGeneration = Number(w.writer_generation);
       await client.query(
         `INSERT INTO tournament_writer_recovery_challenge
@@ -397,11 +401,11 @@ export class PostgresSameDeviceRecovery {
         await client.query('ROLLBACK');
         return fail('SERIES_TERMINAL');
       }
-      if (now > safeTime(f.idle_deadline_at_ms)) {
-        await client.query('ROLLBACK');
-        return fail('IDLE_EXPIRED');
-      }
-      if (f.hard_cutoff_at_ms === null || now > safeTime(f.hard_cutoff_at_ms)) {
+      const hardCutoffAt =
+        f.hard_cutoff_at_ms == null
+          ? null
+          : new Date(safeTime(f.hard_cutoff_at_ms));
+      if (!playWindowAllows(new Date(now), hardCutoffAt)) {
         await client.query('ROLLBACK');
         return fail('HARD_CUTOFF_EXPIRED');
       }
@@ -422,6 +426,10 @@ export class PostgresSameDeviceRecovery {
         return fail('SERIES_STATE_INCONSISTENT');
       }
       const generation = proof.expectedWriterGeneration + 1;
+      const nextIdle = refreshIdleDeadlineForResume(
+        new Date(now),
+        hardCutoffAt,
+      );
       const updatedWriter = await client.query(
         `UPDATE tournament_series_writer SET session_id=$2,device_id=$3,
          writer_generation=$4,updated_at_ms=$5 WHERE series_key=$1
@@ -430,9 +438,10 @@ export class PostgresSameDeviceRecovery {
           generation,now,proof.expectedWriterGeneration],
       );
       const updatedFence = await client.query(
-        `UPDATE series_fence_state SET writer_generation=$2
+        `UPDATE series_fence_state
+         SET writer_generation=$2, idle_deadline_at_ms=$4
          WHERE series_key=$1 AND writer_generation=$3`,
-        [seriesId,generation,proof.expectedWriterGeneration],
+        [seriesId,generation,proof.expectedWriterGeneration, nextIdle.getTime()],
       );
       const updatedSnapshot = await client.query(
         `UPDATE authoritative_game_snapshot SET writer_generation=$4

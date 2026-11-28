@@ -10,6 +10,10 @@ import type pg from 'pg';
 import type { VerifiedSession } from './postgres-verified-sessions.mts';
 import { seriesAdvisoryKeys } from '../ingress/series-fence.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
+import {
+  playWindowAllows,
+  refreshIdleDeadlineForResume,
+} from '../ingress/types.mts';
 
 export type UnanchoredReclaimStatus =
   | 'SERIES_NOT_OWNED'
@@ -17,7 +21,6 @@ export type UnanchoredReclaimStatus =
   | 'WRITER_STILL_ACTIVE'
   | 'STALE_WRITER'
   | 'SERIES_TERMINAL'
-  | 'IDLE_EXPIRED'
   | 'HARD_CUTOFF_EXPIRED'
   | 'SERIES_STATE_INCONSISTENT';
 
@@ -93,16 +96,46 @@ export class PostgresUnanchoredWriterReclaim {
       }
       if (w.session_id === args.session.sessionId) {
         const same = await client.query(
-          `SELECT board_revision FROM series_fence_state WHERE series_key = $1`,
+          `SELECT board_revision, status, idle_deadline_at_ms, hard_cutoff_at_ms
+           FROM series_fence_state WHERE series_key = $1 FOR UPDATE`,
           [args.seriesId],
         );
+        if (same.rowCount !== 1) {
+          await client.query('ROLLBACK');
+          return fail('SERIES_STATE_INCONSISTENT');
+        }
+        const s = same.rows[0];
+        if (s.status === 'COMPLETED' || s.status === 'FORFEITED') {
+          await client.query('ROLLBACK');
+          return fail('SERIES_TERMINAL');
+        }
+        const hardCutoffAt =
+          s.hard_cutoff_at_ms == null
+            ? null
+            : new Date(safeTime(s.hard_cutoff_at_ms));
+        if (!playWindowAllows(new Date(now), hardCutoffAt)) {
+          await client.query('ROLLBACK');
+          return fail('HARD_CUTOFF_EXPIRED');
+        }
+        // Same-session resume after soft idle: refresh deadline, keep writer.
+        if (now > safeTime(s.idle_deadline_at_ms)) {
+          const nextIdle = refreshIdleDeadlineForResume(
+            new Date(now),
+            hardCutoffAt,
+          );
+          await client.query(
+            `UPDATE series_fence_state SET idle_deadline_at_ms = $2
+             WHERE series_key = $1`,
+            [args.seriesId, nextIdle.getTime()],
+          );
+        }
         await client.query('COMMIT');
         return {
           ok: true,
           data: {
             seriesId: args.seriesId,
             writerGeneration: Number(w.writer_generation),
-            boardRevision: Number(same.rows[0]?.board_revision ?? 0),
+            boardRevision: Number(s.board_revision ?? 0),
           },
         };
       }
@@ -158,11 +191,11 @@ export class PostgresUnanchoredWriterReclaim {
         await client.query('ROLLBACK');
         return fail('SERIES_TERMINAL');
       }
-      if (now > safeTime(f.idle_deadline_at_ms)) {
-        await client.query('ROLLBACK');
-        return fail('IDLE_EXPIRED');
-      }
-      if (f.hard_cutoff_at_ms === null || now > safeTime(f.hard_cutoff_at_ms)) {
+      const hardCutoffAt =
+        f.hard_cutoff_at_ms == null
+          ? null
+          : new Date(safeTime(f.hard_cutoff_at_ms));
+      if (!playWindowAllows(new Date(now), hardCutoffAt)) {
         await client.query('ROLLBACK');
         return fail('HARD_CUTOFF_EXPIRED');
       }
@@ -185,6 +218,10 @@ export class PostgresUnanchoredWriterReclaim {
       }
 
       const generation = expectedGeneration + 1;
+      const nextIdle = refreshIdleDeadlineForResume(
+        new Date(now),
+        hardCutoffAt,
+      );
       const updatedWriter = await client.query(
         `UPDATE tournament_series_writer
          SET session_id = $2, device_id = $3, writer_generation = $4,
@@ -201,9 +238,10 @@ export class PostgresUnanchoredWriterReclaim {
         ],
       );
       const updatedFence = await client.query(
-        `UPDATE series_fence_state SET writer_generation = $2
+        `UPDATE series_fence_state
+         SET writer_generation = $2, idle_deadline_at_ms = $4
          WHERE series_key = $1 AND writer_generation = $3`,
-        [args.seriesId, generation, expectedGeneration],
+        [args.seriesId, generation, expectedGeneration, nextIdle.getTime()],
       );
       const updatedSnapshot = await client.query(
         `UPDATE authoritative_game_snapshot SET writer_generation = $4

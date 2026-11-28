@@ -67,7 +67,7 @@ async function bootPg(pool: pg.Pool, seriesKey = 'pg-series-1') {
     writerGeneration: 1,
     status: 'ACTIVE',
     idleDeadlineAt: idleDeadlineFrom(T0, 300),
-    hardCutoffAt: null,
+    hardCutoffAt: new Date(T0.getTime() + 7 * 24 * 60 * 60_000),
     score: 0,
     resultsPublished: false,
     lastAppliedAdmissionId: null,
