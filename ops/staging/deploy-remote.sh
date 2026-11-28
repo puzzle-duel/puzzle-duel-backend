@@ -49,4 +49,22 @@ if ! curl --fail --silent --show-error --max-time 5 --retry 12 --retry-delay 2 -
   fi
   exit 6
 fi
+# PZD-56: route availability probe — unauthenticated POST must hit auth (401), not ingress 404.
+# No credentials, no player/completion mutation. healthz alone is not proof badge sync is reachable.
+badge_sync_status="$(curl --silent --show-error --max-time 5 \
+  -o /dev/null -w '%{http_code}' \
+  -X POST 'http://127.0.0.1:8787/v1/profile/me/badges/practice/sync' \
+  -H 'content-type: application/json' \
+  -d '{"completions":[]}' || true)"
+if [[ "$badge_sync_status" != "401" ]]; then
+  echo "badge sync route availability probe failed: expected 401 got ${badge_sync_status:-none}" >&2
+  if [[ -n "$previous" && "$previous" == "$releases/"* ]]; then
+    ln -sfn "$previous" "$base/current.next"
+    mv -Tf "$base/current.next" "$current"
+    sudo -n /usr/bin/systemctl restart pzd-staging.service || true
+  else
+    sudo -n /usr/bin/systemctl stop pzd-staging.service || true
+  fi
+  exit 7
+fi
 echo "PZD staging deployment healthy: $sha"

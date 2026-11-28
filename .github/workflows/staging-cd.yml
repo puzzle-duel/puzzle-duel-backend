@@ -33,7 +33,11 @@ jobs:
       - name: Verify staging guest-auth and route safety
         run: |
           npm run test:staging
-          node --experimental-strip-types --test 'test/staging/*.test.mts'
+          node --experimental-strip-types --test \
+            test/staging/staging-server.test.mts \
+            test/staging/staging-profile-route-contract.test.mts
+          # PostgreSQL-backed ingress suites (badge-sync / personal-records) run in Stage E PG CI.
+
       # PostgreSQL-backed F1/F2 suites run in the existing Stage E PostgreSQL CI.
       # Do not run them here without a provisioned PG18 service and URL.
       - name: Verify deploy scripts

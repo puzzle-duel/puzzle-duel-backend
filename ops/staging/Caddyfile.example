@@ -7,7 +7,8 @@ staging.puzzle-duel.app {
   @auth path /v1/auth/guest /v1/auth/refresh /v1/auth/logout /v1/tournament/session
   @health path /healthz
   @allowed {
-    path /healthz /v1/auth/guest /v1/auth/refresh /v1/auth/logout /v1/tournament/* /v1/diagnostics/reports
+    # Exact profile paths — never wildcard /v1/profile/*
+    path /healthz /v1/auth/guest /v1/auth/refresh /v1/auth/logout /v1/auth/providers/* /v1/tournament/* /v1/diagnostics/reports /v1/profile/me/badges /v1/profile/me/badges/practice/sync /v1/profile/me/personal-records /v1/profile/me/personal-records/practice/sync
   }
   handle @allowed {
     reverse_proxy 127.0.0.1:8787 {

@@ -194,7 +194,9 @@ jobs:
           node --experimental-strip-types --test \
             test/tournament/badges/badge-catalogue.test.mts \
             test/tournament/badges/badge-sync-negative.test.mts \
-            test/tournament/badges/badge-awards-pg.test.mts
+            test/tournament/badges/badge-awards-pg.test.mts \
+            test/staging/badge-sync-ingress.test.mts \
+            test/staging/staging-profile-route-contract.test.mts
 
   # Job 135081089978 and 135115620690 were cancelled by the annotation
   # "maximum execution time of 20m0s" while this step was still open.

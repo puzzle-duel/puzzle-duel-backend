@@ -114,6 +114,14 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
   assert.equal(diagnosticRoute('/v1/profile/me/badges'), 'profile_badges');
   assert.equal(diagnosticRoute('/v1/tournament/me/badges'), 'profile_badges');
   assert.equal(
+    diagnosticRoute('/v1/profile/me/badges/practice/sync'),
+    'profile_badge_sync',
+  );
+  assert.equal(
+    diagnosticRoute('/v1/profile/me/badges/practice/sync?trace=1'),
+    'profile_badge_sync',
+  );
+  assert.equal(
     diagnosticRoute('/v1/profile/me/personal-records'),
     'profile_personal_records',
   );
@@ -121,6 +129,8 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
     diagnosticRoute('/v1/profile/me/personal-records/practice/sync'),
     'profile_personal_records',
   );
+  assert.equal(safeDiagnosticErrorCode('BADGE_SYNC_FAILED'), 'BADGE_SYNC_FAILED');
+  assert.equal(safeDiagnosticErrorCode('BATCH_TOO_LARGE'), 'BATCH_TOO_LARGE');
   assert.equal(safeDiagnosticErrorCode('SCHEMA_NOT_READY'), 'SCHEMA_NOT_READY');
   assert.equal(diagnosticRoute('/malicious/secret'), 'other');
 });

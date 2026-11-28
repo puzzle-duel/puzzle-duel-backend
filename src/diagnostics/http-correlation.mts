@@ -49,6 +49,10 @@ const SAFE_ERROR_CODES = new Set([
   'AUTH_CONTINUE_SUCCESS', 'AUTH_CONTINUE_CONFIRMED', 'RECOVERY_NOT_LINKED',
   'RECOVERY_OPERATION_INCOMPLETE',
   'SCHEMA_NOT_READY',
+  'BADGE_SYNC_FAILED',
+  'BATCH_TOO_LARGE',
+  'INVALID_UTC_DATE',
+  'INVALID_COMPLETED_AT_MS',
 ]);
 
 const AUTH_SQLSTATE = /^AUTH_SQLSTATE_\d{5}$/;
@@ -65,6 +69,9 @@ export function safeDiagnosticErrorCode(value: unknown): string | undefined {
 export function diagnosticRoute(url: string | undefined): string {
   const path = url?.split('?', 1)[0] ?? '';
   if (path === '/v1/diagnostics/reports') return 'diagnostic_report';
+  if (path === '/v1/profile/me/badges/practice/sync') {
+    return 'profile_badge_sync';
+  }
   if (path === '/v1/profile/me/badges' || path === '/v1/tournament/me/badges') {
     return 'profile_badges';
   }
