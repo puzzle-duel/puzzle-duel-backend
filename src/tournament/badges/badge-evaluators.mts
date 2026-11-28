@@ -15,12 +15,14 @@ import {
   loyaltyEvidenceKey,
   mondayOfUtcWeek,
   nonOverlappingSevenDayWindows,
+  officialWeekUtcDates,
   practiceMasterEvidenceKey,
   practiceMasterOccurrences,
   PRACTICE_BADGE_SYNC_MAX_COMPLETIONS,
   shiftUtcDate,
+  totalCompleteSevenDayWindows,
   tournamentGuruEvidenceKey,
-  unstoppableWindowEvidenceKey,
+  unstoppableOccurrenceEvidenceKey,
   utcDayFromEpochMs,
   utcWeekId,
   validatePracticeCompletionInput,
@@ -30,8 +32,10 @@ export {
   assertUtcDate,
   mondayOfUtcWeek,
   nonOverlappingSevenDayWindows,
+  officialWeekUtcDates,
   PRACTICE_BADGE_SYNC_MAX_COMPLETIONS,
   shiftUtcDate,
+  totalCompleteSevenDayWindows,
   utcDayFromEpochMs,
   utcWeekId,
   validatePracticeCompletionInput,
@@ -101,6 +105,35 @@ export async function loadPlayerActivityUtcDates(
   ]);
 }
 
+/**
+ * Grant Unstoppable via stable lifetime occurrence indexes 1..N.
+ * N = total complete non-overlapping 7-day windows across all activity runs.
+ * Late historical dates cannot create extra awards when window boundaries shift.
+ */
+export async function reconcileUnstoppableOccurrences(
+  pool: pg.Pool | pg.PoolClient,
+  playerId: string,
+  activeUtcDates?: Iterable<string>,
+): Promise<AwardResult[]> {
+  const active =
+    activeUtcDates !== undefined
+      ? new Set([...activeUtcDates].map(assertUtcDate))
+      : await loadPlayerActivityUtcDates(pool, playerId);
+  const total = totalCompleteSevenDayWindows(active);
+  const awards: AwardResult[] = [];
+  for (let i = 1; i <= total; i++) {
+    awards.push(
+      await tryGrantBadgeAward(pool, playerId, {
+        badgeId: 'unstoppable',
+        evidenceKey: unstoppableOccurrenceEvidenceKey(i),
+        provenance: 'server_award',
+        metadata: { occurrence: i, totalWindows: total },
+      }),
+    );
+  }
+  return awards;
+}
+
 export async function reconcileLoyaltyAndUnstoppable(
   pool: pg.Pool | pg.PoolClient,
   playerId: string,
@@ -110,51 +143,51 @@ export async function reconcileLoyaltyAndUnstoppable(
   for (const day of active) {
     awards.push(await evaluateLoyaltyForUtcDate(pool, playerId, day));
   }
-  const windows = nonOverlappingSevenDayWindows(active);
-  for (const window of windows) {
-    awards.push(
-      await tryGrantBadgeAward(pool, playerId, {
-        badgeId: 'unstoppable',
-        evidenceKey: unstoppableWindowEvidenceKey(window),
-        provenance: 'server_award',
-        metadata: {
-          startUtcDate: window.startUtcDate,
-          endUtcDate: window.endUtcDate,
-        },
-      }),
-    );
-  }
+  awards.push(...(await reconcileUnstoppableOccurrences(pool, playerId, active)));
   return awards;
 }
 
 /**
- * Tournament Guru: all official weekly challenges completed.
- * Required days = distinct UTC dates in the week that have a pinned daily
- * manifest (canonical configuration — not a hardcoded 7).
- * A day counts only with an authoritative series completion row.
+ * Tournament Guru — award only when the official week schedule is finalized.
+ *
+ * Manifests are created incrementally on claim; treating existing rows alone as
+ * the full requirement would grant Guru after Monday-only completion.
+ *
+ * Finalized when:
+ * - every calendar day Mon..Sun of the week has a published manifest, OR
+ * - the UTC calendar day is after the week's Sunday (week closed).
+ *
+ * Required set = official week calendar dates (Mon..Sun). Player must have an
+ * authoritative series completion for each. Catch-up counts; never invents On-Time.
  */
 export async function evaluateTournamentGuruForOfficialWeek(
   pool: pg.Pool | pg.PoolClient,
   playerId: string,
   anyUtcDateInWeek: string,
+  options?: { nowUtcDate?: string },
 ): Promise<AwardResult | null> {
-  const monday = mondayOfUtcWeek(anyUtcDateInWeek);
-  const sunday = shiftUtcDate(monday, 6);
+  const weekDates = officialWeekUtcDates(anyUtcDateInWeek);
+  const monday = weekDates[0]!;
+  const sunday = weekDates[6]!;
   const weekId = utcWeekId(monday);
+  const nowUtcDate =
+    options?.nowUtcDate ?? new Date().toISOString().slice(0, 10);
 
-  const requiredRes = await pool.query<{ utc_date: string }>(
+  const publishedRes = await pool.query<{ utc_date: string }>(
     `SELECT to_char(utc_date, 'YYYY-MM-DD') AS utc_date
      FROM tournament_utc_daily_manifest
      WHERE utc_date BETWEEN $1::date AND $2::date
      ORDER BY utc_date`,
     [monday, sunday],
   );
-  const requiredDates = requiredRes.rows.map((r) => String(r.utc_date));
-  if (requiredDates.length === 0) {
-    // No official manifests for this week → not earnable.
+  const published = new Set(publishedRes.rows.map((r) => String(r.utc_date)));
+  const allWeekManifestsPresent = weekDates.every((d) => published.has(d));
+  const weekEnded = nowUtcDate > sunday;
+  if (!allWeekManifestsPresent && !weekEnded) {
     return null;
   }
 
+  const requiredDates = weekDates;
   const completedRes = await pool.query<{ utc_date: string }>(
     `SELECT DISTINCT to_char(original_utc_date, 'YYYY-MM-DD') AS utc_date
      FROM tournament_daily_series_completion
@@ -175,13 +208,15 @@ export async function evaluateTournamentGuruForOfficialWeek(
       weekId,
       requiredDayCount: requiredDates.length,
       completedDayCount: completed.size,
+      weekEnded,
+      allWeekManifestsPresent,
     },
   });
 }
 
 /**
- * Called after authoritative F2-B series publication / completion.
- * Catch-up completions count toward Guru; never invent On-Time here.
+ * After F2-B publication: loyalty for activity day + unstoppable occurrences + Guru.
+ * Avoids full lifetime loyalty re-scan on every completion (perf / latency).
  */
 export async function onTournamentSeriesCompleted(
   pool: pg.Pool | pg.PoolClient,
@@ -194,7 +229,7 @@ export async function onTournamentSeriesCompleted(
   const awards: AwardResult[] = [];
   const activityDay = utcDayFromEpochMs(input.completedAtMs);
   awards.push(await evaluateLoyaltyForUtcDate(pool, playerId, activityDay));
-  awards.push(...(await reconcileLoyaltyAndUnstoppable(pool, playerId)));
+  awards.push(...(await reconcileUnstoppableOccurrences(pool, playerId)));
   const guru = await evaluateTournamentGuruForOfficialWeek(
     pool,
     playerId,
@@ -251,7 +286,8 @@ export const RISING_STAR_STATUS = {
 
 /**
  * Record practice completions (idempotent) then derive awards.
- * Rejects arbitrary award keys — completions only.
+ * Validates the entire batch before any insert. Rejects conflicting
+ * duplicate completionId payloads. Completions only — no award keys.
  */
 export async function recordPracticeCompletionsAndEvaluate(
   pool: pg.Pool,
@@ -270,59 +306,115 @@ export async function recordPracticeCompletionsAndEvaluate(
     throw new Error('BATCH_TOO_LARGE');
   }
 
-  let insertedCompletions = 0;
-  let awardsGranted = 0;
-  let duplicatesPrevented = 0;
-
+  const nowMs = Date.now();
+  const validated: Array<ReturnType<typeof validatePracticeCompletionInput>> = [];
+  const seenInBatch = new Map<string, ReturnType<typeof validatePracticeCompletionInput>>();
   for (const raw of rawCompletions) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new Error('MALFORMED_REQUEST');
     }
     const row = raw as Record<string, unknown>;
-    const input = validatePracticeCompletionInput({
-      completionId: row.completionId,
-      completedAtMs: row.completedAtMs,
-      utcDate: row.utcDate,
-      difficulty: row.difficulty,
-      rulesVersion: row.rulesVersion,
-      generatorVersion: row.generatorVersion,
-    });
-    const insert = await pool.query(
-      `INSERT INTO player_practice_completion
-         (player_id, completion_id, completed_at_ms, utc_date, difficulty,
-          rules_version, generator_version, provenance)
-       VALUES ($1, $2, $3, $4::date, $5, $6, $7, 'client_reported_practice')
-       ON CONFLICT (player_id, completion_id) DO NOTHING
-       RETURNING completion_id`,
-      [
-        playerId,
-        input.completionId,
-        input.completedAtMs,
-        input.utcDate,
-        input.difficulty,
-        input.rulesVersion,
-        input.generatorVersion,
-      ],
+    const input = validatePracticeCompletionInput(
+      {
+        completionId: row.completionId,
+        completedAtMs: row.completedAtMs,
+        utcDate: row.utcDate,
+        difficulty: row.difficulty,
+        rulesVersion: row.rulesVersion,
+        generatorVersion: row.generatorVersion,
+      },
+      { nowMs },
     );
-    if ((insert.rowCount ?? 0) > 0) insertedCompletions += 1;
+    const prior = seenInBatch.get(input.completionId);
+    if (prior) {
+      if (
+        prior.completedAtMs !== input.completedAtMs ||
+        prior.utcDate !== input.utcDate ||
+        prior.difficulty !== input.difficulty ||
+        prior.rulesVersion !== input.rulesVersion ||
+        prior.generatorVersion !== input.generatorVersion
+      ) {
+        throw new Error('MALFORMED_REQUEST');
+      }
+      continue;
+    }
+    seenInBatch.set(input.completionId, input);
+    validated.push(input);
   }
 
-  const countRes = await pool.query<{ c: string | number }>(
-    `SELECT count(*)::int AS c FROM player_practice_completion WHERE player_id = $1`,
-    [playerId],
-  );
-  const totalCompletions = Number(countRes.rows[0]?.c ?? 0);
-  for (const award of await evaluatePracticeMasterMilestones(
-    pool,
-    playerId,
-    totalCompletions,
-  )) {
-    if (award.granted) awardsGranted += 1;
-    if (award.duplicatePrevented) duplicatesPrevented += 1;
-  }
-  for (const award of await reconcileLoyaltyAndUnstoppable(pool, playerId)) {
-    if (award.granted) awardsGranted += 1;
-    if (award.duplicatePrevented) duplicatesPrevented += 1;
+  const client = await pool.connect();
+  let insertedCompletions = 0;
+  let awardsGranted = 0;
+  let duplicatesPrevented = 0;
+  try {
+    await client.query('BEGIN');
+    for (const input of validated) {
+      const existing = await client.query<{
+        utc_date: string;
+        completed_at_ms: string | number;
+      }>(
+        `SELECT to_char(utc_date, 'YYYY-MM-DD') AS utc_date, completed_at_ms
+         FROM player_practice_completion
+         WHERE player_id = $1 AND completion_id = $2`,
+        [playerId, input.completionId],
+      );
+      if (existing.rowCount && existing.rows[0]) {
+        const row = existing.rows[0];
+        if (
+          String(row.utc_date) !== input.utcDate ||
+          Number(row.completed_at_ms) !== input.completedAtMs
+        ) {
+          throw new Error('MALFORMED_REQUEST');
+        }
+        continue;
+      }
+      const insert = await client.query(
+        `INSERT INTO player_practice_completion
+           (player_id, completion_id, completed_at_ms, utc_date, difficulty,
+            rules_version, generator_version, provenance)
+         VALUES ($1, $2, $3, $4::date, $5, $6, $7, 'client_reported_practice')
+         ON CONFLICT (player_id, completion_id) DO NOTHING
+         RETURNING completion_id`,
+        [
+          playerId,
+          input.completionId,
+          input.completedAtMs,
+          input.utcDate,
+          input.difficulty,
+          input.rulesVersion,
+          input.generatorVersion,
+        ],
+      );
+      if ((insert.rowCount ?? 0) > 0) insertedCompletions += 1;
+    }
+
+    const countRes = await client.query<{ c: string | number }>(
+      `SELECT count(*)::int AS c FROM player_practice_completion WHERE player_id = $1`,
+      [playerId],
+    );
+    const totalCompletions = Number(countRes.rows[0]?.c ?? 0);
+    for (const award of await evaluatePracticeMasterMilestones(
+      client,
+      playerId,
+      totalCompletions,
+    )) {
+      if (award.granted) awardsGranted += 1;
+      if (award.duplicatePrevented) duplicatesPrevented += 1;
+    }
+    for (const award of await reconcileLoyaltyAndUnstoppable(client, playerId)) {
+      if (award.granted) awardsGranted += 1;
+      if (award.duplicatePrevented) duplicatesPrevented += 1;
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  } finally {
+    client.release();
   }
 
   return {

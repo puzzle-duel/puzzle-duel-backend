@@ -5,6 +5,19 @@
 
 const UTC_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** Practice rules/generator versions accepted for client-reported evidence. */
+export const SUPPORTED_PRACTICE_RULES = new Set([
+  'core-001.v1',
+  'core-001.v2',
+  'core-001.v3',
+]);
+export const SUPPORTED_PRACTICE_GENERATORS = new Set(['gen-001.v1']);
+
+/** Reject absurd future clocks; allow generous offline skew. */
+export const MAX_COMPLETION_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+/** Oldest acceptable offline practice completion (~2 years). */
+export const MAX_COMPLETION_AGE_MS = 730 * 24 * 60 * 60 * 1000;
+
 export function assertUtcDate(value: string): string {
   if (!UTC_DATE_RE.test(value)) throw new Error('INVALID_UTC_DATE');
   return value;
@@ -47,6 +60,12 @@ export function mondayOfUtcWeek(utcDate: string): string {
   return shiftUtcDate(utcDate, offset);
 }
 
+/** Official week calendar dates (Mon..Sun) for the week containing [utcDate]. */
+export function officialWeekUtcDates(utcDate: string): string[] {
+  const monday = mondayOfUtcWeek(utcDate);
+  return Array.from({ length: 7 }, (_, i) => shiftUtcDate(monday, i));
+}
+
 export function practiceMasterOccurrences(completedGames: number): number {
   if (!Number.isFinite(completedGames) || completedGames < 0) return 0;
   return Math.floor(completedGames / 10);
@@ -59,13 +78,11 @@ export interface SevenDayWindow {
 
 /**
  * Non-overlapping seven-day consecutive windows from distinct active UTC dates.
+ * Used only to compute the **count** of complete windows.
  *
- * Examples:
- * - 7 consecutive → 1 window
- * - 14 consecutive → 2 windows
- * - 7 + miss + 7 → 2 windows
- *
- * Evidence identity: unstoppable:window:{start}:{end}
+ * Persisted award identity uses stable lifetime indexes:
+ * `unstoppable:occurrence:{n}` for n in 1..totalCompleteSevenDayWindows(...)
+ * so late historical dates cannot mint extra awards when window boundaries shift.
  */
 export function nonOverlappingSevenDayWindows(
   distinctActiveUtcDates: Iterable<string>,
@@ -93,8 +110,22 @@ export function nonOverlappingSevenDayWindows(
   return windows;
 }
 
+export function totalCompleteSevenDayWindows(
+  distinctActiveUtcDates: Iterable<string>,
+): number {
+  return nonOverlappingSevenDayWindows(distinctActiveUtcDates).length;
+}
+
+/** @deprecated Window-boundary keys are unstable under late history; use occurrence keys. */
 export function unstoppableWindowEvidenceKey(window: SevenDayWindow): string {
   return `unstoppable:window:${window.startUtcDate}:${window.endUtcDate}`;
+}
+
+export function unstoppableOccurrenceEvidenceKey(occurrence: number): string {
+  if (!Number.isSafeInteger(occurrence) || occurrence < 1) {
+    throw new Error('INVALID_OCCURRENCE');
+  }
+  return `unstoppable:occurrence:${occurrence}`;
 }
 
 export function loyaltyEvidenceKey(utcDate: string): string {
@@ -119,14 +150,17 @@ export function tournamentGuruEvidenceKey(weekId: string): string {
  * Validate client-reported practice completion fields.
  * Not cryptographic — documents trust boundary only.
  */
-export function validatePracticeCompletionInput(input: {
-  completionId: unknown;
-  completedAtMs: unknown;
-  utcDate: unknown;
-  difficulty: unknown;
-  rulesVersion: unknown;
-  generatorVersion: unknown;
-}): {
+export function validatePracticeCompletionInput(
+  input: {
+    completionId: unknown;
+    completedAtMs: unknown;
+    utcDate: unknown;
+    difficulty: unknown;
+    rulesVersion: unknown;
+    generatorVersion: unknown;
+  },
+  options?: { nowMs?: number },
+): {
   completionId: string;
   completedAtMs: number;
   utcDate: string;
@@ -134,33 +168,48 @@ export function validatePracticeCompletionInput(input: {
   rulesVersion: string;
   generatorVersion: string;
 } {
-  const completionId =
-    typeof input.completionId === 'string' ? input.completionId.trim() : '';
+  if (typeof input.completionId !== 'string') throw new Error('MALFORMED_REQUEST');
+  const completionId = input.completionId.trim();
   if (!completionId || completionId.length > 128) {
+    throw new Error('MALFORMED_REQUEST');
+  }
+  if (
+    typeof input.completedAtMs !== 'number' &&
+    typeof input.completedAtMs !== 'string'
+  ) {
     throw new Error('MALFORMED_REQUEST');
   }
   const completedAtMs = Number(input.completedAtMs);
   if (!Number.isSafeInteger(completedAtMs) || completedAtMs < 0) {
     throw new Error('MALFORMED_REQUEST');
   }
-  const utcDate =
-    typeof input.utcDate === 'string' ? assertUtcDate(input.utcDate) : '';
-  if (!utcDate || utcDate !== utcDayFromEpochMs(completedAtMs)) {
-    // Activity day must match the completion timestamp's UTC calendar day.
+  const nowMs = options?.nowMs ?? Date.now();
+  if (completedAtMs > nowMs + MAX_COMPLETION_FUTURE_SKEW_MS) {
     throw new Error('MALFORMED_REQUEST');
   }
-  const difficulty = String(input.difficulty ?? '');
+  if (completedAtMs < nowMs - MAX_COMPLETION_AGE_MS) {
+    throw new Error('MALFORMED_REQUEST');
+  }
+  if (typeof input.utcDate !== 'string') throw new Error('MALFORMED_REQUEST');
+  const utcDate = assertUtcDate(input.utcDate);
+  if (utcDate !== utcDayFromEpochMs(completedAtMs)) {
+    throw new Error('MALFORMED_REQUEST');
+  }
+  if (typeof input.difficulty !== 'string') throw new Error('MALFORMED_REQUEST');
+  const difficulty = input.difficulty.trim();
   if (!['easy', 'medium', 'hard'].includes(difficulty)) {
     throw new Error('MALFORMED_REQUEST');
   }
-  const rulesVersion =
-    typeof input.rulesVersion === 'string' ? input.rulesVersion.trim() : '';
-  const generatorVersion =
-    typeof input.generatorVersion === 'string'
-      ? input.generatorVersion.trim()
-      : '';
-  if (!rulesVersion || rulesVersion.length > 64) throw new Error('MALFORMED_REQUEST');
-  if (!generatorVersion || generatorVersion.length > 64) {
+  if (typeof input.rulesVersion !== 'string') throw new Error('MALFORMED_REQUEST');
+  if (typeof input.generatorVersion !== 'string') {
+    throw new Error('MALFORMED_REQUEST');
+  }
+  const rulesVersion = input.rulesVersion.trim();
+  const generatorVersion = input.generatorVersion.trim();
+  if (!SUPPORTED_PRACTICE_RULES.has(rulesVersion)) {
+    throw new Error('MALFORMED_REQUEST');
+  }
+  if (!SUPPORTED_PRACTICE_GENERATORS.has(generatorVersion)) {
     throw new Error('MALFORMED_REQUEST');
   }
   return {

@@ -96,6 +96,26 @@ export async function countAllLedgerAwards(
       map.set(row.badge_id, Number(row.earned_count));
     }
   }
+  // Unstoppable: prefer stable occurrence indexes; ignore legacy window keys
+  // once any occurrence award exists (prevents late-history double-count).
+  const unstoppable = await pool.query<{
+    occurrence_count: string | number;
+    window_count: string | number;
+  }>(
+    `SELECT
+       count(*) FILTER (WHERE evidence_key LIKE 'unstoppable:occurrence:%')::int
+         AS occurrence_count,
+       count(*) FILTER (WHERE evidence_key LIKE 'unstoppable:window:%')::int
+         AS window_count
+     FROM player_badge_award
+     WHERE player_id = $1 AND badge_id = 'unstoppable'`,
+    [playerId],
+  );
+  const occ = Number(unstoppable.rows[0]?.occurrence_count ?? 0);
+  const win = Number(unstoppable.rows[0]?.window_count ?? 0);
+  if (occ > 0 || win > 0) {
+    map.set('unstoppable', occ > 0 ? occ : win);
+  }
   return map;
 }
 
