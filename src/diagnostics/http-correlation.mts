@@ -80,6 +80,16 @@ export function diagnosticRoute(url: string | undefined): string {
   if (path.includes('/leaderboards/weekly')) return 'leaderboard_weekly';
   if (path === '/v1/tournament/calendar') return 'tournament_calendar';
   if (path.includes('/manifests/')) return 'tournament_manifest';
+  if (path === '/v1/tournament/devices/register') return 'tournament_device_register';
+  if (/\/series\/[^/]+\/recovery-challenge$/.test(path)) {
+    return 'tournament_recovery_challenge';
+  }
+  if (/\/series\/[^/]+\/recover-writer$/.test(path)) {
+    return 'tournament_writer_recovery';
+  }
+  if (/\/series\/[^/]+\/reclaim-writer$/.test(path)) {
+    return 'tournament_writer_reclaim';
+  }
   if (path.includes('/series/') && /\/commands?(?:\/|$)/.test(path)) return 'tournament_command';
   if (path.includes('/series/')) return 'tournament_series';
   if (path.startsWith('/v1/tournament/')) return 'tournament_other';

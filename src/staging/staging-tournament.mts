@@ -9,6 +9,7 @@ import { PinnedRs256JwtVerifier } from '../tournament/auth/pinned-jwt-verifier.m
 import { PostgresSeriesWriterStore } from '../tournament/auth/series-writer-binding.mts';
 import { PostgresVerifiedIdentitySessionStore } from '../tournament/auth/postgres-verified-sessions.mts';
 import { PostgresSameDeviceRecovery } from '../tournament/auth/postgres-same-device-recovery.mts';
+import { PostgresUnanchoredWriterReclaim } from '../tournament/auth/unanchored-writer-reclaim.mts';
 import { createTournamentHttpHandler } from '../tournament/auth/tournament-http.mts';
 import { StagingDiagnosticReportFiles } from '../diagnostics/staging-report-files.mts';
 import { AtomicDailyClaimBootstrap } from '../tournament/claims/atomic-claim-bootstrap.mts';
@@ -77,6 +78,9 @@ export async function createStagingTournamentHandler(pool: pg.Pool, privateKey: 
   const enableRecovery = stagingSameDeviceRecoveryEnabled();
   if (enableRecovery) await assertStagingRecoverySchemaReady(pool);
   const recovery = enableRecovery ? new PostgresSameDeviceRecovery(pool) : undefined;
+  // Legacy unanchored reclaim is independent of device-crypto flag; schema
+  // already exposes original_device_credential_id on staging (preflight READY).
+  const unanchoredWriterReclaim = new PostgresUnanchoredWriterReclaim(pool);
   const claims = new AtomicDailyClaimBootstrap(pool, manifests, {
     enableUtcDailyManifests: true, anchorOriginalDevice: enableRecovery,
   });
@@ -92,6 +96,7 @@ export async function createStagingTournamentHandler(pool: pg.Pool, privateKey: 
     diagnosticReportPersist: (reportId, events) => diagnosticFiles.save(reportId, events),
     verifier, sessions, claims, writers, fence, pool, provenanceKey,
     ...(recovery ? { sameDeviceRecovery: recovery } : {}),
+    unanchoredWriterReclaim,
     rankings: new F2CRankingService(pool, { provenanceKey }),
     rankedHttpGate: { runtimeProfile: 'staging', enableFlag: 'true' },
     gameplayForSession: (gateway) => new TrustedGameplayService({

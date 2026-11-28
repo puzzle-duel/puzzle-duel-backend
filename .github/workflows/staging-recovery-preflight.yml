@@ -43,6 +43,12 @@ jobs:
           import pg from 'pg';
 
           const config = readFileSync('/home/pzd-staging/pzd-staging/staging.env', 'utf8');
+          const flagLine = config.split(/\r?\n/).find(x =>
+            /^PZD_STAGING_SAME_DEVICE_RECOVERY_ENABLED=/.test(x));
+          // Boolean only — never print other env keys/values.
+          const recoveryFlagEnabled = flagLine !== undefined &&
+            flagLine.slice('PZD_STAGING_SAME_DEVICE_RECOVERY_ENABLED='.length)
+              .trim().replace(/^['"]|['"]$/g, '') === 'true';
           const line = config.split(/\r?\n/).find(x => /^PZD_STAGING_DATABASE_URL=/.test(x));
           if (!line) throw new Error('Staging DB configuration unavailable');
           let value = line.slice('PZD_STAGING_DATABASE_URL='.length).trim();
@@ -72,6 +78,7 @@ jobs:
             const checks = objects.rows[0];
             const schemaReady = Object.values(checks).every(v => v === true);
             let unanchored = 'not checked (schema missing)';
+            let reclaimEligible = 'not checked (schema missing)';
             // This is a separate staging-only operator migration, not a
             // general Stage F2 schema migration. Do not infer readiness from
             // pzd_schema_migration history.
@@ -84,7 +91,27 @@ jobs:
                     AND w.original_device_credential_id IS NULL
                 ) AS present
               `);
-              unanchored = r.rows[0].present ? 'YES — historical claims must remain fail-closed' : 'NO';
+              unanchored = r.rows[0].present
+                ? 'YES — historical NULL-anchor claims exist'
+                : 'NO';
+              // Boolean only: prior writer revoked/expired + unanchored + active.
+              // Does NOT prove any specific owner series is reclaimable.
+              const eligible = await db.query(`
+                SELECT EXISTS(
+                  SELECT 1 FROM public.tournament_series_writer w
+                  JOIN public.tournament_daily_claim c ON c.series_id::text=w.series_key
+                  JOIN public.tournament_auth_session s ON s.session_id=w.session_id
+                  WHERE c.status IN ('ACTIVE', 'AWAIT_ADVANCE')
+                    AND w.original_device_credential_id IS NULL
+                    AND (
+                      s.revoked_at_ms IS NOT NULL
+                      OR s.expires_at_ms <= floor(extract(epoch from clock_timestamp()) * 1000)::bigint
+                    )
+                ) AS present
+              `);
+              reclaimEligible = eligible.rows[0].present
+                ? 'YES (boolean only — not individual-series proof)'
+                : 'NO';
             }
             await db.query('ROLLBACK');
             console.log('## Staging writer recovery readiness');
@@ -99,8 +126,14 @@ jobs:
             console.log('| Auth session credential column | ' + (checks.session_column ? 'PRESENT' : 'MISSING') + ' |');
             console.log('| Original writer credential column | ' + (checks.writer_column ? 'PRESENT' : 'MISSING') + ' |');
             console.log('| Active unanchored historical claims | ' + unanchored + ' |');
+            console.log('| Reclaim-eligible unanchored (boolean) | ' + reclaimEligible + ' |');
+            console.log('| PZD_STAGING_SAME_DEVICE_RECOVERY_ENABLED | ' +
+              (recoveryFlagEnabled ? 'true' : 'false') + ' |');
             console.log();
             console.log('**Activation gate:** ' + (schemaReady ? 'SCHEMA READY (UAT still required)' : 'BLOCKED — do not enable recovery yet'));
+            console.log('**Device-crypto recovery runtime:** ' +
+              (recoveryFlagEnabled ? 'ENABLED' : 'DISABLED (device register/challenge return 404)'));
+            console.log('**Note:** Global preflight booleans do not prove a specific legacy claim is reclaimable.');
           } catch (error) {
             console.log('Recovery preflight could not complete; activation is BLOCKED.');
             process.exitCode = 1;

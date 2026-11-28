@@ -79,6 +79,34 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
   );
   assert.equal(diagnosticRoute('/v1/tournament/series/secret-series-id/command'), 'tournament_command');
   assert.equal(diagnosticRoute('/v1/tournament/series/secret-series-id'), 'tournament_series');
+  assert.equal(
+    diagnosticRoute('/v1/tournament/devices/register'),
+    'tournament_device_register',
+  );
+  assert.equal(
+    diagnosticRoute('/v1/tournament/series/secret-series-id/recovery-challenge'),
+    'tournament_recovery_challenge',
+  );
+  assert.equal(
+    diagnosticRoute('/v1/tournament/series/secret-series-id/recover-writer'),
+    'tournament_writer_recovery',
+  );
+  assert.equal(
+    diagnosticRoute('/v1/tournament/series/secret-series-id/reclaim-writer'),
+    'tournament_writer_reclaim',
+  );
+  for (const route of [
+    'tournament_device_register',
+    'tournament_recovery_challenge',
+    'tournament_writer_recovery',
+    'tournament_writer_reclaim',
+  ]) {
+    assert.match(
+      inspectorAllowlist,
+      new RegExp(`\\b${route}\\b`),
+      `Inspector allowed_routes must include ${route}`,
+    );
+  }
 
   assert.equal(diagnosticRoute('/v1/auth/guest'), 'guest_auth');
   assert.equal(diagnosticRoute('/v1/auth/providers/continue'), 'provider_auth');
