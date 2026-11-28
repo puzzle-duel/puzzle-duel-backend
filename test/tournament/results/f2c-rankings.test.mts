@@ -262,7 +262,11 @@ async function seedSeries(args: {
      ) VALUES ($1,$2,1,$3,$4,$5,$6,FALSE,$7,FALSE)`,
     [
       seriesId, played.length, mode === 'five' ? 'ACTIVE' : 'AWAIT_ADVANCE',
-      h1ReceivedAtMs + 300_000, args.hardCutoffAtMs === undefined ? null : args.hardCutoffAtMs,
+      h1ReceivedAtMs + 300_000,
+      // null remains the intentional incomplete/uncertain stamp for F2-C settlement
+      // gates (UNCERTAIN_SERIES). Callers that need an open play window must pass
+      // an explicit far-future hardCutoffAtMs — do not default open here.
+      args.hardCutoffAtMs === undefined ? null : args.hardCutoffAtMs,
       running, h1AdmissionId,
     ],
   );

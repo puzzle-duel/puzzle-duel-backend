@@ -300,20 +300,25 @@ describePg('player personal best PostgreSQL max-only upsert', async (t) => {
   });
 
   await t.test('isolated projection failure does not abort F2-B; derive reconciles PB', async () => {
+    // Disposable stubs only — drop first so a polluted shared DB cannot leave a
+    // wider NOT NULL schema that rejects the fixture INSERT shape.
     await adminPool.query(`
-      CREATE TABLE IF NOT EXISTS tournament_daily_series_completion (
+      DROP TABLE IF EXISTS tournament_daily_series_completion CASCADE;
+      DROP TABLE IF EXISTS tournament_verified_subgame_score CASCADE;
+      DROP TABLE IF EXISTS trusted_challenge_binding CASCADE;
+      CREATE TABLE tournament_daily_series_completion (
         series_id uuid PRIMARY KEY,
         player_id text NOT NULL,
         completed_at_ms bigint NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS tournament_verified_subgame_score (
+      CREATE TABLE tournament_verified_subgame_score (
         series_id uuid NOT NULL,
         subgame_ordinal int NOT NULL,
         score bigint NOT NULL,
         PRIMARY KEY (series_id, subgame_ordinal)
       );
       -- Staging-real type: series_key TEXT (not UUID). UUID here masked 42883.
-      CREATE TABLE IF NOT EXISTS trusted_challenge_binding (
+      CREATE TABLE trusted_challenge_binding (
         series_key text NOT NULL,
         subgame_ordinal int NOT NULL,
         rules_version text,
@@ -489,19 +494,22 @@ describePg('player personal best PostgreSQL max-only upsert', async (t) => {
 
   await t.test('GET merges derived tournament bests over stale/partial projections', async () => {
     await adminPool.query(`
-      CREATE TABLE IF NOT EXISTS tournament_daily_series_completion (
+      DROP TABLE IF EXISTS tournament_daily_series_completion CASCADE;
+      DROP TABLE IF EXISTS tournament_verified_subgame_score CASCADE;
+      DROP TABLE IF EXISTS trusted_challenge_binding CASCADE;
+      CREATE TABLE tournament_daily_series_completion (
         series_id uuid PRIMARY KEY,
         player_id text NOT NULL,
         completed_at_ms bigint NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS tournament_verified_subgame_score (
+      CREATE TABLE tournament_verified_subgame_score (
         series_id uuid NOT NULL,
         subgame_ordinal int NOT NULL,
         score bigint NOT NULL,
         PRIMARY KEY (series_id, subgame_ordinal)
       );
       -- Staging-real type: series_key TEXT (not UUID).
-      CREATE TABLE IF NOT EXISTS trusted_challenge_binding (
+      CREATE TABLE trusted_challenge_binding (
         series_key text NOT NULL,
         subgame_ordinal int NOT NULL,
         rules_version text,
