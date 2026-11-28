@@ -16,6 +16,7 @@ import {
 } from './pinned-jwt-verifier.mts';
 import type { PostgresVerifiedIdentitySessionStore } from './postgres-verified-sessions.mts';
 import type { PostgresSameDeviceRecovery } from './postgres-same-device-recovery.mts';
+import type { PostgresUnanchoredWriterReclaim } from './unanchored-writer-reclaim.mts';
 import type { DeviceRecoveryProofInput } from './device-recovery-proof.mts';
 import type { AtomicDailyClaimBootstrap } from '../claims/atomic-claim-bootstrap.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
@@ -138,6 +139,11 @@ export interface TournamentHttpDeps {
   writers: PostgresSeriesWriterStore;
   /** Optional, server-controlled candidate; absent means all recovery routes deny. */
   sameDeviceRecovery?: PostgresSameDeviceRecovery;
+  /**
+   * Verified-account reclaim for legacy unanchored writers only.
+   * Independent of device-crypto recovery; never backfills device anchors.
+   */
+  unanchoredWriterReclaim?: PostgresUnanchoredWriterReclaim;
   fence: SeriesFenceStore;
   /** Pool used for canonical ordinal resolution (P1-F14). */
   pool: pg.Pool;
@@ -470,6 +476,28 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           session, seriesId: recoveryMatch[1]!,
           proof: data.proof as DeviceRecoveryProofInput,
           signatureBase64Url: data.signatureBase64Url,
+        });
+        send(res, outcome.ok ? 200 : 409,
+          outcome.ok ? outcome.data : { error: outcome.reason });
+        return;
+      }
+
+      const reclaimMatch =
+        /^\/v1\/tournament\/series\/([0-9a-f-]{36})\/reclaim-writer$/.exec(path);
+      if (reclaimMatch && method === 'POST') {
+        const reclaim = deps.unanchoredWriterReclaim;
+        if (!reclaim) {
+          send(res, 404, { error: 'NOT_FOUND' });
+          return;
+        }
+        if (req.headers['transfer-encoding'] !== undefined ||
+            (req.headers['content-length'] !== undefined &&
+             req.headers['content-length'] !== '0')) {
+          send(res, 400, { error: 'MALFORMED_REQUEST' });
+          return;
+        }
+        const outcome = await reclaim.reclaim({
+          session, seriesId: reclaimMatch[1]!,
         });
         send(res, outcome.ok ? 200 : 409,
           outcome.ok ? outcome.data : { error: outcome.reason });

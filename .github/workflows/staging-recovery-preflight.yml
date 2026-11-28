@@ -43,6 +43,12 @@ jobs:
           import pg from 'pg';
 
           const config = readFileSync('/home/pzd-staging/pzd-staging/staging.env', 'utf8');
+          const flagLine = config.split(/\r?\n/).find(x =>
+            /^PZD_STAGING_SAME_DEVICE_RECOVERY_ENABLED=/.test(x));
+          // Boolean only — never print other env keys/values.
+          const recoveryFlagEnabled = flagLine !== undefined &&
+            flagLine.slice('PZD_STAGING_SAME_DEVICE_RECOVERY_ENABLED='.length)
+              .trim().replace(/^['"]|['"]$/g, '') === 'true';
           const line = config.split(/\r?\n/).find(x => /^PZD_STAGING_DATABASE_URL=/.test(x));
           if (!line) throw new Error('Staging DB configuration unavailable');
           let value = line.slice('PZD_STAGING_DATABASE_URL='.length).trim();
@@ -84,7 +90,9 @@ jobs:
                     AND w.original_device_credential_id IS NULL
                 ) AS present
               `);
-              unanchored = r.rows[0].present ? 'YES — historical claims must remain fail-closed' : 'NO';
+              unanchored = r.rows[0].present
+                ? 'YES — use verified unanchored reclaim (never fabricate device proof)'
+                : 'NO';
             }
             await db.query('ROLLBACK');
             console.log('## Staging writer recovery readiness');
@@ -99,8 +107,12 @@ jobs:
             console.log('| Auth session credential column | ' + (checks.session_column ? 'PRESENT' : 'MISSING') + ' |');
             console.log('| Original writer credential column | ' + (checks.writer_column ? 'PRESENT' : 'MISSING') + ' |');
             console.log('| Active unanchored historical claims | ' + unanchored + ' |');
+            console.log('| PZD_STAGING_SAME_DEVICE_RECOVERY_ENABLED | ' +
+              (recoveryFlagEnabled ? 'true' : 'false') + ' |');
             console.log();
             console.log('**Activation gate:** ' + (schemaReady ? 'SCHEMA READY (UAT still required)' : 'BLOCKED — do not enable recovery yet'));
+            console.log('**Device-crypto recovery runtime:** ' +
+              (recoveryFlagEnabled ? 'ENABLED' : 'DISABLED (device register/challenge return 404)'));
           } catch (error) {
             console.log('Recovery preflight could not complete; activation is BLOCKED.');
             process.exitCode = 1;

@@ -31,6 +31,7 @@ import {
 } from '../auth/ranked-feature-gate.mts';
 import { createTournamentHttpHandler } from '../auth/tournament-http.mts';
 import { PostgresSameDeviceRecovery } from '../auth/postgres-same-device-recovery.mts';
+import { PostgresUnanchoredWriterReclaim } from '../auth/unanchored-writer-reclaim.mts';
 import type { SessionAuthorizationGateway } from '../auth/session-authorization-gateway.mts';
 import { AtomicDailyClaimBootstrap } from '../claims/atomic-claim-bootstrap.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
@@ -135,6 +136,11 @@ export async function createUatHandler(pool: pg.Pool, options?: {
   const sameDeviceRecovery = recoveryEnabled
     ? new PostgresSameDeviceRecovery(pool) : undefined;
   if (sameDeviceRecovery) await sameDeviceRecovery.migrate();
+  // Always migrate recovery columns so unanchored reclaim can distinguish NULL
+  // anchors; device-crypto routes remain gated by sameDeviceRecovery.
+  const reclaimSchema = new PostgresSameDeviceRecovery(pool);
+  await reclaimSchema.migrate();
+  const unanchoredWriterReclaim = new PostgresUnanchoredWriterReclaim(pool);
   const claims = new AtomicDailyClaimBootstrap(pool, manifests, {
     anchorOriginalDevice: recoveryEnabled,
     enableUtcDailyManifests: dailyEnabled,
@@ -153,6 +159,7 @@ export async function createUatHandler(pool: pg.Pool, options?: {
     claims,
     writers,
     sameDeviceRecovery,
+    unanchoredWriterReclaim,
     fence,
     pool,
     provenanceKey,
