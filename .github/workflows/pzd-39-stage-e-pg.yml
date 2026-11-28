@@ -102,7 +102,37 @@ jobs:
           path: puzzle-duel-client
           persist-credentials: false
       - name: Stage F1 signed JWT + session + HTTP auth
-        run: npm run test:stage-f1-auth
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:stage-f1-auth | tee /tmp/stage-e-f1-auth.log
+          python3 - <<'PY'
+          import pathlib, re, sys
+          log = pathlib.Path('/tmp/stage-e-f1-auth.log').read_text()
+          for field in ('pass', 'fail', 'skipped'):
+              match = re.search(r'(?m)^[#ℹ]\s*'+field+r'\s+(\d+)\s*$', log)
+              if not match:
+                  sys.exit('Missing Node test count for '+field)
+              count = int(match.group(1))
+              if field == 'pass' and count == 0:
+                  sys.exit('No tests passed')
+              if field != 'pass' and count != 0:
+                  sys.exit(f'{field}={count} is unacceptable')
+          required = [
+              'unanchored reclaim after idle 5 minutes preserves 4800 progress',
+              'unanchored reclaim after idle 1 hour preserves 4800 progress',
+              'unanchored reclaim after idle 24 hours preserves 4800 progress',
+              'same-session resume refreshes soft idle without generation bump',
+              'hard cutoff still blocks reclaim after idle',
+              'inactivity forfeit does not fire while hard cutoff remains open',
+          ]
+          for name in required:
+              if f'✔ {name}' not in log and f'✓ {name}' not in log:
+                  # Node test runner prints with leading ✔
+                  if not re.search(r'[✔✓]\s+'+re.escape(name), log):
+                      sys.exit('Missing executed idle-resume regression: '+name)
+          print('Stage F1 auth PASS, FAIL=0, SKIP=0; idle-resume regressions executed')
+          PY
       - name: Stage F1 immutable daily claim + atomic bootstrap PostgreSQL proof
         run: npm run test:stage-f1
       - name: Stage F1 authenticated tournament HTTP E2E

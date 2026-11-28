@@ -46,8 +46,11 @@ describe('PZD-38 Gate A — PostgreSQL durable journal', () => {
     await journal.migrate();
     await fence.migrate();
 
+    // Soft idle may elapse between admit and adjudicate; hard cutoff stays open
+    // so the durable predeadline H1 must apply and soft-idle forfeit must not fire.
     const idleDeadlineAt = idleDeadlineFrom(T0, 300);
-    await fence.put(baseFence('pg-s1', { idleDeadlineAt, hardCutoffAt: idleDeadlineAt }));
+    const hardCutoffAt = new Date(idleDeadlineAt.getTime() + 24 * 60 * 60_000);
+    await fence.put(baseFence('pg-s1', { idleDeadlineAt, hardCutoffAt }));
     clock.set(new Date(idleDeadlineAt.getTime() - 1));
     const arbiter = new SeriesCommandArbiter(journal, fence, {
       resolveMoveEffect: fixedMoveEffect(42, true),
@@ -76,6 +79,7 @@ describe('PZD-38 Gate A — PostgreSQL durable journal', () => {
       assert.equal(result.state.status, 'AWAIT_ADVANCE');
       assert.notEqual(result.state.status, 'COMPLETED');
       assert.equal(result.state.resultsPublished, false);
+      assert.equal(result.state.score, 42);
       assert.equal(
         result.command.trustedReceivedAt.getTime(),
         idleDeadlineAt.getTime() - 1,
@@ -95,14 +99,20 @@ describe('PZD-38 Gate A — PostgreSQL durable journal', () => {
     if (again.decision === 'apply' && result.decision === 'apply') {
       assert.equal(again.duplicateReplay, true);
       assert.equal(again.state.score, 42);
+      assert.equal(again.state.status, 'AWAIT_ADVANCE');
       assert.equal(
         again.command.trustedReceivedAt.toISOString(),
         result.command.trustedReceivedAt.toISOString(),
       );
     }
 
+    // Soft idle is past; hard cutoff remains open → forfeit must stay blocked.
     const forfeit = await arbiter.tryForfeitForInactivity('pg-s1');
     assert.equal(forfeit.ok, false);
+    if (!forfeit.ok) assert.equal(forfeit.reason, 'NOT_EXPIRED');
+    const after = await fence.get('pg-s1');
+    assert.equal(after?.status, 'AWAIT_ADVANCE');
+    assert.equal(after?.score, 42);
 
     await pool.end();
   });

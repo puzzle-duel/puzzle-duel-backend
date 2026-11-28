@@ -23,22 +23,8 @@ import { SeriesCommandArbiter } from '../../../src/tournament/ingress/arbiter.mt
 import { idleDeadlineFrom } from '../../../src/tournament/ingress/types.mts';
 import { fixedMoveEffect } from '../ingress/test-helpers.mts';
 
-const url =
-  process.env.PZD_INGRESS_DATABASE_URL ??
-  'postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress';
-
-async function requirePg(t: { skip: (msg?: string) => void }) {
-  const pool = new pg.Pool({ connectionString: url, max: 2 });
-  try {
-    await pool.query('SELECT 1');
-    await pool.end();
-    return true;
-  } catch {
-    await pool.end().catch(() => undefined);
-    t.skip(`postgres unavailable at ${url}`);
-    return false;
-  }
-}
+const url = process.env.PZD_INGRESS_DATABASE_URL;
+assert.ok(url, 'PostgreSQL 18 required; never skip idle-resume tests');
 
 function manifest() {
   const fixture = JSON.parse(readFileSync(
@@ -66,14 +52,6 @@ function keypair() {
 }
 
 async function setup(anchorOriginalDevice = false) {
-  const probe = new pg.Pool({ connectionString: url, max: 1 });
-  try {
-    await probe.query('SELECT 1');
-  } catch (err) {
-    await probe.end().catch(() => undefined);
-    throw Object.assign(new Error(`postgres unavailable at ${url}`), { code: 'PG_UNAVAILABLE' });
-  }
-  await probe.end();
   const pool = new pg.Pool({ connectionString: url, max: 12 });
   for (const sql of [
     'DROP TABLE IF EXISTS tournament_writer_recovery_challenge',
@@ -111,6 +89,23 @@ async function setup(anchorOriginalDevice = false) {
     });
   }
   async function cleanup() {
+    for (const sql of [
+      'DROP TABLE IF EXISTS tournament_writer_recovery_challenge',
+      'ALTER TABLE IF EXISTS tournament_series_writer DROP COLUMN IF EXISTS original_device_credential_id',
+      'ALTER TABLE IF EXISTS tournament_auth_session DROP COLUMN IF EXISTS device_credential_id',
+      'DROP TABLE IF EXISTS tournament_device_credential',
+      'DROP TABLE IF EXISTS tournament_series_writer',
+      'DROP TABLE IF EXISTS authoritative_game_snapshot',
+      'DROP TABLE IF EXISTS accepted_move_ledger',
+      'DROP TABLE IF EXISTS trusted_challenge_binding',
+      'DROP TABLE IF EXISTS series_fence_state',
+      'DROP TABLE IF EXISTS tournament_daily_claim CASCADE',
+      'DROP TABLE IF EXISTS command_admission_journal',
+      'DROP TABLE IF EXISTS tournament_auth_session',
+      'DROP TABLE IF EXISTS tournament_verified_identity',
+    ]) {
+      await pool.query(sql);
+    }
     await pool.end();
   }
   return { pool, sessions, claims, recovery, reclaim, open, cleanup };
@@ -176,8 +171,7 @@ for (const age of [
   { label: '1 hour', ms: 60 * 60_000 },
   { label: '24 hours', ms: 24 * 60 * 60_000 },
 ]) {
-  test(`unanchored reclaim after idle ${age.label} preserves 4800 progress`, async (t) => {
-    if (!(await requirePg(t))) return;
+  test(`unanchored reclaim after idle ${age.label} preserves 4800 progress`, async () => {
     const env = await setup(false);
     try {
       const original = await env.open(`idle-${age.ms}`);
@@ -215,8 +209,7 @@ for (const age of [
   });
 }
 
-test('same-session resume refreshes soft idle without generation bump', async (t) => {
-  if (!(await requirePg(t))) return;
+test('same-session resume refreshes soft idle without generation bump', async () => {
   const env = await setup(false);
   try {
     const session = await env.open('same-session-idle');
@@ -239,8 +232,7 @@ test('same-session resume refreshes soft idle without generation bump', async (t
   }
 });
 
-test('session expiry then login reclaim after idle succeeds', async (t) => {
-  if (!(await requirePg(t))) return;
+test('session expiry then login reclaim after idle succeeds', async () => {
   const env = await setup(false);
   try {
     const original = await env.open('session-expiry-idle');
@@ -261,8 +253,7 @@ test('session expiry then login reclaim after idle succeeds', async (t) => {
   }
 });
 
-test('concurrent active writer still rejected after idle expiry', async (t) => {
-  if (!(await requirePg(t))) return;
+test('concurrent active writer still rejected after idle expiry', async () => {
   const env = await setup(false);
   try {
     const original = await env.open('concurrent-idle');
@@ -284,8 +275,7 @@ test('concurrent active writer still rejected after idle expiry', async (t) => {
   }
 });
 
-test('hard cutoff still blocks reclaim after idle', async (t) => {
-  if (!(await requirePg(t))) return;
+test('hard cutoff still blocks reclaim after idle', async () => {
   const env = await setup(false);
   try {
     const original = await env.open('hard-cutoff-idle');
@@ -307,8 +297,7 @@ test('hard cutoff still blocks reclaim after idle', async (t) => {
   }
 });
 
-test('anchored recovery after idle refreshes deadline and preserves score', async (t) => {
-  if (!(await requirePg(t))) return;
+test('anchored recovery after idle refreshes deadline and preserves score', async () => {
   const env = await setup(true);
   try {
     const key = keypair();
@@ -460,4 +449,35 @@ test('hard cutoff forfeit still terminates unfinished series', async () => {
   if (!attempt.ok) return;
   assert.equal(attempt.state.status, 'FORFEITED');
   assert.equal(attempt.state.score, 4800);
+});
+
+test('same-session reclaim rejects revoked caller session under lock', async () => {
+  const env = await setup(false);
+  try {
+    const session = await env.open('same-session-revoked');
+    const seriesId = await claimUnanchored(env, session);
+    await ageIdle(env.pool, seriesId, 60_000);
+    await env.sessions.revokeSession(
+      {
+        issuer: 'https://test.example.org',
+        subject: 'same-session-revoked',
+        issuedAt: Math.floor(Date.now() / 1000) - 5,
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        keyId: 'server-verified',
+      },
+      session.sessionSecret,
+    );
+    const denied = await env.reclaim.reclaim({ session, seriesId });
+    assert.deepEqual(denied, { ok: false, reason: 'RECOVERY_NOT_ELIGIBLE' });
+    const fence = await env.pool.query(
+      `SELECT writer_generation, score, status FROM series_fence_state
+       WHERE series_key = $1`,
+      [seriesId],
+    );
+    assert.equal(Number(fence.rows[0].writer_generation), 1);
+    assert.equal(Number(fence.rows[0].score), 4800);
+    assert.equal(fence.rows[0].status, 'ACTIVE');
+  } finally {
+    await env.cleanup();
+  }
 });

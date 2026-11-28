@@ -83,7 +83,8 @@ export async function bootMemory(opts?: {
     writerGeneration: auth.session.writerGeneration,
     status: 'ACTIVE',
     idleDeadlineAt: idleDeadlineFrom(T0, 300),
-    hardCutoffAt: new Date(T0.getTime() + 7 * 24 * 60 * 60_000),
+    // Far future vs wall-clock DB stamps used by hardCutoffAllows (not ControllableClock).
+    hardCutoffAt: new Date('2099-01-01T00:00:00.000Z'),
     score: 0,
     resultsPublished: false,
     lastAppliedAdmissionId: null,
