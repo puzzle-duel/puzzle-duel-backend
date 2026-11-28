@@ -87,15 +87,18 @@ jobs:
           root='/home/pzd-staging/pzd-staging'
           d=root+'/diagnostic-reports'
           base=root+'/http-diagnostics.log'
-          allowed_codes=set('UNAUTHENTICATED NOT_FOUND MALFORMED_REQUEST RATE_LIMITED AUTH_UNAVAILABLE TOURNAMENT_UNAVAILABLE STALE_WRITER WRITER_NOT_AUTHORIZED WRITER_STILL_ACTIVE SERIES_NOT_OWNED SERIES_STATE_INCONSISTENT SERIES_STATE_CORRUPT SERIES_TERMINAL RECOVERY_NOT_ELIGIBLE RECOVERY_PROOF_INVALID PLAYER_MISMATCH IDLE_EXPIRED HARD_CUTOFF_EXPIRED SNAPSHOT_CHANGED INVALID_REFRESH REFRESH_REPLAY REFRESH_EXPIRED TOKEN_FORMAT_INVALID TOKEN_NOT_FOUND FAMILY_REVOKED FAMILY_MISSING GUEST_LOGOUT_REVOKED RANKED_AUTH_REQUIRED ACCOUNT_CONFLICT GUEST_PROOF_REQUIRED INVALID_PROVIDER_ASSERTION INVALID_PROVIDER_CHALLENGE PROVIDER_CONFIG_MISSING AUTH_CHALLENGE_ISSUED AUTH_LOGIN_SUCCESS AUTH_LINK_SUCCESS PROVIDER_KEYS_UNAVAILABLE ACCOUNT_SWITCH_CONFIRMATION_REQUIRED INVALID_CONTINUATION AUTH_CONTINUE_SUCCESS AUTH_CONTINUE_CONFIRMED RECOVERY_NOT_LINKED RECOVERY_OPERATION_INCOMPLETE SCHEMA_NOT_READY'.split())
-          allowed_routes=set('tournament_session tournament_manifest tournament_command tournament_series tournament_calendar tournament_device_register tournament_recovery_challenge tournament_writer_recovery tournament_writer_reclaim tournament_other leaderboard_daily leaderboard_weekly guest_auth provider_auth diagnostic_report profile_badges profile_personal_records profile_other other'.split())
+          allowed_codes=set('UNAUTHENTICATED NOT_FOUND MALFORMED_REQUEST RATE_LIMITED AUTH_UNAVAILABLE TOURNAMENT_UNAVAILABLE STALE_WRITER WRITER_NOT_AUTHORIZED WRITER_STILL_ACTIVE SERIES_NOT_OWNED SERIES_STATE_INCONSISTENT SERIES_STATE_CORRUPT SERIES_TERMINAL RECOVERY_NOT_ELIGIBLE RECOVERY_PROOF_INVALID PLAYER_MISMATCH IDLE_EXPIRED HARD_CUTOFF_EXPIRED SNAPSHOT_CHANGED INVALID_REFRESH REFRESH_REPLAY REFRESH_EXPIRED TOKEN_FORMAT_INVALID TOKEN_NOT_FOUND FAMILY_REVOKED FAMILY_MISSING GUEST_LOGOUT_REVOKED RANKED_AUTH_REQUIRED ACCOUNT_CONFLICT GUEST_PROOF_REQUIRED INVALID_PROVIDER_ASSERTION INVALID_PROVIDER_CHALLENGE PROVIDER_CONFIG_MISSING AUTH_CHALLENGE_ISSUED AUTH_LOGIN_SUCCESS AUTH_LINK_SUCCESS PROVIDER_KEYS_UNAVAILABLE ACCOUNT_SWITCH_CONFIRMATION_REQUIRED INVALID_CONTINUATION AUTH_CONTINUE_SUCCESS AUTH_CONTINUE_CONFIRMED RECOVERY_NOT_LINKED RECOVERY_OPERATION_INCOMPLETE SCHEMA_NOT_READY BADGE_SYNC_FAILED BATCH_TOO_LARGE INVALID_UTC_DATE INVALID_COMPLETED_AT_MS'.split())
+          allowed_routes=set('tournament_session tournament_manifest tournament_command tournament_series tournament_calendar tournament_device_register tournament_recovery_challenge tournament_writer_recovery tournament_writer_reclaim tournament_other leaderboard_daily leaderboard_weekly guest_auth provider_auth diagnostic_report profile_badges profile_badge_sync profile_personal_records profile_other other'.split())
           allowed_events=set('applicationStarted httpCompleted httpFailed authExpired authRefreshSucceeded authRefreshFailed sessionRestored sessionRestoreFailed writerBindingRejected diagnosticFailure'.split())
+          allowed_badge_codes=set('badge_sync_received badge_sync_completed badge_sync_failed practice_completion_persisted practice_master_awarded'.split())
           import re as _re
           _auth_sqlstate=_re.compile(r'^AUTH_SQLSTATE_\d{5}$')
           def safe(v,allowed):
               if isinstance(v,str) and (v in allowed or _auth_sqlstate.fullmatch(v)):
                   return v
               return 'not_recorded'
+          def safe_count(v):
+              return str(v) if type(v) is int and 0<=v<=1000000 else 'n/a'
           def check_file(path,max_bytes):
               try: st=os.lstat(path)
               except FileNotFoundError: return False
@@ -160,6 +163,7 @@ jobs:
                   if remaining<=0: break
               return b'\n'.join(chunks).splitlines()
           http=[]
+          badge_ops=[]
           if recent:
               lines=latest_http_bytes()
           else:
@@ -171,14 +175,21 @@ jobs:
           for line in lines:
               try: e=json.loads(line)
               except (ValueError,TypeError,UnicodeDecodeError): continue
-              if not isinstance(e,dict) or e.get('code')!='http_completed': continue
+              if not isinstance(e,dict): continue
+              code=e.get('code')
+              if code in allowed_badge_codes:
+                  if not recent and e.get('requestId') not in req_ids: continue
+                  badge_ops.append(e)
+                  continue
+              if code!='http_completed': continue
               if not recent and e.get('requestId') not in req_ids: continue
               if type(e.get('status')) is not int or not 100<=e['status']<=599: continue
               http.append(e)
           if recent:
-              # Correlate the same retained HTTP request IDs with available
+              # Correlate the same retained HTTP / badge-sync request IDs with available
               # submitted diagnostics without including unrelated reports.
               backend_ids={e.get('requestId') for e in http if isinstance(e.get('requestId'),str)}
+              backend_ids.update(e.get('requestId') for e in badge_ops if isinstance(e.get('requestId'),str))
               for events in report_files:
                   selected.extend(e for e in events if e.get('requestId') in backend_ids)
           print('## Staging Unified Request Log Inspector')
@@ -208,6 +219,25 @@ jobs:
               print('- HTTP %d: %d' % (code,count))
           if not http: print('- No retained HTTP match')
           print()
+          print('### Practice badge sync operations')
+          print('| # | Event | Submitted | Inserted | Duplicate completions | Lifetime | Practice Master earned | Newly awarded | HTTP | Duration | Error |')
+          print('| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |')
+          for n,e in enumerate(badge_ops[:10000],1):
+              duration=e.get('durationMs')
+              duration=str(round(duration))+'ms' if type(duration) in (int,float) and 0<=duration<=120000 else 'n/a'
+              status=e.get('httpStatus')
+              status=str(status) if type(status) is int and 100<=status<=599 else 'n/a'
+              print('| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' %
+                    (n,safe(e.get('code'),allowed_badge_codes),
+                     safe_count(e.get('submittedCount')),
+                     safe_count(e.get('acceptedCount')),
+                     safe_count(e.get('duplicateCount')),
+                     safe_count(e.get('lifetimeCompletionCount')),
+                     safe_count(e.get('practiceMasterEarnedCount')),
+                     safe_count(e.get('newlyAwardedMilestoneCount')),
+                     status,duration,safe(e.get('errorCategory'),allowed_codes)))
+          if not badge_ops: print('| — | — | — | — | — | — | — | — | — | — | Not retained |')
+          print()
           print('### Matching client diagnostic events')
           print('| # | Event | Operation | Method | HTTP | Duration | Error code |')
           print('| ---: | --- | --- | --- | ---: | ---: | --- |')
@@ -226,5 +256,5 @@ jobs:
           print()
           print('Scope: current/.1 backend HTTP metadata and 24h private client reports.')
           print('Missing correlation or unlogged events cannot be reconstructed retroactively.')
-          if len(http)>10000 or len(selected)>10000: print('Output truncated at 10,000 rows per category.')
+          if len(http)>10000 or len(selected)>10000 or len(badge_ops)>10000: print('Output truncated at 10,000 rows per category.')
           PY

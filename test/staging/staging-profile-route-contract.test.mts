@@ -1,0 +1,65 @@
+/**
+ * PZD-56: keep intended staging account-scoped profile routes explicit.
+ * Prevents recurrence of the personal-records / badge-sync ingress omission class.
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { isStagingRankedRoute } from '../../src/staging/staging-server.mts';
+import { diagnosticRoute } from '../../src/diagnostics/http-correlation.mts';
+
+/** Intended staging profile/account-scoped HTTP surface — method+path exact. */
+const INTENDED_STAGING_PROFILE_ROUTES: ReadonlyArray<{
+  readonly path: string;
+  readonly method: string;
+  readonly diagnostic: string;
+}> = [
+  { path: '/v1/profile/me/badges', method: 'GET', diagnostic: 'profile_badges' },
+  {
+    path: '/v1/profile/me/badges/practice/sync',
+    method: 'POST',
+    diagnostic: 'profile_badge_sync',
+  },
+  {
+    path: '/v1/profile/me/personal-records',
+    method: 'GET',
+    diagnostic: 'profile_personal_records',
+  },
+  {
+    path: '/v1/profile/me/personal-records/practice/sync',
+    method: 'POST',
+    diagnostic: 'profile_personal_records',
+  },
+  {
+    path: '/v1/diagnostics/reports',
+    method: 'POST',
+    diagnostic: 'diagnostic_report',
+  },
+];
+
+test('intended staging profile routes are forwarded with correct methods', () => {
+  for (const route of INTENDED_STAGING_PROFILE_ROUTES) {
+    assert.equal(
+      isStagingRankedRoute(route.path, route.method),
+      true,
+      `${route.method} ${route.path} must forward`,
+    );
+    assert.equal(
+      diagnosticRoute(route.path),
+      route.diagnostic,
+      `${route.path} must classify as ${route.diagnostic}`,
+    );
+  }
+});
+
+test('unsupported profile methods and adjacent paths stay closed', () => {
+  // Badge collection path remains method-agnostic (legacy); sync/personal-records are exact.
+  assert.equal(isStagingRankedRoute('/v1/profile/me/badges/practice/sync', 'GET'), false);
+  assert.equal(isStagingRankedRoute('/v1/profile/me/personal-records', 'POST'), false);
+  assert.equal(
+    isStagingRankedRoute('/v1/profile/me/personal-records/practice/sync', 'GET'),
+    false,
+  );
+  assert.equal(isStagingRankedRoute('/v1/profile/me', 'GET'), false);
+  assert.equal(isStagingRankedRoute('/v1/profile/me/unknown', 'GET'), false);
+  assert.equal(diagnosticRoute('/v1/profile/me/unknown'), 'profile_other');
+});

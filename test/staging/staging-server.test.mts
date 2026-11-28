@@ -83,3 +83,41 @@ test('staging personal-records routes use exact method+path matching', () => {
   // Existing badge route remains forwarded.
   assert.equal(isStagingRankedRoute('/v1/profile/me/badges', 'GET'), true);
 });
+
+test('staging practice badge sync route uses exact method+path matching', () => {
+  assert.equal(
+    isStagingRankedRoute('/v1/profile/me/badges/practice/sync', 'POST'),
+    true,
+  );
+  // Query string must not change path matching.
+  assert.equal(
+    isStagingRankedRoute('/v1/profile/me/badges/practice/sync?x=1', 'POST'),
+    true,
+  );
+  for (const verb of ['GET', 'PUT', 'PATCH', 'DELETE']) {
+    assert.equal(
+      isStagingRankedRoute('/v1/profile/me/badges/practice/sync', verb),
+      false,
+      `unexpected forward for ${verb}`,
+    );
+  }
+  assert.equal(
+    isStagingRankedRoute('/v1/profile/me/badges/practice/sync/extra', 'POST'),
+    false,
+  );
+  assert.equal(
+    isStagingRankedRoute('/v1/profile/me/badges/practice', 'POST'),
+    false,
+  );
+  assert.equal(
+    isStagingRankedRoute('/v1/profile/me/badges-practice/sync', 'POST'),
+    false,
+  );
+  // Adjacent existing routes remain functional.
+  assert.equal(isStagingRankedRoute('/v1/profile/me/badges', 'GET'), true);
+  assert.equal(isStagingRankedRoute('/v1/profile/me/personal-records', 'GET'), true);
+  assert.equal(
+    isStagingRankedRoute('/v1/profile/me/personal-records/practice/sync', 'POST'),
+    true,
+  );
+});

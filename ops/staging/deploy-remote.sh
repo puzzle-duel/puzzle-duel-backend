@@ -49,4 +49,56 @@ if ! curl --fail --silent --show-error --max-time 5 --retry 12 --retry-delay 2 -
   fi
   exit 6
 fi
+rollback_release() {
+  local code="$1"
+  local reason="$2"
+  echo "$reason" >&2
+  if [[ -n "$previous" && "$previous" == "$releases/"* ]]; then
+    ln -sfn "$previous" "$base/current.next"
+    mv -Tf "$base/current.next" "$current"
+    sudo -n /usr/bin/systemctl restart pzd-staging.service || true
+  else
+    sudo -n /usr/bin/systemctl stop pzd-staging.service || true
+  fi
+  exit "$code"
+}
+
+# PZD-56: internal Node ingress probe — unauthenticated POST must hit auth (401), not 404.
+# No credentials, no player/completion mutation. healthz alone is not proof badge sync is reachable.
+badge_sync_status="$(curl --silent --show-error --max-time 5 \
+  -o /dev/null -w '%{http_code}' \
+  -X POST 'http://127.0.0.1:8787/v1/profile/me/badges/practice/sync' \
+  -H 'content-type: application/json' \
+  -d '{"completions":[]}' || true)"
+if [[ "$badge_sync_status" != "401" ]]; then
+  rollback_release 7 "badge sync internal route probe failed: expected 401 got ${badge_sync_status:-none}"
+fi
+
+# PZD-56: external TLS/Caddy ingress probe against the configured transport origin.
+# Never use curl -k. Never confuse JWT issuer (staging.puzzle-duel.app) with transport.
+public_origin=""
+if [[ -f "$base/staging.env" ]]; then
+  public_origin="$(awk -F= '/^PZD_STAGING_PUBLIC_ORIGIN=/{print substr($0, index($0,$2)); exit}' "$base/staging.env" || true)"
+  public_origin="${public_origin%\"}"; public_origin="${public_origin#\"}"
+  public_origin="${public_origin%\'}"; public_origin="${public_origin#\'}"
+fi
+if [[ -z "$public_origin" ]]; then
+  # Canonical verified transport from SERVER-CONFIG.md (not the JWT issuer).
+  public_origin="https://84-13-66-211.sslip.io"
+fi
+case "$public_origin" in
+  https://*) ;;
+  *) rollback_release 8 "badge sync external probe refused non-HTTPS origin" ;;
+esac
+if [[ "$public_origin" == *"staging.puzzle-duel.app"* ]]; then
+  rollback_release 8 "badge sync external probe refused JWT issuer as transport origin"
+fi
+external_status="$(curl --silent --show-error --max-time 15 \
+  -o /dev/null -w '%{http_code}' \
+  -X POST "${public_origin%/}/v1/profile/me/badges/practice/sync" \
+  -H 'content-type: application/json' \
+  -d '{"completions":[]}' || true)"
+if [[ "$external_status" != "401" ]]; then
+  rollback_release 9 "badge sync external TLS ingress probe failed: expected 401 got ${external_status:-none} via ${public_origin} (live Caddy may omit this exact path — operator must update ingress; Caddyfile.example alone does not change live Caddy)"
+fi
 echo "PZD staging deployment healthy: $sha"

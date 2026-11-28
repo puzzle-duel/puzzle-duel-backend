@@ -36,9 +36,10 @@ export function isStagingRankedRoute(url: string | undefined, method: string | u
   const verb = (method ?? '').toUpperCase();
   return (path.startsWith('/v1/tournament/') && path !== '/v1/tournament/session') ||
     path === '/v1/profile/me/badges' ||
-    // PZD-53: exact method+path only — never wildcard /v1/profile/*
+    // PZD-53/PZD-56: exact method+path only — never wildcard /v1/profile/*
     (path === '/v1/profile/me/personal-records' && verb === 'GET') ||
     (path === '/v1/profile/me/personal-records/practice/sync' && verb === 'POST') ||
+    (path === '/v1/profile/me/badges/practice/sync' && verb === 'POST') ||
     (path === '/v1/diagnostics/reports' && verb === 'POST');
 }
 
@@ -183,7 +184,13 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
       }
       if (env.PZD_STAGING_TOURNAMENT_ENABLED === 'true') {
         const provenanceKey = env.PZD_F2B_PROVENANCE_KEY ?? '';
-        const rankedHandler = await createStagingTournamentHandler(pool, privateKey, config.keyId!, provenanceKey);
+        const rankedHandler = await createStagingTournamentHandler(
+          pool,
+          privateKey,
+          config.keyId!,
+          provenanceKey,
+          { diagnosticSink: appendStagingDiagnostic },
+        );
         tournamentHandler = async (req, res) => {
           let identity;
           try { identity = verifier.verifyAuthorizationHeader(req.headers.authorization); }
