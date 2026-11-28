@@ -5,11 +5,19 @@
  * device proof and never backfills a device anchor onto historical claims.
  * Prior writer session must be revoked or expired; concurrent active writers
  * are rejected. Score, board revision and claim identity are unchanged.
+ *
+ * Soft idle never alone blocks reclaim inside the hard-cutoff play window;
+ * successful reclaim refreshes soft idle. Caller session is always locked
+ * and re-validated before either same-session or takeover paths.
  */
 import type pg from 'pg';
 import type { VerifiedSession } from './postgres-verified-sessions.mts';
 import { seriesAdvisoryKeys } from '../ingress/series-fence.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
+import {
+  playWindowAllows,
+  refreshIdleDeadlineForResume,
+} from '../ingress/types.mts';
 
 export type UnanchoredReclaimStatus =
   | 'SERIES_NOT_OWNED'
@@ -17,7 +25,6 @@ export type UnanchoredReclaimStatus =
   | 'WRITER_STILL_ACTIVE'
   | 'STALE_WRITER'
   | 'SERIES_TERMINAL'
-  | 'IDLE_EXPIRED'
   | 'HARD_CUTOFF_EXPIRED'
   | 'SERIES_STATE_INCONSISTENT';
 
@@ -68,8 +75,9 @@ export class PostgresUnanchoredWriterReclaim {
       await client.query('BEGIN');
       const [k1, k2] = seriesAdvisoryKeys(args.seriesId);
       await client.query('SELECT pg_advisory_xact_lock($1,$2)', [k1, k2]);
-      const now = await dbNow(client);
 
+      // Lock writer first, then ALWAYS lock the caller session so same-session
+      // and takeover paths share the same revoke/expiry race fence.
       const writer = await client.query(
         `SELECT w.session_id, w.player_id, w.writer_generation,
                 w.original_device_credential_id,
@@ -86,36 +94,11 @@ export class PostgresUnanchoredWriterReclaim {
         return fail('SERIES_NOT_OWNED');
       }
       const w = writer.rows[0];
-      // Anchored claims must use same-device cryptographic recovery.
       if (w.original_device_credential_id != null) {
         await client.query('ROLLBACK');
         return fail('RECOVERY_NOT_ELIGIBLE');
       }
-      if (w.session_id === args.session.sessionId) {
-        const same = await client.query(
-          `SELECT board_revision FROM series_fence_state WHERE series_key = $1`,
-          [args.seriesId],
-        );
-        await client.query('COMMIT');
-        return {
-          ok: true,
-          data: {
-            seriesId: args.seriesId,
-            writerGeneration: Number(w.writer_generation),
-            boardRevision: Number(same.rows[0]?.board_revision ?? 0),
-          },
-        };
-      }
-      if (
-        w.revoked_at_ms === null &&
-        safeTime(w.expires_at_ms) > now
-      ) {
-        await client.query('ROLLBACK');
-        return fail('WRITER_STILL_ACTIVE');
-      }
 
-      // Lock the caller session so concurrent revoke/expiry cannot race the
-      // eligibility check before writer rebinding commits.
       const active = await client.query(
         `SELECT device_id, revoked_at_ms, expires_at_ms
          FROM tournament_auth_session
@@ -123,6 +106,18 @@ export class PostgresUnanchoredWriterReclaim {
          FOR UPDATE`,
         [args.session.sessionId, args.session.playerId],
       );
+
+      const fence = await client.query(
+        `SELECT * FROM series_fence_state WHERE series_key = $1 FOR UPDATE`,
+        [args.seriesId],
+      );
+      if (fence.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return fail('SERIES_STATE_INCONSISTENT');
+      }
+
+      // Trusted time only after writer + caller-session + fence locks.
+      const now = await dbNow(client);
       if (
         active.rowCount !== 1 ||
         active.rows[0].revoked_at_ms !== null ||
@@ -130,6 +125,20 @@ export class PostgresUnanchoredWriterReclaim {
       ) {
         await client.query('ROLLBACK');
         return fail('RECOVERY_NOT_ELIGIBLE');
+      }
+
+      const f = fence.rows[0];
+      if (f.status === 'COMPLETED' || f.status === 'FORFEITED') {
+        await client.query('ROLLBACK');
+        return fail('SERIES_TERMINAL');
+      }
+      const hardCutoffAt =
+        f.hard_cutoff_at_ms == null
+          ? null
+          : new Date(safeTime(f.hard_cutoff_at_ms));
+      if (!playWindowAllows(new Date(now), hardCutoffAt)) {
+        await client.query('ROLLBACK');
+        return fail('HARD_CUTOFF_EXPIRED');
       }
 
       const claim = await client.query(
@@ -145,31 +154,39 @@ export class PostgresUnanchoredWriterReclaim {
         return fail('SERIES_NOT_OWNED');
       }
 
-      const fence = await client.query(
-        `SELECT * FROM series_fence_state WHERE series_key = $1 FOR UPDATE`,
-        [args.seriesId],
-      );
-      if (fence.rowCount !== 1) {
-        await client.query('ROLLBACK');
-        return fail('SERIES_STATE_INCONSISTENT');
-      }
-      const f = fence.rows[0];
-      if (f.status === 'COMPLETED' || f.status === 'FORFEITED') {
-        await client.query('ROLLBACK');
-        return fail('SERIES_TERMINAL');
-      }
-      if (now > safeTime(f.idle_deadline_at_ms)) {
-        await client.query('ROLLBACK');
-        return fail('IDLE_EXPIRED');
-      }
-      if (f.hard_cutoff_at_ms === null || now > safeTime(f.hard_cutoff_at_ms)) {
-        await client.query('ROLLBACK');
-        return fail('HARD_CUTOFF_EXPIRED');
-      }
       const expectedGeneration = Number(w.writer_generation);
       if (Number(f.writer_generation) !== expectedGeneration) {
         await client.query('ROLLBACK');
         return fail('SERIES_STATE_INCONSISTENT');
+      }
+
+      // Same-session resume: refresh soft idle only; never bump generation.
+      if (w.session_id === args.session.sessionId) {
+        if (now > safeTime(f.idle_deadline_at_ms)) {
+          const nextIdle = refreshIdleDeadlineForResume(
+            new Date(now),
+            hardCutoffAt,
+          );
+          await client.query(
+            `UPDATE series_fence_state SET idle_deadline_at_ms = $2
+             WHERE series_key = $1`,
+            [args.seriesId, nextIdle.getTime()],
+          );
+        }
+        await client.query('COMMIT');
+        return {
+          ok: true,
+          data: {
+            seriesId: args.seriesId,
+            writerGeneration: expectedGeneration,
+            boardRevision: Number(f.board_revision ?? 0),
+          },
+        };
+      }
+
+      if (w.revoked_at_ms === null && safeTime(w.expires_at_ms) > now) {
+        await client.query('ROLLBACK');
+        return fail('WRITER_STILL_ACTIVE');
       }
 
       let ordinal: number;
@@ -185,6 +202,10 @@ export class PostgresUnanchoredWriterReclaim {
       }
 
       const generation = expectedGeneration + 1;
+      const nextIdle = refreshIdleDeadlineForResume(
+        new Date(now),
+        hardCutoffAt,
+      );
       const updatedWriter = await client.query(
         `UPDATE tournament_series_writer
          SET session_id = $2, device_id = $3, writer_generation = $4,
@@ -201,9 +222,10 @@ export class PostgresUnanchoredWriterReclaim {
         ],
       );
       const updatedFence = await client.query(
-        `UPDATE series_fence_state SET writer_generation = $2
+        `UPDATE series_fence_state
+         SET writer_generation = $2, idle_deadline_at_ms = $4
          WHERE series_key = $1 AND writer_generation = $3`,
-        [args.seriesId, generation, expectedGeneration],
+        [args.seriesId, generation, expectedGeneration, nextIdle.getTime()],
       );
       const updatedSnapshot = await client.query(
         `UPDATE authoritative_game_snapshot SET writer_generation = $4

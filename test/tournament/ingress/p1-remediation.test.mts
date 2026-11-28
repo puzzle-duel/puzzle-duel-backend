@@ -344,7 +344,7 @@ describe('PZD-38 P1-03 — atomic expiry vs pending admission', () => {
     const journal = new MemoryAdmissionJournal({ clock });
     const fence = new MemorySeriesFenceStore();
     const idle = idleDeadlineFrom(T0, 300);
-    await fence.put(baseFence('s1', { idleDeadlineAt: idle }));
+    await fence.put(baseFence('s1', { idleDeadlineAt: idle, hardCutoffAt: idle }));
     const arbiter = new SeriesCommandArbiter(journal, fence, {
       resolveMoveEffect: fixedMoveEffect(1),
       clock,
@@ -377,7 +377,7 @@ describe('PZD-38 P1-03 — atomic expiry vs pending admission', () => {
       await journal.migrate();
       await fence.migrate();
       const idle = idleDeadlineFrom(T0, 300);
-      await fence.put(baseFence('pg-toc', { idleDeadlineAt: idle }));
+      await fence.put(baseFence('pg-toc', { idleDeadlineAt: idle, hardCutoffAt: idle }));
       const arbiter = new SeriesCommandArbiter(journal, fence, {
         resolveMoveEffect: fixedMoveEffect(1),
         clock,
@@ -441,7 +441,7 @@ describe('PZD-38 P1-03 — atomic expiry vs pending admission', () => {
       await journal.migrate();
       await fence.migrate();
       const idle = idleDeadlineFrom(T0, 300);
-      await fence.put(baseFence('pg-rev', { idleDeadlineAt: idle }));
+      await fence.put(baseFence('pg-rev', { idleDeadlineAt: idle, hardCutoffAt: idle }));
       const arbiter = new SeriesCommandArbiter(journal, fence, {
         resolveMoveEffect: fixedMoveEffect(1),
         clock,
@@ -477,7 +477,7 @@ describe('PZD-38 P1-03 — atomic expiry vs pending admission', () => {
       await journal.migrate();
       await fence.migrate();
       const idle = idleDeadlineFrom(T0, 300);
-      await fence.put(baseFence('pg-comp', { idleDeadlineAt: idle }));
+      await fence.put(baseFence('pg-comp', { idleDeadlineAt: idle, hardCutoffAt: idle }));
       const arbiter = new SeriesCommandArbiter(journal, fence, {
         resolveMoveEffect: fixedMoveEffect(10, true),
         clock,
@@ -528,7 +528,7 @@ describe('PZD-38 P1-05 — no premature inactivity forfeiture', () => {
     const journal = new MemoryAdmissionJournal({ clock });
     const fence = new MemorySeriesFenceStore();
     const idle = idleDeadlineFrom(T0, 300);
-    await fence.put(baseFence('s1', { idleDeadlineAt: idle }));
+    await fence.put(baseFence('s1', { idleDeadlineAt: idle, hardCutoffAt: idle }));
     const arbiter = new SeriesCommandArbiter(journal, fence, { clock });
 
     clock.set(new Date(idle.getTime() - 1));
@@ -553,7 +553,7 @@ describe('PZD-38 P1-05 — no premature inactivity forfeiture', () => {
     const journal = new MemoryAdmissionJournal({ clock });
     const fence = new MemorySeriesFenceStore();
     const idle = idleDeadlineFrom(T0, 300);
-    await fence.put(baseFence('s1', { idleDeadlineAt: idle }));
+    await fence.put(baseFence('s1', { idleDeadlineAt: idle, hardCutoffAt: idle }));
     const arbiter = new SeriesCommandArbiter(journal, fence, { clock });
 
     clock.set(T0);
@@ -582,7 +582,7 @@ describe('PZD-38 P1-05 — no premature inactivity forfeiture', () => {
       await journal.migrate();
       await fence.migrate();
       const idle = idleDeadlineFrom(T0, 300);
-      await fence.put(baseFence('pg-p105', { idleDeadlineAt: idle }));
+      await fence.put(baseFence('pg-p105', { idleDeadlineAt: idle, hardCutoffAt: idle }));
       const arbiter = new SeriesCommandArbiter(journal, fence, { clock });
 
       clock.set(new Date(idle.getTime() - 1));
@@ -616,7 +616,7 @@ describe('PZD-38 P1-05 — no premature inactivity forfeiture', () => {
       await journal.migrate();
       await fence.migrate();
       const idle = idleDeadlineFrom(T0, 300);
-      await fence.put(baseFence('pg-race2', { idleDeadlineAt: idle }));
+      await fence.put(baseFence('pg-race2', { idleDeadlineAt: idle, hardCutoffAt: idle }));
       const arbiter = new SeriesCommandArbiter(journal, fence, {
         resolveMoveEffect: fixedMoveEffect(3),
         clock,
@@ -656,7 +656,7 @@ describe('PZD-38 P1-05 — no premature inactivity forfeiture', () => {
       await journal.migrate();
       await fence.migrate();
       const idle = idleDeadlineFrom(T0, 300);
-      await fence.put(baseFence('pg-pend', { idleDeadlineAt: idle }));
+      await fence.put(baseFence('pg-pend', { idleDeadlineAt: idle, hardCutoffAt: idle }));
       const arbiter = new SeriesCommandArbiter(journal, fence, { clock });
 
       clock.set(new Date(idle.getTime() - 1));

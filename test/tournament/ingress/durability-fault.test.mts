@@ -14,7 +14,7 @@ async function ready(
   idleDeadlineAt = idleDeadlineFrom(T0, 300),
   scoreDelta = 0,
 ) {
-  await fence.put(baseFence('s1', { idleDeadlineAt }));
+  await fence.put(baseFence('s1', { idleDeadlineAt, hardCutoffAt: idleDeadlineAt }));
   return new SeriesCommandArbiter(journal, fence, {
     resolveMoveEffect: fixedMoveEffect(scoreDelta),
     clock,
@@ -174,7 +174,7 @@ describe('PZD-38 Gate A — durability and fault injection', () => {
     const recovered = new MemoryAdmissionJournal({ clock });
     recovered.restoreSnapshot(snap);
     const recoveredFence = new MemorySeriesFenceStore();
-    await recoveredFence.put(baseFence('s1', { idleDeadlineAt }));
+    await recoveredFence.put(baseFence('s1', { idleDeadlineAt, hardCutoffAt: idleDeadlineAt }));
     const arbiter = new SeriesCommandArbiter(recovered, recoveredFence, {
       resolveMoveEffect: fixedMoveEffect(0),
       clock,

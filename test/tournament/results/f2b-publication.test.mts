@@ -323,19 +323,21 @@ async function seed(args?: {
       ],
     );
     const journalOutcome = ordinal === 6 ? (args?.h1JournalOutcome ?? 'applied') : 'applied';
+    const receivedMs = ordinal === 6 ? h1ReceivedAtMs : startedAtMs + ordinal * 1000;
     await pool.query(
       `INSERT INTO command_admission_journal (
          admission_id, series_key, player_id, command_type, idempotency_key, payload_hash,
-         trusted_received_at_ms, admission_seq, outcome, expected_board_revision,
-         writer_generation, score_delta, completes_series
-       ) VALUES ($1,$2,$3,'move',$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+         trusted_received_at_ms, db_trusted_received_at_ms, admission_seq, outcome,
+         expected_board_revision, writer_generation, score_delta, completes_series
+       ) VALUES ($1,$2,$3,'move',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
       [
         admissionId,
         seriesId,
         playerId,
         `move-${ordinal}`,
         createHash('sha256').update(admissionId).digest('hex'),
-        ordinal === 6 ? h1ReceivedAtMs : startedAtMs + ordinal * 1000,
+        receivedMs,
+        receivedMs,
         seq,
         journalOutcome,
         revision - 1,
@@ -361,7 +363,9 @@ async function seed(args?: {
       writerGeneration,
       fenceStatus,
       h1ReceivedAtMs + 300_000,
-      args?.hardCutoffAtMs === undefined ? null : args.hardCutoffAtMs,
+      args?.hardCutoffAtMs === undefined
+        ? Date.parse('2099-01-01T00:00:00.000Z')
+        : args.hardCutoffAtMs,
       fenceScore,
       mode === 'complete' ? h1AdmissionId : null,
     ],
@@ -378,15 +382,16 @@ async function seed(args?: {
     await pool.query(
       `INSERT INTO command_admission_journal (
          admission_id, series_key, player_id, command_type, idempotency_key, payload_hash,
-         trusted_received_at_ms, admission_seq, outcome, expected_board_revision,
-         writer_generation, score_delta, completes_series
-       ) VALUES ($1,$2,$3,'move',$4,$5,$6,6,'pending',5,$7,NULL,FALSE)`,
+         trusted_received_at_ms, db_trusted_received_at_ms, admission_seq, outcome,
+         expected_board_revision, writer_generation, score_delta, completes_series
+       ) VALUES ($1,$2,$3,'move',$4,$5,$6,$7,6,'pending',5,$8,NULL,FALSE)`,
       [
         h1AdmissionId,
         seriesId,
         playerId,
         'move-h1-open',
         createHash('sha256').update(h1AdmissionId).digest('hex'),
+        h1ReceivedAtMs,
         h1ReceivedAtMs,
         writerGeneration,
       ],

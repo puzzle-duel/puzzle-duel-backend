@@ -13,6 +13,7 @@
 6. **Claim/resume** — One ranked attempt per player+date; resume unfinished; no duplicate publication.
 7. **Home UI** — 4+3 day selector inside existing Home tournament card (no extra screen/sheet). Guest sees public week without personal progress; verified sees account-scoped state.
 8. **Read-only overview** — `GET /v1/tournament/calendar` never creates claims.
+9. **Soft idle vs hard cutoff (owner 2026-11-28)** — Soft 300s idle is a play-session liveness signal refreshed on accepted moves/advance and on successful same-session resume / same-device recovery / unanchored reclaim. Soft idle alone must **not** forfeit or permanently block resume of an unfinished series. The series hard cutoff (UTC day/week grace windows from T-07A / R-01) remains the only time-based play terminal. Weekly claim closure (Monday 00:00 UTC) and settlement grace (Monday 01:00 UTC) are unchanged. Tie-break fairness stays T-05A: rank by score only; trusted `received_at` governs eligibility, never display order.
 
 ## API
 
