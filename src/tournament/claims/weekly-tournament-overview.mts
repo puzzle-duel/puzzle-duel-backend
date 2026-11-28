@@ -262,6 +262,16 @@ async function dbNowMs(pool: pg.Pool): Promise<number> {
   return now;
 }
 
+function parsePublishedAllScore(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  // node-pg may return BIGINT as string; schema caps at Number.MAX_SAFE_INTEGER.
+  const value = typeof raw === 'bigint' ? Number(raw) : Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error('INVALID_PUBLISHED_ALL_SCORE');
+  }
+  return value;
+}
+
 async function loadPlayerWeekClaims(
   pool: pg.Pool,
   playerId: string,
@@ -271,30 +281,51 @@ async function loadPlayerWeekClaims(
   const presence = await pool.query(
     `SELECT
        to_regclass('public.tournament_daily_series_completion') IS NOT NULL AS has_completion,
+       to_regclass('public.tournament_daily_result_category') IS NOT NULL AS has_result_category,
        to_regclass('public.tournament_on_time_badge') IS NOT NULL AS has_badge,
        to_regclass('public.authoritative_game_snapshot') IS NOT NULL AS has_snapshot`,
   );
   const hasCompletion = Boolean(presence.rows[0]?.has_completion);
+  const hasResultCategory = Boolean(presence.rows[0]?.has_result_category);
   const hasBadge = Boolean(presence.rows[0]?.has_badge);
   const hasSnapshot = Boolean(presence.rows[0]?.has_snapshot);
 
-  const scoreExpr = hasCompletion ? 'comp.all_score' : 'NULL::int AS all_score';
+  // Canonical published ALL score lives in tournament_daily_result_category —
+  // never invent / zero-fill when the relation is missing.
+  const scoreExpr = hasResultCategory
+    ? 'allcat.score AS all_score'
+    : 'NULL::bigint AS all_score';
   const badgeExpr = hasBadge
     ? 'badge.awarded AS on_time_awarded'
     : 'NULL::boolean AS on_time_awarded';
+  // Snapshot progress is player-owned; series_key alone is insufficient.
   const boardsExpr = hasSnapshot
     ? `COALESCE((
          SELECT COUNT(*)::int
          FROM authoritative_game_snapshot s
          WHERE s.series_key = c.series_id::text
+           AND s.player_id = c.player_id
            AND s.status = 'ended'
        ), 0) AS completed_boards`
     : '0::int AS completed_boards';
   const completionJoin = hasCompletion
-    ? 'LEFT JOIN tournament_daily_series_completion comp ON comp.series_id = c.series_id'
+    ? `LEFT JOIN tournament_daily_series_completion comp
+         ON comp.series_id = c.series_id
+        AND comp.player_id = c.player_id
+        AND comp.original_utc_date = c.original_utc_date
+        AND comp.claim_started_at_ms = c.started_at_ms
+        AND comp.manifest_digest = c.manifest_digest`
+    : '';
+  const categoryJoin = hasResultCategory
+    ? `LEFT JOIN tournament_daily_result_category allcat
+         ON allcat.series_id = c.series_id
+        AND allcat.category = 'ALL'`
     : '';
   const badgeJoin = hasBadge
-    ? 'LEFT JOIN tournament_on_time_badge badge ON badge.series_id = c.series_id'
+    ? `LEFT JOIN tournament_on_time_badge badge
+         ON badge.series_id = c.series_id
+        AND badge.claim_started_at_ms = c.started_at_ms
+        AND badge.original_utc_date = c.original_utc_date`
     : '';
 
   const result = await pool.query(
@@ -309,6 +340,7 @@ async function loadPlayerWeekClaims(
        ${boardsExpr}
      FROM tournament_daily_claim c
      ${completionJoin}
+     ${categoryJoin}
      ${badgeJoin}
      WHERE c.player_id = $1
        AND c.original_utc_date >= $2::date
@@ -325,10 +357,7 @@ async function loadPlayerWeekClaims(
       status: String(row.status),
       startedAtMs: Number(row.started_at_ms),
       manifestDigest: String(row.manifest_digest),
-      verifiedScore:
-        row.all_score === null || row.all_score === undefined
-          ? null
-          : Number(row.all_score),
+      verifiedScore: parsePublishedAllScore(row.all_score),
       onTimeAwarded:
         row.on_time_awarded === null || row.on_time_awarded === undefined
           ? null
