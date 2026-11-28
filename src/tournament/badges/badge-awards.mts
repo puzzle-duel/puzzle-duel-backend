@@ -36,6 +36,9 @@ export async function tryGrantBadgeAward(
   if (!playerId || !attempt.evidenceKey || !isBadgeId(attempt.badgeId)) {
     throw new Error('BADGE_AWARD_INVALID');
   }
+  if (attempt.evidenceKey.length > 256) {
+    throw new Error('BADGE_AWARD_INVALID');
+  }
   const result = await pool.query(
     `INSERT INTO player_badge_award
        (player_id, badge_id, evidence_key, provenance, metadata)
@@ -77,7 +80,10 @@ export async function countAllLedgerAwards(
   pool: pg.Pool | pg.PoolClient,
   playerId: string,
 ): Promise<Map<BadgeId, number>> {
-  const result = await pool.query<{ badge_id: string; earned_count: string | number }>(
+  const result = await pool.query<{
+    badge_id: string;
+    earned_count: string | number;
+  }>(
     `SELECT badge_id, count(*)::int AS earned_count
      FROM player_badge_award
      WHERE player_id = $1
@@ -113,32 +119,18 @@ export function assertGuestEligible(badgeId: BadgeId): void {
   }
 }
 
-/** Loyalty evidence: one per UTC calendar day with eligible completion. */
-export function loyaltyEvidenceKey(utcDate: string): string {
-  return `loyalty:utc:${utcDate}`;
-}
+// Re-export stable evidence helpers used by older call sites / tests.
+export {
+  loyaltyEvidenceKey,
+  practiceMasterEvidenceKey,
+  tournamentGuruEvidenceKey,
+  unstoppableWindowEvidenceKey as unstoppableEvidenceKey,
+} from './badge-milestones.mts';
 
-/** Practice Master milestone evidence: occurrence index (1-based). */
-export function practiceMasterEvidenceKey(occurrence: number): string {
-  return `practice_master:occurrence:${occurrence}`;
-}
-
-/** Tournament Guru: one per official tournament week identity. */
-export function tournamentGuruEvidenceKey(weekId: string): string {
-  return `tournament_guru:week:${weekId}`;
-}
-
-/** Champion: finalized weekly league group win. */
 export function championEvidenceKey(weekId: string, groupId: string): string {
   return `champion:week:${weekId}:group:${groupId}`;
 }
 
-/** Rising Star: finalized promotion event. */
 export function risingStarEvidenceKey(promotionEventId: string): string {
   return `rising_star:promotion:${promotionEventId}`;
-}
-
-/** Unstoppable: streak milestone occurrence (1-based). */
-export function unstoppableEvidenceKey(occurrence: number): string {
-  return `unstoppable:occurrence:${occurrence}`;
 }

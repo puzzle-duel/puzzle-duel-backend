@@ -46,6 +46,7 @@ import {
   TOURNAMENT_GENERATOR_VERSION,
   TOURNAMENT_RULES_VERSION,
 } from './player-personal-records.mts';
+import { onTournamentSeriesCompleted } from '../badges/badge-evaluators.mts';
 
 export const F2B_PROVENANCE_KEY_MIN_LENGTH = 32;
 
@@ -927,6 +928,17 @@ export class F2BPublicationService {
       await client.query('COMMIT');
       committed = true;
       if (this.#hooks.afterCommit) await this.#hooks.afterCommit();
+      if (result.outcome === 'published') {
+        try {
+          await onTournamentSeriesCompleted(this.#pool, result.playerId, {
+            originalUtcDate: result.originalUtcDate,
+            completedAtMs: result.completedAtMs,
+          });
+        } catch {
+          // Badge evaluation must not fail an already-committed publication.
+          // Observability: callers can reconcile via practice/tournament sync.
+        }
+      }
       return result;
     } catch (err) {
       if (!committed) {

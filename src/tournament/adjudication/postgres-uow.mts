@@ -25,6 +25,7 @@ import type {
   F2BPublishInput,
   F2BPublishResult,
 } from '../results/f2b-publication.mts';
+import { onTournamentSeriesCompleted } from '../badges/badge-evaluators.mts';
 import { idleDeadlineFrom, isTimely, type SeriesFenceState } from '../ingress/types.mts';
 import type { ImmutableAdmissionResult } from './admission-result.mts';
 import { freezeAdmissionResult } from './admission-result.mts';
@@ -423,6 +424,11 @@ export class PostgresTrustedUnitOfWork {
       );
       await this.#fault('after_fence');
 
+      let badgeCompletion: {
+        playerId: string;
+        originalUtcDate: string;
+        completedAtMs: number;
+      } | null = null;
       if (this.#sixGamePublisher && terminal && input.subgameOrdinal === 6) {
         const published = await this.#sixGamePublisher.publishOnOpenTransaction(
           client,
@@ -436,6 +442,13 @@ export class PostgresTrustedUnitOfWork {
         );
         if (published.outcome === 'rejected') {
           throw new Error(`F2B_PUBLICATION_REJECTED:${published.reason}`);
+        }
+        if (published.outcome === 'published') {
+          badgeCompletion = {
+            playerId: published.playerId,
+            originalUtcDate: published.originalUtcDate,
+            completedAtMs: published.completedAtMs,
+          };
         }
         nextFence = {
           ...nextFence,
@@ -475,6 +488,17 @@ export class PostgresTrustedUnitOfWork {
 
       if (this.#faults.afterCommitBeforeResponse) {
         await this.#faults.afterCommitBeforeResponse();
+      }
+
+      if (badgeCompletion) {
+        try {
+          await onTournamentSeriesCompleted(this.#pool, badgeCompletion.playerId, {
+            originalUtcDate: badgeCompletion.originalUtcDate,
+            completedAtMs: badgeCompletion.completedAtMs,
+          });
+        } catch {
+          // Badge reconciliation must not fail committed gameplay.
+        }
       }
 
       return { decision: 'apply', result, fence: nextFence };

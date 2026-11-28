@@ -36,11 +36,21 @@ export interface PlayerBadgeSummary {
     | 'f2b_publication'
     | 'server_award'
     | 'unavailable';
+  /** False when product lifecycle cannot yet grant this badge. */
+  readonly earnable: boolean;
+  readonly earnableBlockedReason: string | null;
   readonly prestige: string | null;
   readonly nextThreshold: number | null;
   readonly thresholds: BadgeThresholds;
   readonly grants: readonly PlayerBadgeGrant[];
 }
+
+const UNEARNABLE: Partial<Record<BadgeId, string>> = {
+  champion:
+    'Weekly league-group product identity is not shipped; Champion is catalogued but not earnable.',
+  rising_star:
+    'No finalized league-promotion event source exists yet; Rising Star is catalogued but not earnable.',
+};
 
 export interface PlayerBadgesResponse {
   readonly playerScoped: true;
@@ -147,6 +157,8 @@ async function loadOnTime(
     lastEarnedAt: grants[0]?.originalUtcDate ?? null,
     repeatable: true,
     provenance: 'f2b_publication',
+    earnable: true,
+    earnableBlockedReason: null,
     prestige: prestige.prestige,
     nextThreshold: prestige.nextThreshold,
     thresholds,
@@ -199,12 +211,15 @@ export async function loadPlayerBadgeCollection(
       }
     }
     const prestige = resolvePrestige(thresholds[badgeId], earnedCount);
+    const blocked = UNEARNABLE[badgeId] ?? null;
     badges.push({
       badgeId,
       earnedCount,
       lastEarnedAt: last,
       repeatable: true,
-      provenance: earnedCount > 0 ? 'server_award' : 'server_award',
+      provenance: 'server_award',
+      earnable: blocked === null,
+      earnableBlockedReason: blocked,
       prestige: prestige.prestige,
       nextThreshold: prestige.nextThreshold,
       thresholds: thresholds[badgeId],

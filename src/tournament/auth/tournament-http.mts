@@ -39,13 +39,7 @@ import {
   loadPersonalRecordsSnapshot,
   syncPracticePersonalRecords,
 } from '../results/player-personal-records.mts';
-import {
-  evaluateTournamentGuruFromCompletions,
-  recordPracticeCompletionAndEvaluate,
-  shiftUtcDate,
-} from '../badges/badge-evaluators.mts';
-import { tryGrantBadgeAward } from '../badges/badge-awards.mts';
-import { isBadgeId } from '../badges/badge-catalogue.mts';
+import { recordPracticeCompletionsAndEvaluate } from '../badges/badge-evaluators.mts';
 import {
   RANKED_HTTP_DISABLED_ERROR,
   resolveRankedHttpFeatureGate,
@@ -324,8 +318,21 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             );
             send(res, 200, syncResult);
           } catch (err) {
-            const code = err instanceof Error ? err.message : 'BADGE_SYNC_FAILED';
-            const status = code === 'MALFORMED_REQUEST' ? 400 : 503;
+            const raw = err instanceof Error ? err.message : '';
+            const allowlisted = new Set([
+              'MALFORMED_REQUEST',
+              'BATCH_TOO_LARGE',
+              'INVALID_UTC_DATE',
+              'INVALID_COMPLETED_AT_MS',
+            ]);
+            const code = allowlisted.has(raw) ? raw : 'BADGE_SYNC_FAILED';
+            const status =
+              code === 'MALFORMED_REQUEST' ||
+              code === 'BATCH_TOO_LARGE' ||
+              code === 'INVALID_UTC_DATE' ||
+              code === 'INVALID_COMPLETED_AT_MS'
+                ? 400
+                : 503;
             send(res, status, { error: code });
           }
           return;
@@ -842,13 +849,10 @@ function accountScopedRequiresVerified(identity: VerifiedJwtIdentity): boolean {
 }
 
 /**
- * PZD-43: authenticated player's badge collection (account-scoped).
- * Bound to the server-resolved player id — query playerId is ignored.
- */
-/**
- * PZD-56: sync guest-compatible practice/loyalty/unstoppable evidence.
- * Client-reported completion evidence is not cryptographically trustworthy;
- * competitive tournament badges are never granted from this payload.
+ * PZD-56: sync practice completion evidence only.
+ * Server derives Loyalty / Practice Master / Unstoppable.
+ * Never accepts client award keys. Not cryptographically trustworthy.
+ * Tournament Guru is evaluated on authoritative tournament completion, not here.
  */
 async function syncPracticeBadgeEvidence(
   pool: pg.Pool,
@@ -863,95 +867,25 @@ async function syncPracticeBadgeEvidence(
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('MALFORMED_REQUEST');
   }
-  const body = payload as {
-    completions?: unknown;
-    evidence?: unknown;
-    weekMondayUtc?: unknown;
+  const body = payload as Record<string, unknown>;
+  // Reject legacy / unsafe award-key payloads explicitly.
+  if ('evidence' in body || 'weekMondayUtc' in body || 'awards' in body) {
+    throw new Error('MALFORMED_REQUEST');
+  }
+  if (!('completions' in body)) {
+    throw new Error('MALFORMED_REQUEST');
+  }
+  const result = await recordPracticeCompletionsAndEvaluate(
+    pool,
+    playerId,
+    body.completions,
+  );
+  return {
+    ok: true,
+    insertedCompletions: result.insertedCompletions,
+    awardsGranted: result.awardsGranted,
+    duplicatesPrevented: result.duplicatesPrevented,
   };
-  let insertedCompletions = 0;
-  let awardsGranted = 0;
-  let duplicatesPrevented = 0;
-
-  if (Array.isArray(body.completions)) {
-    for (const raw of body.completions.slice(0, 40)) {
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-      const row = raw as Record<string, unknown>;
-      const completionId = String(row.completionId ?? '');
-      const utcDate = String(row.utcDate ?? '');
-      const difficulty = String(row.difficulty ?? '');
-      const rulesVersion = String(row.rulesVersion ?? '');
-      const generatorVersion = String(row.generatorVersion ?? '');
-      const completedAtMs = Number(row.completedAtMs ?? 0);
-      if (
-        !completionId ||
-        !utcDate ||
-        !['easy', 'medium', 'hard'].includes(difficulty) ||
-        !rulesVersion ||
-        !generatorVersion ||
-        !Number.isFinite(completedAtMs)
-      ) {
-        continue;
-      }
-      const result = await recordPracticeCompletionAndEvaluate(pool, playerId, {
-        completionId,
-        completedAtMs,
-        utcDate,
-        difficulty: difficulty as 'easy' | 'medium' | 'hard',
-        rulesVersion,
-        generatorVersion,
-      });
-      if (result.inserted) insertedCompletions += 1;
-      for (const award of result.awards) {
-        if (award.granted) awardsGranted += 1;
-        if (award.duplicatePrevented) duplicatesPrevented += 1;
-      }
-    }
-  }
-
-  if (Array.isArray(body.evidence)) {
-    for (const raw of body.evidence.slice(0, 200)) {
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-      const row = raw as Record<string, unknown>;
-      const badgeId = String(row.badgeId ?? '');
-      const evidenceKey = String(row.evidenceKey ?? '');
-      if (!isBadgeId(badgeId) || !evidenceKey) continue;
-      if (
-        badgeId !== 'loyalty' &&
-        badgeId !== 'practice_master' &&
-        badgeId !== 'unstoppable'
-      ) {
-        continue;
-      }
-      const award = await tryGrantBadgeAward(pool, playerId, {
-        badgeId,
-        evidenceKey,
-        provenance: 'client_reported_guest_sync',
-      });
-      if (award.granted) awardsGranted += 1;
-      if (award.duplicatePrevented) duplicatesPrevented += 1;
-    }
-  }
-
-  if (typeof body.weekMondayUtc === 'string') {
-    const guru = await evaluateTournamentGuruFromCompletions(
-      pool,
-      playerId,
-      body.weekMondayUtc,
-    );
-    if (guru?.granted) awardsGranted += 1;
-    if (guru?.duplicatePrevented) duplicatesPrevented += 1;
-  } else {
-    // Best-effort Guru evaluation for the current UTC week (Mon start).
-    const today = new Date().toISOString().slice(0, 10);
-    const day = new Date(`${today}T00:00:00.000Z`).getUTCDay();
-    const mondayOffset = day === 0 ? -6 : 1 - day;
-    const monday = shiftUtcDate(today, mondayOffset);
-    const guru = await evaluateTournamentGuruFromCompletions(pool, playerId, monday);
-    if (guru?.granted) awardsGranted += 1;
-    if (guru?.duplicatePrevented) duplicatesPrevented += 1;
-  }
-
-  return { ok: true, insertedCompletions, awardsGranted, duplicatesPrevented };
 }
 
 async function sendPlayerBadges(
