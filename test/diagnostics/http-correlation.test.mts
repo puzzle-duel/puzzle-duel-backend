@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { buildHttpDiagnostic, diagnosticRoute, safeDiagnosticErrorCode, emitHttpDiagnostic, resolveRequestId } from '../../src/diagnostics/http-correlation.mts';
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..');
 
 test('valid 128-bit client correlation is preserved; malformed values replaced', () => {
   const valid = 'abcdef0123456789abcdef0123456789';
@@ -61,8 +66,20 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
   assert.equal(diagnosticRoute('/v1/tournament/session'), 'tournament_session');
   assert.equal(diagnosticRoute('/v1/diagnostics/reports'), 'diagnostic_report');
   assert.equal(diagnosticRoute('/v1/tournament/leaderboards/daily?date=2026-11-22'), 'leaderboard_daily');
+  assert.equal(diagnosticRoute('/v1/tournament/calendar'), 'tournament_calendar');
+  // Inspector staging-diagnostic-status.yml allowed_routes must keep parity.
+  const inspectorAllowlist = readFileSync(
+    join(repoRoot, '.github/workflows/staging-diagnostic-status.yml'),
+    'utf8',
+  );
+  assert.match(
+    inspectorAllowlist,
+    /\btournament_calendar\b/,
+    'Inspector allowed_routes must include tournament_calendar for calendar correlation',
+  );
   assert.equal(diagnosticRoute('/v1/tournament/series/secret-series-id/command'), 'tournament_command');
   assert.equal(diagnosticRoute('/v1/tournament/series/secret-series-id'), 'tournament_series');
+
   assert.equal(diagnosticRoute('/v1/auth/guest'), 'guest_auth');
   assert.equal(diagnosticRoute('/v1/auth/providers/continue'), 'provider_auth');
   assert.equal(diagnosticRoute('/v1/auth/providers/challenge'), 'provider_auth');

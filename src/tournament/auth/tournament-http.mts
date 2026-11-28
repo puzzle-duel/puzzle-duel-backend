@@ -50,11 +50,13 @@ import {
   GUEST_ISSUER,
 } from '../../staging/staging-access-token.mts';
 import type { VerifiedJwtIdentity } from './pinned-jwt-verifier.mts';
+import { loadWeeklyTournamentOverview } from '../claims/weekly-tournament-overview.mts';
 
 const MAX_BODY = 16_384;
 export const RANKED_AUTH_REQUIRED_ERROR = 'RANKED_AUTH_REQUIRED' as const;
 const PERSONAL_RECORDS_PATH = '/v1/profile/me/personal-records';
 const PRACTICE_RECORDS_SYNC_PATH = '/v1/profile/me/personal-records/practice/sync';
+const WEEKLY_CALENDAR_PATH = '/v1/tournament/calendar';
 const writerDiagnostics = new WeakMap<ServerResponse, WriterDenialCategory>();
 /** Staging ingress reads this for correlated privacy-safe HTTP diagnostics only. */
 export function writerDenialDiagnostic(res: ServerResponse): WriterDenialCategory | undefined {
@@ -67,7 +69,8 @@ export function isAccountScopedReadPath(path: string): boolean {
     || path === '/v1/profile/me/badges'
     || path === PERSONAL_RECORDS_PATH
     || path === PRACTICE_RECORDS_SYNC_PATH
-    || path === '/v1/diagnostics/reports';
+    || path === '/v1/diagnostics/reports'
+    || path === WEEKLY_CALENDAR_PATH;
 }
 
 /** Official ranked mutations require verified Apple/Google identity (PZD-26). */
@@ -78,6 +81,7 @@ export function rankedRouteRequiresVerifiedAccount(path: string): boolean {
   if (path === '/v1/profile/me/badges') return false;
   if (path === PERSONAL_RECORDS_PATH) return false;
   if (path === PRACTICE_RECORDS_SYNC_PATH) return false;
+  if (path === WEEKLY_CALENDAR_PATH) return false;
   if (path.startsWith('/v1/tournament/manifests/')) return false;
   return path.startsWith('/v1/tournament/');
 }
@@ -286,6 +290,24 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             records: result.snapshot.records,
             schemaReady: result.snapshot.schemaReady,
             acknowledgements: result.acknowledgements,
+          });
+          return;
+        }
+        if (path === WEEKLY_CALENDAR_PATH && method === 'GET') {
+          const verified = accountScopedRequiresVerified(identity);
+          const overview = await loadWeeklyTournamentOverview(deps.pool, {
+            playerId: account.playerId,
+            accountScoped: verified,
+          });
+          send(res, 200, {
+            weekStartUtc: overview.weekStartUtc,
+            weekEndUtc: overview.weekEndUtc,
+            serverNowMs: overview.serverNowMs,
+            currentTournamentDate: overview.currentTournamentDate,
+            completedDayCount: overview.completedDayCount,
+            playablePastDayCount: overview.playablePastDayCount,
+            accountScoped: overview.accountScoped,
+            days: overview.days,
           });
           return;
         }
