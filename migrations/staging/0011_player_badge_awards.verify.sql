@@ -15,3 +15,5 @@ BEGIN
   END IF;
 END;
 $verify$;
+
+SELECT 'PASS';
