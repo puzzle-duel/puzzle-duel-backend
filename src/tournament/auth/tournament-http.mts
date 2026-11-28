@@ -40,6 +40,13 @@ import {
   syncPracticePersonalRecords,
 } from '../results/player-personal-records.mts';
 import {
+  evaluateTournamentGuruFromCompletions,
+  recordPracticeCompletionAndEvaluate,
+  shiftUtcDate,
+} from '../badges/badge-evaluators.mts';
+import { tryGrantBadgeAward } from '../badges/badge-awards.mts';
+import { isBadgeId } from '../badges/badge-catalogue.mts';
+import {
   RANKED_HTTP_DISABLED_ERROR,
   resolveRankedHttpFeatureGate,
   type RankedHttpGateConfig,
@@ -56,6 +63,7 @@ const MAX_BODY = 16_384;
 export const RANKED_AUTH_REQUIRED_ERROR = 'RANKED_AUTH_REQUIRED' as const;
 const PERSONAL_RECORDS_PATH = '/v1/profile/me/personal-records';
 const PRACTICE_RECORDS_SYNC_PATH = '/v1/profile/me/personal-records/practice/sync';
+const PRACTICE_BADGE_SYNC_PATH = '/v1/profile/me/badges/practice/sync';
 const WEEKLY_CALENDAR_PATH = '/v1/tournament/calendar';
 const writerDiagnostics = new WeakMap<ServerResponse, WriterDenialCategory>();
 /** Staging ingress reads this for correlated privacy-safe HTTP diagnostics only. */
@@ -69,6 +77,7 @@ export function isAccountScopedReadPath(path: string): boolean {
     || path === '/v1/profile/me/badges'
     || path === PERSONAL_RECORDS_PATH
     || path === PRACTICE_RECORDS_SYNC_PATH
+    || path === PRACTICE_BADGE_SYNC_PATH
     || path === '/v1/diagnostics/reports'
     || path === WEEKLY_CALENDAR_PATH;
 }
@@ -81,6 +90,7 @@ export function rankedRouteRequiresVerifiedAccount(path: string): boolean {
   if (path === '/v1/profile/me/badges') return false;
   if (path === PERSONAL_RECORDS_PATH) return false;
   if (path === PRACTICE_RECORDS_SYNC_PATH) return false;
+  if (path === PRACTICE_BADGE_SYNC_PATH) return false;
   if (path === WEEKLY_CALENDAR_PATH) return false;
   if (path.startsWith('/v1/tournament/manifests/')) return false;
   return path.startsWith('/v1/tournament/');
@@ -291,6 +301,33 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             schemaReady: result.snapshot.schemaReady,
             acknowledgements: result.acknowledgements,
           });
+          return;
+        }
+        if (path === PRACTICE_BADGE_SYNC_PATH && method === 'POST') {
+          if (!accountScopedRequiresVerified(identity)) {
+            send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+            return;
+          }
+          const raw = await readBody(req);
+          if (!raw) {
+            send(res, 400, { error: 'MALFORMED_REQUEST' });
+            return;
+          }
+          let payload: unknown;
+          try { payload = JSON.parse(raw.toString('utf8')); }
+          catch { send(res, 400, { error: 'MALFORMED_REQUEST' }); return; }
+          try {
+            const syncResult = await syncPracticeBadgeEvidence(
+              deps.pool,
+              account.playerId,
+              payload,
+            );
+            send(res, 200, syncResult);
+          } catch (err) {
+            const code = err instanceof Error ? err.message : 'BADGE_SYNC_FAILED';
+            const status = code === 'MALFORMED_REQUEST' ? 400 : 503;
+            send(res, status, { error: code });
+          }
           return;
         }
         if (path === WEEKLY_CALENDAR_PATH && method === 'GET') {
@@ -808,6 +845,115 @@ function accountScopedRequiresVerified(identity: VerifiedJwtIdentity): boolean {
  * PZD-43: authenticated player's badge collection (account-scoped).
  * Bound to the server-resolved player id — query playerId is ignored.
  */
+/**
+ * PZD-56: sync guest-compatible practice/loyalty/unstoppable evidence.
+ * Client-reported completion evidence is not cryptographically trustworthy;
+ * competitive tournament badges are never granted from this payload.
+ */
+async function syncPracticeBadgeEvidence(
+  pool: pg.Pool,
+  playerId: string,
+  payload: unknown,
+): Promise<{
+  ok: true;
+  insertedCompletions: number;
+  awardsGranted: number;
+  duplicatesPrevented: number;
+}> {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('MALFORMED_REQUEST');
+  }
+  const body = payload as {
+    completions?: unknown;
+    evidence?: unknown;
+    weekMondayUtc?: unknown;
+  };
+  let insertedCompletions = 0;
+  let awardsGranted = 0;
+  let duplicatesPrevented = 0;
+
+  if (Array.isArray(body.completions)) {
+    for (const raw of body.completions.slice(0, 40)) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const row = raw as Record<string, unknown>;
+      const completionId = String(row.completionId ?? '');
+      const utcDate = String(row.utcDate ?? '');
+      const difficulty = String(row.difficulty ?? '');
+      const rulesVersion = String(row.rulesVersion ?? '');
+      const generatorVersion = String(row.generatorVersion ?? '');
+      const completedAtMs = Number(row.completedAtMs ?? 0);
+      if (
+        !completionId ||
+        !utcDate ||
+        !['easy', 'medium', 'hard'].includes(difficulty) ||
+        !rulesVersion ||
+        !generatorVersion ||
+        !Number.isFinite(completedAtMs)
+      ) {
+        continue;
+      }
+      const result = await recordPracticeCompletionAndEvaluate(pool, playerId, {
+        completionId,
+        completedAtMs,
+        utcDate,
+        difficulty: difficulty as 'easy' | 'medium' | 'hard',
+        rulesVersion,
+        generatorVersion,
+      });
+      if (result.inserted) insertedCompletions += 1;
+      for (const award of result.awards) {
+        if (award.granted) awardsGranted += 1;
+        if (award.duplicatePrevented) duplicatesPrevented += 1;
+      }
+    }
+  }
+
+  if (Array.isArray(body.evidence)) {
+    for (const raw of body.evidence.slice(0, 200)) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const row = raw as Record<string, unknown>;
+      const badgeId = String(row.badgeId ?? '');
+      const evidenceKey = String(row.evidenceKey ?? '');
+      if (!isBadgeId(badgeId) || !evidenceKey) continue;
+      if (
+        badgeId !== 'loyalty' &&
+        badgeId !== 'practice_master' &&
+        badgeId !== 'unstoppable'
+      ) {
+        continue;
+      }
+      const award = await tryGrantBadgeAward(pool, playerId, {
+        badgeId,
+        evidenceKey,
+        provenance: 'client_reported_guest_sync',
+      });
+      if (award.granted) awardsGranted += 1;
+      if (award.duplicatePrevented) duplicatesPrevented += 1;
+    }
+  }
+
+  if (typeof body.weekMondayUtc === 'string') {
+    const guru = await evaluateTournamentGuruFromCompletions(
+      pool,
+      playerId,
+      body.weekMondayUtc,
+    );
+    if (guru?.granted) awardsGranted += 1;
+    if (guru?.duplicatePrevented) duplicatesPrevented += 1;
+  } else {
+    // Best-effort Guru evaluation for the current UTC week (Mon start).
+    const today = new Date().toISOString().slice(0, 10);
+    const day = new Date(`${today}T00:00:00.000Z`).getUTCDay();
+    const mondayOffset = day === 0 ? -6 : 1 - day;
+    const monday = shiftUtcDate(today, mondayOffset);
+    const guru = await evaluateTournamentGuruFromCompletions(pool, playerId, monday);
+    if (guru?.granted) awardsGranted += 1;
+    if (guru?.duplicatePrevented) duplicatesPrevented += 1;
+  }
+
+  return { ok: true, insertedCompletions, awardsGranted, duplicatesPrevented };
+}
+
 async function sendPlayerBadges(
   res: ServerResponse,
   deps: TournamentHttpDeps,

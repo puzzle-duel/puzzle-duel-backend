@@ -1,15 +1,22 @@
 /**
- * PZD-43 candidate read model for the authenticated player's badge collection.
+ * PZD-43 / PZD-56 player badge collection read model.
  *
- * Read-only. Does not grant badges, mutate publication rows, or accept client
- * counts. Counts are derived from immutable F2-B `tournament_on_time_badge`
- * rows joined to the caller's `tournament_daily_series_completion` identity.
- *
- * Trust model: F2-B write-time HMAC + immutability triggers. This summary does
- * not re-run per-series HMAC replay (unlike GET .../results) so a large history
- * stays affordable. Owner freeze still required before production enablement.
+ * On-Time counts derive from immutable F2-B `tournament_on_time_badge` rows.
+ * Other badges count idempotent `player_badge_award` evidence.
+ * Prestige is derived client-side (and optionally echoed) from thresholds.
  */
 import type pg from 'pg';
+import {
+  BADGE_IDS,
+  type BadgeId,
+  DEFAULT_BADGE_THRESHOLDS,
+  type BadgeThresholds,
+  resolvePrestige,
+} from '../badges/badge-catalogue.mts';
+import {
+  countAllLedgerAwards,
+  lastAwardedAt,
+} from '../badges/badge-awards.mts';
 
 export const ON_TIME_BADGE_ID = 'on_time' as const;
 
@@ -21,17 +28,23 @@ export interface PlayerBadgeGrant {
 }
 
 export interface PlayerBadgeSummary {
-  readonly badgeId: typeof ON_TIME_BADGE_ID;
+  readonly badgeId: BadgeId;
   readonly earnedCount: number;
   readonly lastEarnedAt: string | null;
   readonly repeatable: true;
-  readonly provenance: 'f2b_publication';
+  readonly provenance:
+    | 'f2b_publication'
+    | 'server_award'
+    | 'unavailable';
+  readonly prestige: string | null;
+  readonly nextThreshold: number | null;
+  readonly thresholds: BadgeThresholds;
   readonly grants: readonly PlayerBadgeGrant[];
 }
 
 export interface PlayerBadgesResponse {
   readonly playerScoped: true;
-  readonly catalogVersion: 1;
+  readonly catalogVersion: 2;
   readonly badges: readonly PlayerBadgeSummary[];
 }
 
@@ -44,20 +57,49 @@ export function clampBadgeGrantLimit(raw: number | undefined): number {
   return Math.min(raw, MAX_GRANT_LIMIT);
 }
 
-/**
- * Load On-Time grants for [playerId] only. Never accept a client-supplied
- * player id for authorization — callers must pass the verified session id.
- */
-export async function loadPlayerBadgeCollection(
+async function loadThresholds(
+  pool: pg.Pool,
+): Promise<Readonly<Record<BadgeId, BadgeThresholds>>> {
+  try {
+    const result = await pool.query<{
+      badge_id: string;
+      bronze: number;
+      silver: number;
+      gold: number;
+      platinum: number;
+      diamond: number;
+      mythic: number;
+    }>(
+      `SELECT badge_id, bronze, silver, gold, platinum, diamond, mythic
+       FROM badge_prestige_threshold`,
+    );
+    if (result.rows.length === 0) return DEFAULT_BADGE_THRESHOLDS;
+    const map = { ...DEFAULT_BADGE_THRESHOLDS };
+    for (const row of result.rows) {
+      if ((BADGE_IDS as readonly string[]).includes(row.badge_id)) {
+        map[row.badge_id as BadgeId] = {
+          bronze: Number(row.bronze),
+          silver: Number(row.silver),
+          gold: Number(row.gold),
+          platinum: Number(row.platinum),
+          diamond: Number(row.diamond),
+          mythic: Number(row.mythic),
+        };
+      }
+    }
+    return map;
+  } catch {
+    // Table may be absent before migration 0011 — fall back to defaults.
+    return DEFAULT_BADGE_THRESHOLDS;
+  }
+}
+
+async function loadOnTime(
   pool: pg.Pool,
   playerId: string,
-  options?: { grantLimit?: number },
-): Promise<PlayerBadgesResponse> {
-  if (typeof playerId !== 'string' || playerId.length === 0) {
-    throw new Error('PLAYER_ID_REQUIRED');
-  }
-  const grantLimit = clampBadgeGrantLimit(options?.grantLimit);
-
+  grantLimit: number,
+  thresholds: BadgeThresholds,
+): Promise<PlayerBadgeSummary> {
   const countResult = await pool.query<{ earned_count: string | number }>(
     `SELECT count(*)::int AS earned_count
      FROM tournament_daily_series_completion AS completion
@@ -98,18 +140,81 @@ export async function loadPlayerBadgeCollection(
     claimStartedAtMs: Number(row.claim_started_at_ms),
   }));
 
-  const onTime: PlayerBadgeSummary = {
+  const prestige = resolvePrestige(thresholds, earnedCount);
+  return {
     badgeId: ON_TIME_BADGE_ID,
     earnedCount,
     lastEarnedAt: grants[0]?.originalUtcDate ?? null,
     repeatable: true,
     provenance: 'f2b_publication',
+    prestige: prestige.prestige,
+    nextThreshold: prestige.nextThreshold,
+    thresholds,
     grants,
   };
+}
+
+/**
+ * Load badge collection for [playerId] only. Never accept a client-supplied
+ * player id for authorization — callers must pass the verified session id.
+ */
+export async function loadPlayerBadgeCollection(
+  pool: pg.Pool,
+  playerId: string,
+  options?: { grantLimit?: number },
+): Promise<PlayerBadgesResponse> {
+  if (typeof playerId !== 'string' || playerId.length === 0) {
+    throw new Error('PLAYER_ID_REQUIRED');
+  }
+  const grantLimit = clampBadgeGrantLimit(options?.grantLimit);
+  const thresholds = await loadThresholds(pool);
+
+  const onTime = await loadOnTime(
+    pool,
+    playerId,
+    grantLimit,
+    thresholds.on_time,
+  );
+
+  let ledgerCounts = new Map<BadgeId, number>();
+  try {
+    ledgerCounts = await countAllLedgerAwards(pool, playerId);
+  } catch {
+    ledgerCounts = new Map();
+  }
+
+  const badges: PlayerBadgeSummary[] = [];
+  for (const badgeId of BADGE_IDS) {
+    if (badgeId === 'on_time') {
+      badges.push(onTime);
+      continue;
+    }
+    const earnedCount = ledgerCounts.get(badgeId) ?? 0;
+    let last: string | null = null;
+    if (earnedCount > 0) {
+      try {
+        last = await lastAwardedAt(pool, playerId, badgeId);
+      } catch {
+        last = null;
+      }
+    }
+    const prestige = resolvePrestige(thresholds[badgeId], earnedCount);
+    badges.push({
+      badgeId,
+      earnedCount,
+      lastEarnedAt: last,
+      repeatable: true,
+      provenance: earnedCount > 0 ? 'server_award' : 'server_award',
+      prestige: prestige.prestige,
+      nextThreshold: prestige.nextThreshold,
+      thresholds: thresholds[badgeId],
+      grants: [],
+    });
+  }
 
   return {
     playerScoped: true,
-    catalogVersion: 1,
-    badges: [onTime],
+    catalogVersion: 2,
+    badges,
   };
 }

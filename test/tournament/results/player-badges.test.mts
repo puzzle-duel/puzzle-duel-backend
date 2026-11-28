@@ -110,22 +110,26 @@ describe('PZD-43 loadPlayerBadgeCollection', () => {
 
     const forA = await loadPlayerBadgeCollection(pool, playerA);
     assert.equal(forA.playerScoped, true);
-    assert.equal(forA.badges.length, 1);
-    assert.equal(forA.badges[0]?.badgeId, 'on_time');
-    assert.equal(forA.badges[0]?.earnedCount, 2);
-    assert.equal(forA.badges[0]?.lastEarnedAt, '2026-11-17');
-    assert.equal(forA.badges[0]?.grants.length, 2);
-    assert.equal(forA.badges[0]?.provenance, 'f2b_publication');
-    assert.equal(forA.badges[0]?.repeatable, true);
+    assert.equal(forA.catalogVersion, 2);
+    assert.equal(forA.badges.length, 7);
+    const onTimeA = forA.badges.find((b) => b.badgeId === 'on_time');
+    assert.ok(onTimeA);
+    assert.equal(onTimeA?.earnedCount, 2);
+    assert.equal(onTimeA?.lastEarnedAt, '2026-11-17');
+    assert.equal(onTimeA?.grants.length, 2);
+    assert.equal(onTimeA?.provenance, 'f2b_publication');
+    assert.equal(onTimeA?.repeatable, true);
 
     const forB = await loadPlayerBadgeCollection(pool, playerB);
-    assert.equal(forB.badges[0]?.earnedCount, 1);
-    assert.equal(forB.badges[0]?.grants[0]?.seriesId, seriesB);
+    const onTimeB = forB.badges.find((b) => b.badgeId === 'on_time');
+    assert.equal(onTimeB?.earnedCount, 1);
+    assert.equal(onTimeB?.grants[0]?.seriesId, seriesB);
 
     const empty = await loadPlayerBadgeCollection(pool, randomUUID());
-    assert.equal(empty.badges[0]?.earnedCount, 0);
-    assert.equal(empty.badges[0]?.lastEarnedAt, null);
-    assert.equal(empty.badges[0]?.grants.length, 0);
+    const onTimeEmpty = empty.badges.find((b) => b.badgeId === 'on_time');
+    assert.equal(onTimeEmpty?.earnedCount, 0);
+    assert.equal(onTimeEmpty?.lastEarnedAt, null);
+    assert.equal(onTimeEmpty?.grants.length, 0);
 
     // awarded=false does not increment.
     const seriesMiss = randomUUID();
@@ -136,6 +140,7 @@ describe('PZD-43 loadPlayerBadgeCollection', () => {
       awarded: false,
     });
     const afterMiss = await loadPlayerBadgeCollection(pool, playerA);
-    assert.equal(afterMiss.badges[0]?.earnedCount, 2);
+    const onTimeAfter = afterMiss.badges.find((b) => b.badgeId === 'on_time');
+    assert.equal(onTimeAfter?.earnedCount, 2);
   });
 });
