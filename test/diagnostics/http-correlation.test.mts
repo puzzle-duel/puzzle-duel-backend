@@ -61,8 +61,10 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
   assert.equal(diagnosticRoute('/v1/tournament/session'), 'tournament_session');
   assert.equal(diagnosticRoute('/v1/diagnostics/reports'), 'diagnostic_report');
   assert.equal(diagnosticRoute('/v1/tournament/leaderboards/daily?date=2026-11-22'), 'leaderboard_daily');
+  assert.equal(diagnosticRoute('/v1/tournament/calendar'), 'tournament_calendar');
   assert.equal(diagnosticRoute('/v1/tournament/series/secret-series-id/command'), 'tournament_command');
   assert.equal(diagnosticRoute('/v1/tournament/series/secret-series-id'), 'tournament_series');
+
   assert.equal(diagnosticRoute('/v1/auth/guest'), 'guest_auth');
   assert.equal(diagnosticRoute('/v1/auth/providers/continue'), 'provider_auth');
   assert.equal(diagnosticRoute('/v1/auth/providers/challenge'), 'provider_auth');

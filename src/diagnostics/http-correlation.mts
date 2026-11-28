@@ -78,6 +78,7 @@ export function diagnosticRoute(url: string | undefined): string {
   if (path === '/v1/tournament/session') return 'tournament_session';
   if (path.includes('/leaderboards/daily')) return 'leaderboard_daily';
   if (path.includes('/leaderboards/weekly')) return 'leaderboard_weekly';
+  if (path === '/v1/tournament/calendar') return 'tournament_calendar';
   if (path.includes('/manifests/')) return 'tournament_manifest';
   if (path.includes('/series/') && /\/commands?(?:\/|$)/.test(path)) return 'tournament_command';
   if (path.includes('/series/')) return 'tournament_series';
