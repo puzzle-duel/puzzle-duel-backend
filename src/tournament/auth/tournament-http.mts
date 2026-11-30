@@ -9,17 +9,19 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DiagnosticReportStore } from '../../diagnostics/report-store.mts';
+import { safeDiagnosticErrorCode } from '../../diagnostics/http-correlation.mts';
 import {
   JwtVerificationError,
   type PinnedRs256JwtVerifier,
 } from './pinned-jwt-verifier.mts';
 import type { PostgresVerifiedIdentitySessionStore } from './postgres-verified-sessions.mts';
 import type { PostgresSameDeviceRecovery } from './postgres-same-device-recovery.mts';
+import type { PostgresUnanchoredWriterReclaim } from './unanchored-writer-reclaim.mts';
 import type { DeviceRecoveryProofInput } from './device-recovery-proof.mts';
 import type { AtomicDailyClaimBootstrap } from '../claims/atomic-claim-bootstrap.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
 import type { PostgresSeriesWriterStore } from './series-writer-binding.mts';
-import { SessionAuthorizationGateway } from './session-authorization-gateway.mts';
+import { SessionAuthorizationGateway, type WriterDenialCategory } from './session-authorization-gateway.mts';
 import type { TrustedGameplayService } from '../adjudication/trusted-gameplay.mts';
 import { validateUntrustedClientCommand } from '../adjudication/client-commands.mts';
 import type { SeriesFenceStore } from '../ingress/series-fence.mts';
@@ -35,15 +37,78 @@ import {
 } from '../results/f2c-rankings.mts';
 import { loadPlayerBadgeCollection } from '../results/player-badges.mts';
 import {
+  loadPersonalRecordsSnapshot,
+  syncPracticePersonalRecords,
+} from '../results/player-personal-records.mts';
+import { recordPracticeCompletionsAndEvaluate } from '../badges/badge-evaluators.mts';
+import {
+  buildBadgeSyncDiagnostic,
+  emitBadgeSyncDiagnostic,
+  type BadgeSyncDiagnostic,
+} from '../badges/badge-sync-diagnostics.mts';
+import {
   RANKED_HTTP_DISABLED_ERROR,
   resolveRankedHttpFeatureGate,
   type RankedHttpGateConfig,
 } from './ranked-feature-gate.mts';
+import {
+  assertExactActiveFamily,
+  detectAccountClassColumn,
+  GUEST_ISSUER,
+} from '../../staging/staging-access-token.mts';
+import type { VerifiedJwtIdentity } from './pinned-jwt-verifier.mts';
+import { loadWeeklyTournamentOverview } from '../claims/weekly-tournament-overview.mts';
 
 const MAX_BODY = 16_384;
+export const RANKED_AUTH_REQUIRED_ERROR = 'RANKED_AUTH_REQUIRED' as const;
+const PERSONAL_RECORDS_PATH = '/v1/profile/me/personal-records';
+const PRACTICE_RECORDS_SYNC_PATH = '/v1/profile/me/personal-records/practice/sync';
+const PRACTICE_BADGE_SYNC_PATH = '/v1/profile/me/badges/practice/sync';
+const WEEKLY_CALENDAR_PATH = '/v1/tournament/calendar';
+const writerDiagnostics = new WeakMap<ServerResponse, WriterDenialCategory>();
+/** Staging ingress reads this for correlated privacy-safe HTTP diagnostics only. */
+export function writerDenialDiagnostic(res: ServerResponse): WriterDenialCategory | undefined {
+  return writerDiagnostics.get(res);
+}
+
+/** Account-scoped reads/writes — no tournament gameplay session required. */
+export function isAccountScopedReadPath(path: string): boolean {
+  return path === '/v1/tournament/me/badges'
+    || path === '/v1/profile/me/badges'
+    || path === PERSONAL_RECORDS_PATH
+    || path === PRACTICE_RECORDS_SYNC_PATH
+    || path === PRACTICE_BADGE_SYNC_PATH
+    || path === '/v1/diagnostics/reports'
+    || path === WEEKLY_CALENDAR_PATH;
+}
+
+/** Official ranked mutations require verified Apple/Google identity (PZD-26). */
+export function rankedRouteRequiresVerifiedAccount(path: string): boolean {
+  if (path === '/v1/diagnostics/reports') return false;
+  if (path.startsWith('/v1/tournament/leaderboards/')) return false;
+  if (path === '/v1/tournament/me/badges') return false;
+  if (path === '/v1/profile/me/badges') return false;
+  if (path === PERSONAL_RECORDS_PATH) return false;
+  if (path === PRACTICE_RECORDS_SYNC_PATH) return false;
+  if (path === PRACTICE_BADGE_SYNC_PATH) return false;
+  if (path === WEEKLY_CALENDAR_PATH) return false;
+  if (path.startsWith('/v1/tournament/manifests/')) return false;
+  return path.startsWith('/v1/tournament/');
+}
+
 
 function send(res: ServerResponse, status: number, data: unknown): void {
   const body = status === 204 ? '' : JSON.stringify(data);
+  // The response already contains this protocol error in JSON. Mirror only
+  // known safe codes into a staging-only header for request-id correlation.
+  // Never log or expose raw response data, tokens, or arbitrary errors.
+  const code = process.env.PZD_RUNTIME_PROFILE === 'staging' && status >= 400 &&
+    data !== null && typeof data === 'object' && !Array.isArray(data)
+    ? safeDiagnosticErrorCode((data as { error?: unknown }).error)
+    : undefined;
+  // Also retain the header in ServerResponse's header map so that the
+  // staging ingress 'finish' diagnostic can access it through getHeader().
+  if (code) res.setHeader('x-pzd-error-code', code);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
@@ -79,6 +144,11 @@ export interface TournamentHttpDeps {
   writers: PostgresSeriesWriterStore;
   /** Optional, server-controlled candidate; absent means all recovery routes deny. */
   sameDeviceRecovery?: PostgresSameDeviceRecovery;
+  /**
+   * Verified-account reclaim for legacy unanchored writers only.
+   * Independent of device-crypto recovery; never backfills device anchors.
+   */
+  unanchoredWriterReclaim?: PostgresUnanchoredWriterReclaim;
   fence: SeriesFenceStore;
   /** Pool used for canonical ordinal resolution (P1-F14). */
   pool: pg.Pool;
@@ -106,6 +176,13 @@ export interface TournamentHttpDeps {
   rankings?: F2CRankingService;
   /** Server HMAC key. Never read from the request. */
   provenanceKey?: string;
+  /** Staging-only durable persistence hook for validated diagnostic events. */
+  diagnosticReportPersist?: (reportId: string, events: readonly unknown[]) => void;
+  /**
+   * Staging centralized diagnostic sink (same file as http_completed).
+   * Non-fatal: write failures must never fail the HTTP response.
+   */
+  diagnosticSink?: (line: string) => void;
   rankedHttpGate?: RankedHttpGateConfig;
   /**
    * Optional injected runtime env that may ONLY tighten denial (P0-FG02).
@@ -120,7 +197,7 @@ type RateBucket = { count: number; resetAt: number };
 
 export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
   const buckets = new Map<string, RateBucket>();
-  const diagnosticReports = new DiagnosticReportStore();
+  const diagnosticReports = new DiagnosticReportStore(Date.now, deps.diagnosticReportPersist);
   const rate = deps.rateLimit ?? { maxPerWindow: 120, windowMs: 60_000 };
 
   function checkRate(playerId: string): boolean {
@@ -163,6 +240,224 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
       const identity = deps.verifier.verifyAuthorizationHeader(
         req.headers.authorization,
       );
+
+      // Account-scoped profile/diagnostics: Bearer + exact-family (when present).
+      // Does not require an active tournament gameplay session secret.
+      if (isAccountScopedReadPath(path)) {
+        const account = await authenticateAccountScoped(deps, identity);
+        if (!account) {
+          send(res, 401, { error: 'UNAUTHENTICATED' });
+          return;
+        }
+        if (!checkRate(account.playerId)) {
+          send(res, 429, { error: 'RATE_LIMITED' });
+          return;
+        }
+        if (path === '/v1/diagnostics/reports' && method === 'POST') {
+          if (process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'prod') {
+            send(res, 404, { error: 'NOT_FOUND' });
+            return;
+          }
+          const raw = await readBody(req);
+          if (!raw) {
+            send(res, 400, { error: 'MALFORMED_REQUEST' });
+            return;
+          }
+          let payload: unknown;
+          try { payload = JSON.parse(raw.toString('utf8')); }
+          catch { send(res, 400, { error: 'MALFORMED_REQUEST' }); return; }
+          const result = diagnosticReports.submit(account.playerId, payload);
+          send(res, result.ok ? 201 : result.status,
+            result.ok ? { reportId: result.reportId } : { error: result.error });
+          return;
+        }
+        if ((path === '/v1/tournament/me/badges' || path === '/v1/profile/me/badges')
+            && method === 'GET') {
+          await sendPlayerBadges(res, deps, account.playerId, url);
+          return;
+        }
+        if (path === PERSONAL_RECORDS_PATH && method === 'GET') {
+          if (!accountScopedRequiresVerified(identity)) {
+            send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+            return;
+          }
+          await sendPersonalRecords(res, deps, account.playerId);
+          return;
+        }
+        if (path === PRACTICE_RECORDS_SYNC_PATH && method === 'POST') {
+          if (!accountScopedRequiresVerified(identity)) {
+            send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+            return;
+          }
+          const raw = await readBody(req);
+          if (!raw) {
+            send(res, 400, { error: 'MALFORMED_REQUEST' });
+            return;
+          }
+          let payload: unknown;
+          try { payload = JSON.parse(raw.toString('utf8')); }
+          catch { send(res, 400, { error: 'MALFORMED_REQUEST' }); return; }
+          const result = await syncPracticePersonalRecords(
+            deps.pool,
+            account.playerId,
+            payload,
+          );
+          if (!result.ok) {
+            send(res, result.status, { error: result.error });
+            return;
+          }
+          send(res, 200, {
+            records: result.snapshot.records,
+            schemaReady: result.snapshot.schemaReady,
+            acknowledgements: result.acknowledgements,
+          });
+          return;
+        }
+        if (path === PRACTICE_BADGE_SYNC_PATH && method === 'POST') {
+          if (!accountScopedRequiresVerified(identity)) {
+            send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+            return;
+          }
+          const syncStarted = process.hrtime.bigint();
+          const requestIdHeader = res.getHeader('x-request-id');
+          const requestId =
+            typeof requestIdHeader === 'string' ? requestIdHeader : undefined;
+          const emitSyncDiag = (event: BadgeSyncDiagnostic): void => {
+            try {
+              emitBadgeSyncDiagnostic(event, (line) => {
+                if (deps.diagnosticSink) deps.diagnosticSink(line);
+              });
+            } catch {
+              // Diagnostic I/O must never fail a committed sync response.
+            }
+          };
+          const raw = await readBody(req);
+          if (!raw) {
+            emitSyncDiag(buildBadgeSyncDiagnostic('badge_sync_failed', {
+              requestId,
+              httpStatus: 400,
+              durationMs: Number(process.hrtime.bigint() - syncStarted) / 1_000_000,
+              errorCategory: 'MALFORMED_REQUEST',
+            }));
+            send(res, 400, { error: 'MALFORMED_REQUEST' });
+            return;
+          }
+          let payload: unknown;
+          try { payload = JSON.parse(raw.toString('utf8')); }
+          catch {
+            emitSyncDiag(buildBadgeSyncDiagnostic('badge_sync_failed', {
+              requestId,
+              httpStatus: 400,
+              durationMs: Number(process.hrtime.bigint() - syncStarted) / 1_000_000,
+              errorCategory: 'MALFORMED_REQUEST',
+            }));
+            send(res, 400, { error: 'MALFORMED_REQUEST' });
+            return;
+          }
+          const submittedCount = Array.isArray(
+            payload && typeof payload === 'object' && !Array.isArray(payload)
+              ? (payload as { completions?: unknown }).completions
+              : undefined,
+          )
+            ? ((payload as { completions: unknown[] }).completions.length)
+            : undefined;
+          emitSyncDiag(buildBadgeSyncDiagnostic('badge_sync_received', {
+            requestId,
+            submittedCount,
+          }));
+          try {
+            const syncResult = await syncPracticeBadgeEvidence(
+              deps.pool,
+              account.playerId,
+              payload,
+            );
+            const durationMs = Number(process.hrtime.bigint() - syncStarted) / 1_000_000;
+            emitSyncDiag(buildBadgeSyncDiagnostic('practice_completion_persisted', {
+              requestId,
+              acceptedCount: syncResult.insertedCompletions,
+              duplicateCount: syncResult.completionDuplicates,
+              lifetimeCompletionCount: syncResult.lifetimeCompletionCount,
+            }));
+            if (syncResult.practiceMasterNewlyGranted > 0) {
+              emitSyncDiag(buildBadgeSyncDiagnostic('practice_master_awarded', {
+                requestId,
+                newlyAwardedMilestoneCount: syncResult.practiceMasterNewlyGranted,
+                practiceMasterEarnedCount: syncResult.practiceMasterEarnedCount,
+              }));
+            }
+            emitSyncDiag(buildBadgeSyncDiagnostic('badge_sync_completed', {
+              requestId,
+              submittedCount,
+              acceptedCount: syncResult.insertedCompletions,
+              duplicateCount: syncResult.completionDuplicates,
+              lifetimeCompletionCount: syncResult.lifetimeCompletionCount,
+              practiceMasterEarnedCount: syncResult.practiceMasterEarnedCount,
+              newlyAwardedMilestoneCount: syncResult.practiceMasterNewlyGranted,
+              httpStatus: 200,
+              durationMs,
+            }));
+            send(res, 200, {
+              ok: syncResult.ok,
+              insertedCompletions: syncResult.insertedCompletions,
+              awardsGranted: syncResult.awardsGranted,
+              duplicatesPrevented: syncResult.duplicatesPrevented,
+            });
+          } catch (err) {
+            const rawMsg = err instanceof Error ? err.message : '';
+            const pgCode =
+              typeof err === 'object' && err !== null && 'code' in err
+                ? String((err as { code?: unknown }).code ?? '')
+                : '';
+            const allowlisted = new Set([
+              'MALFORMED_REQUEST',
+              'BATCH_TOO_LARGE',
+              'INVALID_UTC_DATE',
+              'INVALID_COMPLETED_AT_MS',
+              'SCHEMA_NOT_READY',
+            ]);
+            const code = pgCode === '42P01'
+              ? 'SCHEMA_NOT_READY'
+              : allowlisted.has(rawMsg) ? rawMsg : 'BADGE_SYNC_FAILED';
+            const status =
+              code === 'MALFORMED_REQUEST' ||
+              code === 'BATCH_TOO_LARGE' ||
+              code === 'INVALID_UTC_DATE' ||
+              code === 'INVALID_COMPLETED_AT_MS'
+                ? 400
+                : 503;
+            emitSyncDiag(buildBadgeSyncDiagnostic('badge_sync_failed', {
+              requestId,
+              submittedCount,
+              httpStatus: status,
+              durationMs: Number(process.hrtime.bigint() - syncStarted) / 1_000_000,
+              errorCategory: code,
+            }));
+            send(res, status, { error: code });
+          }
+          return;
+        }
+        if (path === WEEKLY_CALENDAR_PATH && method === 'GET') {
+          const verified = accountScopedRequiresVerified(identity);
+          const overview = await loadWeeklyTournamentOverview(deps.pool, {
+            playerId: account.playerId,
+            accountScoped: verified,
+          });
+          send(res, 200, {
+            weekStartUtc: overview.weekStartUtc,
+            weekEndUtc: overview.weekEndUtc,
+            serverNowMs: overview.serverNowMs,
+            currentTournamentDate: overview.currentTournamentDate,
+            completedDayCount: overview.completedDayCount,
+            playablePastDayCount: overview.playablePastDayCount,
+            accountScoped: overview.accountScoped,
+            days: overview.days,
+          });
+          return;
+        }
+        send(res, 404, { error: 'NOT_FOUND' });
+        return;
+      }
+
       const secret = req.headers['x-pzd-session-secret'];
       if (typeof secret !== 'string') {
         send(res, 401, { error: 'UNAUTHENTICATED' });
@@ -180,33 +475,10 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         send(res, 429, { error: 'RATE_LIMITED' });
         return;
       }
-
-      // Diagnostic reports are strictly staging/UAT only, behind the same
-      // verified JWT, active session, and player rate-limit as gameplay.
-      if (path === '/v1/diagnostics/reports' && method === 'POST') {
-        if (process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'prod') {
-          send(res, 404, { error: 'NOT_FOUND' });
-          return;
-        }
-        const raw = await readBody(req);
-        if (!raw) {
-          send(res, 400, { error: 'MALFORMED_REQUEST' });
-          return;
-        }
-        let payload: unknown;
-        try { payload = JSON.parse(raw.toString('utf8')); }
-        catch { send(res, 400, { error: 'MALFORMED_REQUEST' }); return; }
-        const result = diagnosticReports.submit(session.playerId, payload);
-        if (result.ok) {
-          // Lite: validated, allowlisted reports are visible in server stdout.
-          // No player identity, tokens, raw request data or persistence.
-          console.log(JSON.stringify({
-            type: 'diagnostic_report', reportId: result.reportId,
-            events: (payload as { events: unknown[] }).events,
-          }));
-        }
-        send(res, result.ok ? 201 : result.status,
-          result.ok ? { reportId: result.reportId } : { error: result.error });
+      // Reject staging guest bearers before claim/writer/gameplay mutation.
+      // Non-staging verifiers omit accountType and already reject guest claims.
+      if (identity.accountType === 'guest' && rankedRouteRequiresVerifiedAccount(path)) {
+        send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
         return;
       }
 
@@ -297,6 +569,28 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           session, seriesId: recoveryMatch[1]!,
           proof: data.proof as DeviceRecoveryProofInput,
           signatureBase64Url: data.signatureBase64Url,
+        });
+        send(res, outcome.ok ? 200 : 409,
+          outcome.ok ? outcome.data : { error: outcome.reason });
+        return;
+      }
+
+      const reclaimMatch =
+        /^\/v1\/tournament\/series\/([0-9a-f-]{36})\/reclaim-writer$/.exec(path);
+      if (reclaimMatch && method === 'POST') {
+        const reclaim = deps.unanchoredWriterReclaim;
+        if (!reclaim) {
+          send(res, 404, { error: 'NOT_FOUND' });
+          return;
+        }
+        if (req.headers['transfer-encoding'] !== undefined ||
+            (req.headers['content-length'] !== undefined &&
+             req.headers['content-length'] !== '0')) {
+          send(res, 400, { error: 'MALFORMED_REQUEST' });
+          return;
+        }
+        const outcome = await reclaim.reclaim({
+          session, seriesId: reclaimMatch[1]!,
         });
         send(res, outcome.ok ? 200 : 409,
           outcome.ok ? outcome.data : { error: outcome.reason });
@@ -437,11 +731,34 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           return;
         }
         if (decision.decision === 'reject') {
+          if (process.env.PZD_RUNTIME_PROFILE === 'staging' &&
+              decision.reason === 'WRITER_NOT_AUTHORIZED' && gateway.writerDenialCategory) {
+            writerDiagnostics.set(res, gateway.writerDenialCategory);
+          }
           send(res, 409, {
             error: decision.reason,
             admissionResult: decision.admissionResult ?? null,
           });
           return;
+        }
+        // Move admission remains committed and authoritative. Include an
+        // independently read, owned snapshot in the SAME response so clients
+        // don't have to wait for another network round-trip before animation.
+        // If the read fails or revision/hash differ, omit the snapshot and
+        // allow clients to use the unchanged GET /board recovery path.
+        let authoritativeBoard: Record<string, unknown> | null = null;
+        if (validated.command.commandType === 'move') {
+          try {
+            const latest = await loadOwnedBoard(deps, session.playerId, seriesId, session.sessionId);
+            if (latest.status === 200 &&
+                latest.body.boardRevision === decision.boardRevision &&
+                latest.body.stateHash === decision.stateHash) {
+              authoritativeBoard = latest.body;
+            }
+          } catch {
+            // A committed command must never become a reported HTTP failure
+            // merely because a supplementary board read failed.
+          }
         }
         send(res, 200, {
           decision: 'apply',
@@ -453,13 +770,14 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           awaitAdvance: decision.awaitAdvance,
           duplicateReplay: decision.duplicateReplay ?? false,
           admissionResult: decision.admissionResult ?? null,
+          ...(authoritativeBoard == null ? {} : { authoritativeBoard }),
         });
         return;
       }
 
       const boardMatch = /^\/v1\/tournament\/series\/([0-9a-f-]{36})\/board$/.exec(path);
       if (boardMatch && method === 'GET') {
-        await sendOwnedBoard(res, deps, session.playerId, boardMatch[1]!);
+        await sendOwnedBoard(res, deps, session.playerId, boardMatch[1]!, session.sessionId);
         return;
       }
       const resultsMatch = /^\/v1\/tournament\/series\/([0-9a-f-]{36})\/results$/.exec(path);
@@ -479,11 +797,6 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         await sendLeaderboard(res, deps, session.playerId, 'weekly', url);
         return;
       }
-      if (path === '/v1/tournament/me/badges' && method === 'GET') {
-        await sendPlayerBadges(res, deps, session.playerId, url);
-        return;
-      }
-
       send(res, 404, { error: 'NOT_FOUND' });
     } catch (error) {
       if (
@@ -513,24 +826,23 @@ function parsePageSize(value: string | null): number | null {
   return size;
 }
 
-async function sendOwnedBoard(
-  res: ServerResponse,
+async function loadOwnedBoard(
+
   deps: TournamentHttpDeps,
   playerId: string,
   seriesId: string,
-): Promise<void> {
+  sessionId: string,
+): Promise<{ status: number; body: Record<string, unknown> }> {
   const claim = await deps.claims.getClaimForPlayer(playerId, seriesId);
   if (!claim) {
-    send(res, 404, { error: 'SERIES_NOT_OWNED' });
-    return;
+    return { status: 404, body: { error: 'SERIES_NOT_OWNED' } };
   }
   let ordinal: number;
   try {
     ordinal = await resolveActiveSubgameOrdinal(deps.pool, seriesId, playerId);
   } catch (error) {
     if (error instanceof OrdinalIntegrityError) {
-      send(res, 409, { error: 'SERIES_STATE_INCONSISTENT' });
-      return;
+      return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
     }
     throw error;
   }
@@ -546,11 +858,10 @@ async function sendOwnedBoard(
     `SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS ms`,
   );
   if (!snap.rowCount || !fence || !writer) {
-    send(res, 409, { error: 'SERIES_STATE_INCONSISTENT' });
-    return;
+    return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
   }
   const row = snap.rows[0]!;
-  send(res, 200, {
+  return { status: 200, body: {
     seriesId,
     ordinal,
     ordinalLabel: ORDINAL_LABEL[ordinal] ?? String(ordinal),
@@ -564,17 +875,161 @@ async function sendOwnedBoard(
     stateHash: String(row.state_hash),
     state: row.state_json,
     writerGeneration: writer.writerGeneration,
+    writerSessionMatches: writer.sessionId === sessionId && writer.playerId === playerId,
     idleDeadlineAtMs: fence.idleDeadlineAt.getTime(),
     serverNowMs: Number(now.rows[0]?.ms),
     awaitAdvance: fence.status === 'AWAIT_ADVANCE',
     resultsPublished: fence.resultsPublished,
-  });
+  } };
+}
+
+async function sendOwnedBoard(
+  res: ServerResponse,
+  deps: TournamentHttpDeps,
+  playerId: string,
+  seriesId: string,
+  sessionId: string,
+): Promise<void> {
+  const result = await loadOwnedBoard(deps, playerId, seriesId, sessionId);
+  send(res, result.status, result.body);
 }
 
 /**
- * PZD-43 candidate: authenticated player's badge collection.
- * Bound to the verified session player id — query playerId is ignored.
+ * Resolve the account player for profile/diagnostics without a gameplay session.
+ *
+ * - Staging issuer JWTs (`GUEST_ISSUER`): require familyId + accountType and
+ *   exact active refresh-family ownership. Missing claims fail closed (cannot
+ *   skip family validation by omitting fields).
+ * - Non-staging / legacy JWTs: no family claims expected; skip family check.
+ * - Tournament player id comes from `tournament_verified_identity` when present
+ *   (same mapping session open uses) so badge grants stay consistent.
+ * - Never trusts a client-supplied player id. Never opens/mutates a session.
  */
+async function authenticateAccountScoped(
+  deps: TournamentHttpDeps,
+  identity: VerifiedJwtIdentity,
+): Promise<{ playerId: string } | null> {
+  try {
+    const isStagingIssuer = identity.issuer === GUEST_ISSUER;
+    if (isStagingIssuer) {
+      if (!identity.familyId || !identity.accountType) {
+        return null;
+      }
+      const accountClassEnabled = await detectAccountClassColumn(deps.pool);
+      await assertExactActiveFamily({
+        pool: deps.pool,
+        playerId: identity.subject,
+        familyId: identity.familyId,
+        expectedAccountType: identity.accountType,
+        accountClassEnabled,
+      });
+    } else if (identity.familyId && identity.accountType) {
+      // Non-staging tokens normally omit family claims; if present, enforce.
+      const accountClassEnabled = await detectAccountClassColumn(deps.pool);
+      await assertExactActiveFamily({
+        pool: deps.pool,
+        playerId: identity.subject,
+        familyId: identity.familyId,
+        expectedAccountType: identity.accountType,
+        accountClassEnabled,
+      });
+    }
+    const mapped = await deps.pool.query<{ player_id: string }>(
+      `SELECT player_id FROM tournament_verified_identity
+       WHERE issuer=$1 AND subject=$2`,
+      [identity.issuer, identity.subject],
+    );
+    if (mapped.rowCount === 1) {
+      return { playerId: String(mapped.rows[0]!.player_id) };
+    }
+    // No tournament identity yet: use JWT subject (empty badge collection /
+    // diagnostic ownership key). Does not create tournament_verified_identity.
+    if (typeof identity.subject === 'string' && identity.subject.length > 0) {
+      return { playerId: identity.subject };
+    }
+    return null;
+  } catch (error) {
+    if (error instanceof Error && error.message === 'UNAUTHENTICATED') {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Personal-record cloud APIs require a verified account class.
+ * Guests keep local-only practice records and never read another account's remote rows.
+ */
+function accountScopedRequiresVerified(identity: VerifiedJwtIdentity): boolean {
+  if (identity.accountType === 'guest') return false;
+  if (identity.issuer === GUEST_ISSUER) {
+    return identity.accountType === 'verified';
+  }
+  // Non-staging verified JWTs may omit accountType; guest already denied above.
+  return true;
+}
+
+async function practiceBadgeSchemaReady(pool: pg.Pool): Promise<boolean> {
+  const result = await pool.query<{ ready: boolean }>(
+    `SELECT
+       to_regclass('public.player_practice_completion') IS NOT NULL
+       AND to_regclass('public.player_badge_award') IS NOT NULL AS ready`,
+  );
+  return result.rows[0]?.ready === true;
+}
+
+/**
+ * PZD-56: sync practice completion evidence only.
+ * Server derives Loyalty / Practice Master / Unstoppable.
+ * Never accepts client award keys. Not cryptographically trustworthy.
+ * Tournament Guru is evaluated on authoritative tournament completion, not here.
+ * Milestone counts come from the committed transaction result — never racing before/after queries.
+ */
+async function syncPracticeBadgeEvidence(
+  pool: pg.Pool,
+  playerId: string,
+  payload: unknown,
+): Promise<{
+  ok: true;
+  insertedCompletions: number;
+  awardsGranted: number;
+  duplicatesPrevented: number;
+  completionDuplicates: number;
+  lifetimeCompletionCount: number;
+  practiceMasterEarnedCount: number;
+  practiceMasterNewlyGranted: number;
+}> {
+  if (!(await practiceBadgeSchemaReady(pool))) {
+    throw new Error('SCHEMA_NOT_READY');
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('MALFORMED_REQUEST');
+  }
+  const body = payload as Record<string, unknown>;
+  // Reject legacy / unsafe award-key payloads explicitly.
+  if ('evidence' in body || 'weekMondayUtc' in body || 'awards' in body) {
+    throw new Error('MALFORMED_REQUEST');
+  }
+  if (!('completions' in body)) {
+    throw new Error('MALFORMED_REQUEST');
+  }
+  const result = await recordPracticeCompletionsAndEvaluate(
+    pool,
+    playerId,
+    body.completions,
+  );
+  return {
+    ok: true,
+    insertedCompletions: result.insertedCompletions,
+    awardsGranted: result.awardsGranted,
+    duplicatesPrevented: result.duplicatesPrevented,
+    completionDuplicates: result.completionDuplicates,
+    lifetimeCompletionCount: result.lifetimeCompletionCount,
+    practiceMasterEarnedCount: result.practiceMasterEarnedCount,
+    practiceMasterNewlyGranted: result.practiceMasterNewlyGranted,
+  };
+}
+
 async function sendPlayerBadges(
   res: ServerResponse,
   deps: TournamentHttpDeps,
@@ -594,6 +1049,19 @@ async function sendPlayerBadges(
     grantLimit,
   });
   send(res, 200, payload);
+}
+
+/** PZD-53: coherent account-scoped personal-record snapshot (no session required). */
+async function sendPersonalRecords(
+  res: ServerResponse,
+  deps: TournamentHttpDeps,
+  playerId: string,
+): Promise<void> {
+  const payload = await loadPersonalRecordsSnapshot(deps.pool, playerId);
+  send(res, 200, {
+    records: payload.records,
+    schemaReady: payload.schemaReady,
+  });
 }
 
 async function sendOwnedResults(

@@ -21,6 +21,8 @@ export interface PinnedJwtIssuerConfig {
   /** One or more deployment-controlled RSA public keys (rotation). */
   readonly keys: readonly PinnedJwtKey[];
   readonly maxTokenAgeSeconds: number;
+  /** Only for isolated staging guest verifier; default remains reject. */
+  readonly allowStagingGuestClaims?: boolean;
 }
 
 export interface VerifiedJwtIdentity {
@@ -29,6 +31,10 @@ export interface VerifiedJwtIdentity {
   readonly issuedAt: number;
   readonly expiresAt: number;
   readonly keyId: string;
+  /** Present for staging issuer tokens; undefined for non-staging verifiers. */
+  readonly accountType?: 'guest' | 'verified';
+  /** Exact refresh family bound into staging access JWTs (`fid`). */
+  readonly familyId?: string;
 }
 
 export class JwtVerificationError extends Error {
@@ -68,6 +74,20 @@ function isGuestClaims(claims: Claims): boolean {
   return false;
 }
 
+function stagingAccountType(claims: Claims): 'guest' | 'verified' | null {
+  if (claims.account_type === 'guest' || claims.accountType === 'guest') return 'guest';
+  if (claims.account_type === 'verified' || claims.accountType === 'verified') return 'verified';
+  return null;
+}
+
+const STAGING_FAMILY_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function stagingFamilyId(claims: Claims): string | null {
+  if (typeof claims.fid !== 'string' || !STAGING_FAMILY_ID.test(claims.fid)) return null;
+  return claims.fid;
+}
+
 function loadRsaKey(pem: string): KeyObject {
   const key = createPublicKey(pem);
   if (
@@ -84,6 +104,7 @@ export class PinnedRs256JwtVerifier {
   readonly #issuer: string;
   readonly #audience: string;
   readonly #maxAge: number;
+  readonly #allowStagingGuestClaims: boolean;
 
   constructor(config: PinnedJwtIssuerConfig) {
     if (
@@ -119,6 +140,10 @@ export class PinnedRs256JwtVerifier {
     this.#issuer = config.issuer;
     this.#audience = config.audience;
     this.#maxAge = config.maxTokenAgeSeconds;
+    this.#allowStagingGuestClaims = config.allowStagingGuestClaims === true &&
+      config.issuer === 'https://staging.puzzle-duel.app' &&
+      config.audience === 'puzzle-duel-api';
+    if (config.allowStagingGuestClaims && !this.#allowStagingGuestClaims) throw new JwtVerificationError();
   }
 
   verifyAuthorizationHeader(
@@ -183,7 +208,9 @@ export class PinnedRs256JwtVerifier {
       claims.sub.length < 1 ||
       claims.sub.length > 255 ||
       /^\s*$/.test(claims.sub) ||
-      isGuestClaims(claims) ||
+      (this.#allowStagingGuestClaims
+        ? stagingAccountType(claims) === null || stagingFamilyId(claims) === null
+        : isGuestClaims(claims)) ||
       !positiveInt(claims.exp) ||
       !positiveInt(claims.iat) ||
       claims.exp <= nowSeconds ||
@@ -196,12 +223,20 @@ export class PinnedRs256JwtVerifier {
     ) {
       throw new JwtVerificationError();
     }
+    const accountType = this.#allowStagingGuestClaims
+      ? stagingAccountType(claims) ?? undefined
+      : undefined;
+    const familyId = this.#allowStagingGuestClaims
+      ? stagingFamilyId(claims) ?? undefined
+      : undefined;
     return Object.freeze({
       issuer: this.#issuer,
       subject: claims.sub,
       issuedAt: claims.iat,
       expiresAt: claims.exp,
       keyId: protectedHeader.kid,
+      ...(accountType ? { accountType } : {}),
+      ...(familyId ? { familyId } : {}),
     });
   }
 }

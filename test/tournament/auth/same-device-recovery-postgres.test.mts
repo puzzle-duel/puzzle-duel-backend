@@ -182,8 +182,9 @@ test('same registered device can recover once; exact retries are idempotent', as
       [seriesId],
     );
     assert.equal(Number(fence.rows[0].writer_generation),2);
-    assert.equal(String(fence.rows[0].idle_deadline_at_ms),
-      String(before.rows[0].idle_deadline_at_ms));
+    // Soft idle refreshes on successful recovery; score/board stay immutable.
+    assert.ok(Number(fence.rows[0].idle_deadline_at_ms) >=
+      Number(before.rows[0].idle_deadline_at_ms));
     assert.equal(String(fence.rows[0].score),String(before.rows[0].score));
     assert.equal(String(fence.rows[0].board_revision),
       String(before.rows[0].board_revision));
@@ -219,7 +220,7 @@ test('different key and cross-player cannot recover original writer', async()=>{
   } finally {await env.cleanup();}
 });
 
-test('active writer or expired idle deadline prevents recovery',async()=>{
+test('active writer blocks recovery; soft idle alone does not',async()=>{
   const env=await setup();
   try {
     const key=keypair(),original=await env.open('player-a');
@@ -237,8 +238,8 @@ test('active writer or expired idle deadline prevents recovery',async()=>{
       'UPDATE series_fence_state SET idle_deadline_at_ms=1 WHERE series_key=$1',
       [seriesId],
     );
-    const expired=await env.recovery.issueChallenge({session:second,seriesId});
-    assert.deepEqual(expired,{ok:false,reason:'IDLE_EXPIRED'});
+    const afterIdle=await env.recovery.issueChallenge({session:second,seriesId});
+    assert.equal(afterIdle.ok,true,JSON.stringify(afterIdle));
     const writer=await env.pool.query(
       'SELECT writer_generation FROM tournament_series_writer WHERE series_key=$1',
       [seriesId],
@@ -247,11 +248,49 @@ test('active writer or expired idle deadline prevents recovery',async()=>{
   } finally {await env.cleanup();}
 });
 
+test('new recovery-enabled claim requires device key and rolls back atomically', async () => {
+  const env = await setup();
+  try {
+    const original = await env.open('player-no-key');
+    const denied = await env.claims.claimAndBootstrap({
+      session: original, originalUtcDate: new Date().toISOString().slice(0, 10),
+    });
+    assert.deepEqual(denied, { ok: false, reason: 'BOOTSTRAP_FAILED' });
+    for (const table of [
+      'tournament_daily_claim', 'tournament_series_writer',
+      'series_fence_state', 'authoritative_game_snapshot',
+    ]) {
+      const rows = await env.pool.query(`SELECT COUNT(*)::int AS n FROM ${table}`);
+      assert.equal(rows.rows[0].n, 0, table);
+    }
+    const key = keypair();
+    await register(env, original, key);
+    const accepted = await env.claims.claimAndBootstrap({
+      session: original, originalUtcDate: new Date().toISOString().slice(0, 10),
+    });
+    assert.equal(accepted.ok, true);
+    const writer = await env.pool.query(
+      'SELECT original_device_credential_id FROM tournament_series_writer',
+    );
+    assert.notEqual(writer.rows[0]?.original_device_credential_id, null);
+  } finally { await env.cleanup(); }
+});
+
 test('pre-existing claims cannot acquire a retroactive device anchor',async()=>{
   const env=await setup();
   try {
     const original=await env.open('player-a');
-    const seriesId=await firstClaim(env,original);
+    // Simulate a claim made BEFORE recovery was activated: old claims keep
+    // their NULL anchor and must never be retroactively upgraded.
+    const legacy = new AtomicDailyClaimBootstrap(env.pool, manifest(), {
+      anchorOriginalDevice: false,
+    });
+    const originalClaim = await legacy.claimAndBootstrap({
+      session: original, originalUtcDate: new Date().toISOString().slice(0, 10),
+    });
+    assert.equal(originalClaim.ok, true);
+    if (!originalClaim.ok) throw new Error('legacy claim failed');
+    const seriesId = originalClaim.claim.seriesId;
     const key=keypair(),fresh=await env.open('player-a');
     await register(env,fresh,key);
     const retry=await env.claims.claimAndBootstrap({

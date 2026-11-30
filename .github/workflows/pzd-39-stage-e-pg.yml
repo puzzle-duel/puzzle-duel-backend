@@ -102,13 +102,72 @@ jobs:
           path: puzzle-duel-client
           persist-credentials: false
       - name: Stage F1 signed JWT + session + HTTP auth
-        run: npm run test:stage-f1-auth
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:stage-f1-auth | tee /tmp/stage-e-f1-auth.log
+          python3 - <<'PY'
+          import pathlib, re, sys
+          log = pathlib.Path('/tmp/stage-e-f1-auth.log').read_text()
+          for field in ('pass', 'fail', 'skipped'):
+              match = re.search(r'(?m)^[#ℹ]\s*'+field+r'\s+(\d+)\s*$', log)
+              if not match:
+                  sys.exit('Missing Node test count for '+field)
+              count = int(match.group(1))
+              if field == 'pass' and count == 0:
+                  sys.exit('No tests passed')
+              if field != 'pass' and count != 0:
+                  sys.exit(f'{field}={count} is unacceptable')
+          required = [
+              'unanchored reclaim after idle 5 minutes preserves 4800 progress',
+              'unanchored reclaim after idle 1 hour preserves 4800 progress',
+              'unanchored reclaim after idle 24 hours preserves 4800 progress',
+              'same-session resume refreshes soft idle without generation bump',
+              'hard cutoff still blocks reclaim after idle',
+              'inactivity forfeit does not fire while hard cutoff remains open',
+          ]
+          for name in required:
+              if f'✔ {name}' not in log and f'✓ {name}' not in log:
+                  # Node test runner prints with leading ✔
+                  if not re.search(r'[✔✓]\s+'+re.escape(name), log):
+                      sys.exit('Missing executed idle-resume regression: '+name)
+          print('Stage F1 auth PASS, FAIL=0, SKIP=0; idle-resume regressions executed')
+          PY
       - name: Stage F1 immutable daily claim + atomic bootstrap PostgreSQL proof
         run: npm run test:stage-f1
       - name: Stage F1 authenticated tournament HTTP E2E
         run: npm run test:stage-f1-http
       - name: Stage F2 calculator, F2-A schema, F2-B publication, and F2-C rankings
-        run: npm run test:stage-f2
+        env:
+          # Personal-best PG suite requires an isolated disposable DB (must match
+          # pzd_*test* / pzd_ci allowlist). Do not reuse a DB that already has
+          # full ingress DDL — stub CREATE IF NOT EXISTS would collide.
+          PZD_TEST_DATABASE_URL: postgresql://pzd:pzd@127.0.0.1:55432/pzd_pb_test
+        run: |
+          node --input-type=module -e "
+            import pg from 'pg';
+            const admin = new pg.Pool({connectionString:'postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress'});
+            try {
+              const r = await admin.query(\"SELECT 1 FROM pg_database WHERE datname='pzd_pb_test'\");
+              if (r.rowCount === 0) await admin.query('CREATE DATABASE pzd_pb_test');
+            } finally { await admin.end(); }
+          "
+          set -o pipefail
+          npm run test:stage-f2 | tee /tmp/stage-e-f2.log
+          python3 - <<'PY'
+          import pathlib, re, sys
+          log = pathlib.Path('/tmp/stage-e-f2.log').read_text()
+          for field in ('pass', 'fail', 'skipped'):
+              match = re.search(r'(?m)^[#ℹ]\s*'+field+r'\s+(\d+)\s*$', log)
+              if not match:
+                  sys.exit('Missing Node test count for '+field)
+              count = int(match.group(1))
+              if field == 'pass' and count == 0:
+                  sys.exit('No tests passed')
+              if field != 'pass' and count != 0:
+                  sys.exit(f'{field}={count} is unacceptable')
+          print('Stage F2 PASS, FAIL=0, SKIP=0')
+          PY
       - name: Stage F2 versioned migrations, privileges, and recovery
         run: npm run test:stage-f2-migrations
       - name: Core-001.v3 replay regression (including generator vectors)
@@ -119,6 +178,29 @@ jobs:
         run: |
           node --experimental-strip-types --test test/tournament/uat/utc-daily-manifest.test.mts
           npm run test:uat
+      - name: PZD-56 badge catalogue, sync negatives, and PostgreSQL awards
+        run: |
+          node --input-type=module -e "
+            import pg from 'pg';
+            const admin = new pg.Pool({connectionString:'postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress'});
+            try {
+              for (const name of ['pzd_ci', 'pzd_badge_awards_test', 'pzd_badge_ingress_test']) {
+                const r = await admin.query('SELECT 1 FROM pg_database WHERE datname=\$1', [name]);
+                if (r.rowCount === 0) await admin.query('CREATE DATABASE ' + name);
+              }
+            } finally { await admin.end(); }
+          "
+          # Non-PG unit suites (no shared DB contention).
+          node --experimental-strip-types --test \
+            test/tournament/badges/badge-catalogue.test.mts \
+            test/tournament/badges/badge-sync-negative.test.mts \
+            test/tournament/badges/badge-sync-diagnostics.test.mts \
+            test/staging/staging-profile-route-contract.test.mts
+          # Isolated PG DBs — never share destructive fixture teardown across suites.
+          PZD_TEST_DATABASE_URL=postgresql://pzd:pzd@127.0.0.1:55432/pzd_badge_awards_test \
+            node --experimental-strip-types --test test/tournament/badges/badge-awards-pg.test.mts
+          PZD_TEST_DATABASE_URL=postgresql://pzd:pzd@127.0.0.1:55432/pzd_badge_ingress_test \
+            node --experimental-strip-types --test test/staging/badge-sync-ingress.test.mts
 
   # Job 135081089978 and 135115620690 were cancelled by the annotation
   # "maximum execution time of 20m0s" while this step was still open.

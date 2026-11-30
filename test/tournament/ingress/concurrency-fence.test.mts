@@ -12,12 +12,24 @@ import {
   fixedMoveEffect,
 } from './test-helpers.mts';
 
-async function setup(resolver = fixedMoveEffect(0)) {
+async function setup(
+  resolver = fixedMoveEffect(0),
+  options?: { pinHardCutoffToIdle?: boolean },
+) {
   const clock = new ControllableClock(T0);
   const journal = new MemoryAdmissionJournal({ clock });
   const fence = new MemorySeriesFenceStore();
   const idleDeadlineAt = idleDeadlineFrom(T0, 300);
-  await fence.put(baseFence('s1', { idleDeadlineAt }));
+  // pinHardCutoffToIdle: forfeit-barrier cases that previously used soft idle
+  // as the expiry watermark. Other cases keep the week-bound hard cutoff open.
+  await fence.put(
+    baseFence('s1', {
+      idleDeadlineAt,
+      ...(options?.pinHardCutoffToIdle
+        ? { hardCutoffAt: idleDeadlineAt }
+        : {}),
+    }),
+  );
   return {
     clock,
     journal,
@@ -105,6 +117,7 @@ describe('PZD-38 Gate A — concurrency fences', () => {
   it('Case C: expiry worker cannot forfeit while timely pending move exists', async () => {
     const { clock, journal, arbiter, idleDeadlineAt } = await setup(
       fixedMoveEffect(1),
+      { pinHardCutoffToIdle: true },
     );
     clock.set(new Date(idleDeadlineAt.getTime() - 1));
     await journal.admit({

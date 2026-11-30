@@ -122,7 +122,11 @@ before(async () => {
   const now = await dbNow();
   const weeks = visibleWeekStarts(now);
   currentWeek = weeks[0]!;
-  previousWeek = weeks[1]!;
+  // At Monday 00:00–01:00 UTC the immediately preceding week has not yet
+  // reached its established FINAL cutoff. Use the latest *settled* visible
+  // previous week so these integration cases remain independent of CI time.
+  previousWeek = weeks.find((week, index) =>
+    index > 0 && now >= weeklyFinalCutoffMs(week))!;
   faultWeek = weeks[3]!;
   assert.ok(now >= weeklyFinalCutoffMs(previousWeek));
   assert.ok(now < weeklyFinalCutoffMs(currentWeek));
@@ -258,7 +262,11 @@ async function seedSeries(args: {
      ) VALUES ($1,$2,1,$3,$4,$5,$6,FALSE,$7,FALSE)`,
     [
       seriesId, played.length, mode === 'five' ? 'ACTIVE' : 'AWAIT_ADVANCE',
-      h1ReceivedAtMs + 300_000, args.hardCutoffAtMs === undefined ? null : args.hardCutoffAtMs,
+      h1ReceivedAtMs + 300_000,
+      // null remains the intentional incomplete/uncertain stamp for F2-C settlement
+      // gates (UNCERTAIN_SERIES). Callers that need an open play window must pass
+      // an explicit far-future hardCutoffAtMs — do not default open here.
+      args.hardCutoffAtMs === undefined ? null : args.hardCutoffAtMs,
       running, h1AdmissionId,
     ],
   );

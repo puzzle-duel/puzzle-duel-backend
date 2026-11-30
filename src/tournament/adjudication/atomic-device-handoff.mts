@@ -192,12 +192,8 @@ export class AtomicDeviceHandoffUnitOfWork {
         await this.#rejectOnly(client, args, 'SERIES_TERMINAL', current);
         return { decision: 'reject', reason: 'SERIES_TERMINAL', fence: current };
       }
-      if (!isTimely(args.trustedReceivedAt, current.idleDeadlineAt)) {
-        await this.#rejectOnly(client, args, 'IDLE_EXPIRED', current);
-        return { decision: 'reject', reason: 'IDLE_EXPIRED', fence: current };
-      }
       if (
-        current.hardCutoffAt &&
+        current.hardCutoffAt == null ||
         !isTimely(args.trustedReceivedAt, current.hardCutoffAt)
       ) {
         await this.#rejectOnly(client, args, 'HARD_CUTOFF_EXPIRED', current);

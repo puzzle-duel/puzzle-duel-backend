@@ -83,6 +83,47 @@ export function idleDeadlineFrom(
 }
 
 /**
+ * Cap an idle deadline at the weekly/series hard cutoff (exclusive play window).
+ * Null hard cutoff means no playable window — callers must reject separately.
+ */
+export function capIdleAtHardCutoff(
+  idleAt: Date,
+  hardCutoffAt: Date | null,
+): Date {
+  if (hardCutoffAt && idleAt.getTime() > hardCutoffAt.getTime()) {
+    return hardCutoffAt;
+  }
+  return idleAt;
+}
+
+/**
+ * PZD-55: soft play-session idle refresh for resume/reclaim/accepted play.
+ * Unfinished series remain resumable within hard cutoff regardless of how long
+ * inactivity lasted; idle never alone terminates the series.
+ */
+export function refreshIdleDeadlineForResume(
+  trustedEventAt: Date,
+  hardCutoffAt: Date | null,
+  idleSeconds = 300,
+): Date {
+  return capIdleAtHardCutoff(
+    idleDeadlineFrom(trustedEventAt, idleSeconds),
+    hardCutoffAt,
+  );
+}
+
+/**
+ * Command/resume admission window: weekly/series hard cutoff only.
+ * Soft idle expiry must not block authorized play inside this window.
+ */
+export function playWindowAllows(
+  trustedReceivedAt: Date,
+  hardCutoffAt: Date | null,
+): boolean {
+  return hardCutoffAt != null && isTimely(trustedReceivedAt, hardCutoffAt);
+}
+
+/**
  * TD-07: one deliberate +60s extension. Eligible only when remaining idle
  * is in (0, 60_000] ms. Cap at hardCutoffAt; never exceed cutoff.
  */
