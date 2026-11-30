@@ -41,6 +41,12 @@ import {
   publicationIdempotencyKey,
   type LeaderboardReadEligibility,
 } from './f2a-publication-schema.mts';
+import {
+  projectTournamentBoardPersonalBestIsolated,
+  TOURNAMENT_GENERATOR_VERSION,
+  TOURNAMENT_RULES_VERSION,
+} from './player-personal-records.mts';
+import { onTournamentSeriesCompleted } from '../badges/badge-evaluators.mts';
 
 export const F2B_PROVENANCE_KEY_MIN_LENGTH = 32;
 
@@ -922,6 +928,17 @@ export class F2BPublicationService {
       await client.query('COMMIT');
       committed = true;
       if (this.#hooks.afterCommit) await this.#hooks.afterCommit();
+      if (result.outcome === 'published') {
+        try {
+          await onTournamentSeriesCompleted(this.#pool, result.playerId, {
+            originalUtcDate: result.originalUtcDate,
+            completedAtMs: result.completedAtMs,
+          });
+        } catch {
+          // Badge evaluation must not fail an already-committed publication.
+          // Observability: callers can reconcile via practice/tournament sync.
+        }
+      }
       return result;
     } catch (err) {
       if (!committed) {
@@ -1098,6 +1115,19 @@ export class F2BPublicationService {
           game.admissionId,
         ],
       );
+      // PZD-53: isolate only personal-best projection. Authoritative
+      // verified_subgame_score insert above is never inside this SAVEPOINT.
+      // Recoverable projection failures emit a privacy-safe diagnostic and
+      // continue; connection/transaction failures rethrow.
+      await projectTournamentBoardPersonalBestIsolated(client, {
+        playerId: proof.playerId,
+        seriesId: proof.seriesId,
+        subgameOrdinal: game.ordinal,
+        score: game.score,
+        achievedAtMs: proof.completedAtMs,
+        rulesVersion: TOURNAMENT_RULES_VERSION,
+        generatorVersion: TOURNAMENT_GENERATOR_VERSION,
+      });
       await this.#step(`after_subgame_${game.ordinal}` as F2BFaultPoint, client);
     }
 

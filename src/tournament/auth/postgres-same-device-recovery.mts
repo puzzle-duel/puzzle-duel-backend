@@ -16,6 +16,10 @@ import {
   canonicalDeviceRecoveryProof, verifyDeviceRecoveryProof,
   type DeviceRecoveryProofInput,
 } from './device-recovery-proof.mts';
+import {
+  playWindowAllows,
+  refreshIdleDeadlineForResume,
+} from '../ingress/types.mts';
 
 export const DEVICE_RECOVERY_DDL = [
   `CREATE TABLE IF NOT EXISTS tournament_device_credential (
@@ -44,7 +48,7 @@ export const DEVICE_RECOVERY_DDL = [
 type RecoveryStatus =
   | 'SERIES_NOT_OWNED' | 'RECOVERY_NOT_ELIGIBLE'
   | 'RECOVERY_PROOF_INVALID' | 'WRITER_STILL_ACTIVE'
-  | 'STALE_WRITER' | 'SERIES_TERMINAL' | 'IDLE_EXPIRED'
+  | 'STALE_WRITER' | 'SERIES_TERMINAL'
   | 'HARD_CUTOFF_EXPIRED' | 'SERIES_STATE_INCONSISTENT';
 
 export type RecoveryResult<T> = { ok: true; data: T } |
@@ -191,30 +195,49 @@ export class PostgresSameDeviceRecovery {
     const client = await this.#pool.connect();
     try {
       await client.query('BEGIN');
+      const [k1, k2] = seriesAdvisoryKeys(args.seriesId);
+      await client.query('SELECT pg_advisory_xact_lock($1,$2)', [k1, k2]);
       const writer = await client.query(
         `SELECT w.writer_generation,w.session_id,w.original_device_credential_id,
                 s.expires_at_ms,s.revoked_at_ms,c.player_id,
-                d.revoked_at_ms AS credential_revoked,
-                snew.device_credential_id AS new_credential_id
+                d.revoked_at_ms AS credential_revoked
          FROM tournament_series_writer w
          JOIN tournament_daily_claim c ON c.series_id::text=w.series_key
          JOIN tournament_auth_session s ON s.session_id=w.session_id
          LEFT JOIN tournament_device_credential d ON
            d.credential_id=w.original_device_credential_id
-         JOIN tournament_auth_session snew ON snew.session_id=$3
          WHERE w.series_key=$1 AND w.player_id=$2 AND c.player_id=$2::text
-           AND snew.player_id=$2`,
-        [args.seriesId, args.session.playerId, args.session.sessionId],
+         FOR UPDATE OF w`,
+        [args.seriesId, args.session.playerId],
       );
       if (writer.rowCount !== 1) {
         await client.query('ROLLBACK');
         return fail('SERIES_NOT_OWNED');
       }
       const w = writer.rows[0];
+      const caller = await client.query(
+        `SELECT device_credential_id, revoked_at_ms, expires_at_ms
+         FROM tournament_auth_session
+         WHERE session_id=$1 AND player_id=$2
+         FOR UPDATE`,
+        [args.session.sessionId, args.session.playerId],
+      );
+      const fence = await client.query(
+        `SELECT status,idle_deadline_at_ms,hard_cutoff_at_ms,writer_generation
+         FROM series_fence_state WHERE series_key=$1 FOR UPDATE`,
+        [args.seriesId],
+      );
+      // Trusted clock only after writer + caller-session + fence locks.
       const now = await dbNow(client);
+      if (caller.rowCount !== 1 ||
+          caller.rows[0].revoked_at_ms !== null ||
+          safeTime(caller.rows[0].expires_at_ms) <= now) {
+        await client.query('ROLLBACK');
+        return fail('RECOVERY_NOT_ELIGIBLE');
+      }
       if (!w.original_device_credential_id ||
           w.credential_revoked !== null ||
-          w.new_credential_id !== w.original_device_credential_id) {
+          caller.rows[0].device_credential_id !== w.original_device_credential_id) {
         await client.query('ROLLBACK');
         return fail('RECOVERY_NOT_ELIGIBLE');
       }
@@ -223,10 +246,6 @@ export class PostgresSameDeviceRecovery {
         await client.query('ROLLBACK');
         return fail('WRITER_STILL_ACTIVE');
       }
-      const fence = await client.query(
-        `SELECT status,idle_deadline_at_ms,hard_cutoff_at_ms,writer_generation
-         FROM series_fence_state WHERE series_key=$1`, [args.seriesId],
-      );
       if (fence.rowCount !== 1) {
         await client.query('ROLLBACK');
         return fail('SERIES_STATE_INCONSISTENT');
@@ -236,11 +255,11 @@ export class PostgresSameDeviceRecovery {
         await client.query('ROLLBACK');
         return fail('SERIES_TERMINAL');
       }
-      if (safeTime(f.idle_deadline_at_ms) < now) {
-        await client.query('ROLLBACK');
-        return fail('IDLE_EXPIRED');
-      }
-      if (f.hard_cutoff_at_ms === null || safeTime(f.hard_cutoff_at_ms) < now) {
+      const hardCutoffAt =
+        f.hard_cutoff_at_ms == null
+          ? null
+          : new Date(safeTime(f.hard_cutoff_at_ms));
+      if (!playWindowAllows(new Date(now), hardCutoffAt)) {
         await client.query('ROLLBACK');
         return fail('HARD_CUTOFF_EXPIRED');
       }
@@ -250,8 +269,8 @@ export class PostgresSameDeviceRecovery {
       }
       const challengeId = randomUUID();
       const nonce = randomBytes(32).toString('base64url');
-      const expiresAtMs = Math.min(now + 60_000,
-        safeTime(f.idle_deadline_at_ms), safeTime(f.hard_cutoff_at_ms));
+      // Challenge TTL is independent of soft idle; hard cutoff still bounds it.
+      const expiresAtMs = Math.min(now + 60_000, safeTime(f.hard_cutoff_at_ms));
       const expectedWriterGeneration = Number(w.writer_generation);
       await client.query(
         `INSERT INTO tournament_writer_recovery_challenge
@@ -291,7 +310,6 @@ export class PostgresSameDeviceRecovery {
       await client.query('BEGIN');
       const [k1,k2] = seriesAdvisoryKeys(seriesId);
       await client.query('SELECT pg_advisory_xact_lock($1,$2)', [k1,k2]);
-      const now = await dbNow(client);
       const challenge = await client.query(
         `SELECT * FROM tournament_writer_recovery_challenge
          WHERE challenge_id=$1 FOR UPDATE`, [proof.challengeId],
@@ -317,10 +335,6 @@ export class PostgresSameDeviceRecovery {
           ? { ok: true, data: c.result_json as RecoveryReceipt }
           : fail('RECOVERY_PROOF_INVALID');
       }
-      if (now >= safeTime(c.expires_at_ms)) {
-        await client.query('ROLLBACK');
-        return fail('RECOVERY_PROOF_INVALID');
-      }
       const writer = await client.query(
         `SELECT * FROM tournament_series_writer
          WHERE series_key=$1 FOR UPDATE`, [seriesId],
@@ -338,6 +352,23 @@ export class PostgresSameDeviceRecovery {
       if (Number(w.writer_generation) !== proof.expectedWriterGeneration) {
         await client.query('ROLLBACK');
         return fail('STALE_WRITER');
+      }
+      const activeSession = await client.query(
+        `SELECT device_id,device_credential_id,revoked_at_ms,expires_at_ms
+         FROM tournament_auth_session
+         WHERE session_id=$1 AND player_id=$2
+         FOR UPDATE`,
+        [session.sessionId, session.playerId],
+      );
+      const fence = await client.query(
+        `SELECT * FROM series_fence_state WHERE series_key=$1 FOR UPDATE`,
+        [seriesId],
+      );
+      // Trusted clock after challenge + writer + caller-session + fence locks.
+      const now = await dbNow(client);
+      if (now >= safeTime(c.expires_at_ms)) {
+        await client.query('ROLLBACK');
+        return fail('RECOVERY_PROOF_INVALID');
       }
       const cred = await client.query(
         `SELECT public_key_spki FROM tournament_device_credential
@@ -364,13 +395,9 @@ export class PostgresSameDeviceRecovery {
         await client.query('ROLLBACK');
         return fail('WRITER_STILL_ACTIVE');
       }
-      const activeSession = await client.query(
-        `SELECT device_id,device_credential_id FROM tournament_auth_session
-         WHERE session_id=$1 AND player_id=$2 AND revoked_at_ms IS NULL
-         AND expires_at_ms > $3`,
-        [session.sessionId, session.playerId, now],
-      );
       if (activeSession.rowCount !== 1 ||
+          activeSession.rows[0].revoked_at_ms !== null ||
+          safeTime(activeSession.rows[0].expires_at_ms) <= now ||
           activeSession.rows[0].device_credential_id !== proof.deviceCredentialId) {
         await client.query('ROLLBACK');
         return fail('RECOVERY_NOT_ELIGIBLE');
@@ -384,10 +411,6 @@ export class PostgresSameDeviceRecovery {
         await client.query('ROLLBACK');
         return fail('SERIES_NOT_OWNED');
       }
-      const fence = await client.query(
-        `SELECT * FROM series_fence_state WHERE series_key=$1 FOR UPDATE`,
-        [seriesId],
-      );
       if (fence.rowCount !== 1) {
         await client.query('ROLLBACK');
         return fail('SERIES_STATE_INCONSISTENT');
@@ -397,11 +420,11 @@ export class PostgresSameDeviceRecovery {
         await client.query('ROLLBACK');
         return fail('SERIES_TERMINAL');
       }
-      if (now > safeTime(f.idle_deadline_at_ms)) {
-        await client.query('ROLLBACK');
-        return fail('IDLE_EXPIRED');
-      }
-      if (f.hard_cutoff_at_ms === null || now > safeTime(f.hard_cutoff_at_ms)) {
+      const hardCutoffAt =
+        f.hard_cutoff_at_ms == null
+          ? null
+          : new Date(safeTime(f.hard_cutoff_at_ms));
+      if (!playWindowAllows(new Date(now), hardCutoffAt)) {
         await client.query('ROLLBACK');
         return fail('HARD_CUTOFF_EXPIRED');
       }
@@ -422,6 +445,10 @@ export class PostgresSameDeviceRecovery {
         return fail('SERIES_STATE_INCONSISTENT');
       }
       const generation = proof.expectedWriterGeneration + 1;
+      const nextIdle = refreshIdleDeadlineForResume(
+        new Date(now),
+        hardCutoffAt,
+      );
       const updatedWriter = await client.query(
         `UPDATE tournament_series_writer SET session_id=$2,device_id=$3,
          writer_generation=$4,updated_at_ms=$5 WHERE series_key=$1
@@ -430,9 +457,10 @@ export class PostgresSameDeviceRecovery {
           generation,now,proof.expectedWriterGeneration],
       );
       const updatedFence = await client.query(
-        `UPDATE series_fence_state SET writer_generation=$2
+        `UPDATE series_fence_state
+         SET writer_generation=$2, idle_deadline_at_ms=$4
          WHERE series_key=$1 AND writer_generation=$3`,
-        [seriesId,generation,proof.expectedWriterGeneration],
+        [seriesId,generation,proof.expectedWriterGeneration, nextIdle.getTime()],
       );
       const updatedSnapshot = await client.query(
         `UPDATE authoritative_game_snapshot SET writer_generation=$4

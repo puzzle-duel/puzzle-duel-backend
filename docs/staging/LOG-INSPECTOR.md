@@ -1,5 +1,7 @@
 # Staging diagnostic status inspector (manual GitHub Action)
 
+> Historical notes below describe the original version/0.0.2 inspector. For current staging transport, workflow branch and report correlation, use [SERVER-CONFIG.md](SERVER-CONFIG.md) and the canonical client [observability release gate](https://github.com/puzzle-duel/puzzle-duel-client/blob/main/docs/staging/STAGING-OBSERVABILITY-RELEASE-GATE.md). Do not run on main. The current inspector supports persisted sanitized report correlation, newest-first selection and profile/badge diagnostics; do not treat the historical in-memory-only statements below as current behavior.
+
 ## Access without Oracle SSH
 
 Open [PZD Staging Diagnostic Report Status](https://github.com/puzzle-duel/puzzle-duel-backend/actions/workflows/staging-diagnostic-status.yml), choose **Run workflow**, select branch **version/0.0.2**, and run it. **Do not select main**: the protected `pzd-staging` environment only permits the release branch. The workflow file is present on `version/0.0.2`.

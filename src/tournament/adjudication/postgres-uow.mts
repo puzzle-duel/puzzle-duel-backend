@@ -25,7 +25,13 @@ import type {
   F2BPublishInput,
   F2BPublishResult,
 } from '../results/f2b-publication.mts';
-import { idleDeadlineFrom, isTimely, type SeriesFenceState } from '../ingress/types.mts';
+import { onTournamentSeriesCompleted } from '../badges/badge-evaluators.mts';
+import {
+  isTimely,
+  playWindowAllows,
+  refreshIdleDeadlineForResume,
+  type SeriesFenceState,
+} from '../ingress/types.mts';
 import type { ImmutableAdmissionResult } from './admission-result.mts';
 import { freezeAdmissionResult } from './admission-result.mts';
 import {
@@ -280,8 +286,8 @@ export class PostgresTrustedUnitOfWork {
       if (pre.status === 'AWAIT_ADVANCE') {
         return this.#rejectOnly(client, input, 'POST_TERMINAL', pre, true);
       }
-      if (!isTimely(input.trustedReceivedAt, pre.idleDeadlineAt)) {
-        return this.#rejectOnly(client, input, 'IDLE_EXPIRED', pre, true);
+      if (!playWindowAllows(input.trustedReceivedAt, pre.hardCutoffAt)) {
+        return this.#rejectOnly(client, input, 'HARD_CUTOFF_EXPIRED', pre, true);
       }
       if (pre.hardCutoffAt && !hardCutoffAllows(adm, input.trustedReceivedAt, pre.hardCutoffAt)) {
         return this.#rejectOnly(client, input, 'HARD_CUTOFF_EXPIRED', pre, true);
@@ -347,7 +353,10 @@ export class PostgresTrustedUnitOfWork {
         ...pre,
         boardRevision: pre.boardRevision + 1,
         score: nextScore,
-        idleDeadlineAt: idleDeadlineFrom(input.trustedReceivedAt, 300),
+        idleDeadlineAt: refreshIdleDeadlineForResume(
+          input.trustedReceivedAt,
+          pre.hardCutoffAt,
+        ),
         status: terminal ? 'AWAIT_ADVANCE' : pre.status,
         resultsPublished: false,
         lastAppliedAdmissionId: input.admissionId,
@@ -423,6 +432,11 @@ export class PostgresTrustedUnitOfWork {
       );
       await this.#fault('after_fence');
 
+      let badgeCompletion: {
+        playerId: string;
+        originalUtcDate: string;
+        completedAtMs: number;
+      } | null = null;
       if (this.#sixGamePublisher && terminal && input.subgameOrdinal === 6) {
         const published = await this.#sixGamePublisher.publishOnOpenTransaction(
           client,
@@ -436,6 +450,13 @@ export class PostgresTrustedUnitOfWork {
         );
         if (published.outcome === 'rejected') {
           throw new Error(`F2B_PUBLICATION_REJECTED:${published.reason}`);
+        }
+        if (published.outcome === 'published') {
+          badgeCompletion = {
+            playerId: published.playerId,
+            originalUtcDate: published.originalUtcDate,
+            completedAtMs: published.completedAtMs,
+          };
         }
         nextFence = {
           ...nextFence,
@@ -475,6 +496,17 @@ export class PostgresTrustedUnitOfWork {
 
       if (this.#faults.afterCommitBeforeResponse) {
         await this.#faults.afterCommitBeforeResponse();
+      }
+
+      if (badgeCompletion) {
+        try {
+          await onTournamentSeriesCompleted(this.#pool, badgeCompletion.playerId, {
+            originalUtcDate: badgeCompletion.originalUtcDate,
+            completedAtMs: badgeCompletion.completedAtMs,
+          });
+        } catch {
+          // Badge reconciliation must not fail committed gameplay.
+        }
       }
 
       return { decision: 'apply', result, fence: nextFence };

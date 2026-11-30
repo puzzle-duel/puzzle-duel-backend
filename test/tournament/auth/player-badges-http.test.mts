@@ -271,17 +271,38 @@ describe('PZD-43 GET /v1/tournament/me/badges', () => {
     const bodyA = (await forA.json()) as {
       badges: Array<{ earnedCount: number; grants: Array<{ seriesId: string }> }>;
     };
-    assert.equal(bodyA.badges[0]?.earnedCount, 1);
-    assert.equal(bodyA.badges[0]?.grants[0]?.seriesId, seriesA);
+    const onTimeA = bodyA.badges.find((b) => (b as { badgeId?: string }).badgeId === 'on_time') as
+      | { earnedCount: number; grants: Array<{ seriesId: string }> }
+      | undefined;
+    assert.equal(onTimeA?.earnedCount, 1);
+    assert.equal(onTimeA?.grants[0]?.seriesId, seriesA);
+
+    // Account-scoped: bearer alone (no tournament session secret) must succeed.
+    const bearerOnly = await fetch(`${base}/v1/profile/me/badges`, {
+      headers: { authorization: bearer('badge-user-a') },
+    });
+    assert.equal(bearerOnly.status, 200);
+    const bearerBody = (await bearerOnly.json()) as {
+      badges: Array<{ badgeId?: string; earnedCount: number; grants: Array<{ seriesId: string }> }>;
+    };
+    const bearerOnTime = bearerBody.badges.find((b) => b.badgeId === 'on_time');
+    assert.equal(bearerOnTime?.earnedCount, 1);
+    assert.equal(bearerOnTime?.grants[0]?.seriesId, seriesA);
+
+    const legacyBearerOnly = await fetch(`${base}/v1/tournament/me/badges`, {
+      headers: { authorization: bearer('badge-user-a') },
+    });
+    assert.equal(legacyBearerOnly.status, 200);
 
     const forB = await fetch(`${base}/v1/tournament/me/badges`, {
       headers: headersB,
     });
     const bodyB = (await forB.json()) as {
-      badges: Array<{ grants: Array<{ seriesId: string }> }>;
+      badges: Array<{ badgeId?: string; grants: Array<{ seriesId: string }> }>;
     };
-    assert.equal(bodyB.badges[0]?.grants[0]?.seriesId, seriesB);
-    assert.notEqual(bodyB.badges[0]?.grants[0]?.seriesId, seriesA);
+    const onTimeB = bodyB.badges.find((b) => b.badgeId === 'on_time');
+    assert.equal(onTimeB?.grants[0]?.seriesId, seriesB);
+    assert.notEqual(onTimeB?.grants[0]?.seriesId, seriesA);
 
     const badLimit = await fetch(`${base}/v1/tournament/me/badges?grantLimit=0`, {
       headers: headersA,

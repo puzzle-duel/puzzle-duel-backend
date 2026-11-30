@@ -21,8 +21,9 @@ import type { AdmissionJournal } from '../ingress/journal.mts';
 import type { SeriesFenceStore } from '../ingress/series-fence.mts';
 import {
   applyThinkingExtension,
-  idleDeadlineFrom,
   isTimely,
+  playWindowAllows,
+  refreshIdleDeadlineForResume,
   type AdmitCommandInput,
   type SeriesFenceState,
 } from '../ingress/types.mts';
@@ -555,11 +556,15 @@ export class TrustedGameplayService {
     if (pre.status === 'AWAIT_ADVANCE') {
       return this.#rejectMemory(admissionId, playerId, seriesKey, ordinal, pre, 'POST_TERMINAL');
     }
-    if (!isTimely(trustedReceivedAt, pre.idleDeadlineAt)) {
-      return this.#rejectMemory(admissionId, playerId, seriesKey, ordinal, pre, 'IDLE_EXPIRED');
-    }
-    if (pre.hardCutoffAt && !isTimely(trustedReceivedAt, pre.hardCutoffAt)) {
-      return this.#rejectMemory(admissionId, playerId, seriesKey, ordinal, pre, 'HARD_CUTOFF_EXPIRED');
+    if (!playWindowAllows(trustedReceivedAt, pre.hardCutoffAt)) {
+      return this.#rejectMemory(
+        admissionId,
+        playerId,
+        seriesKey,
+        ordinal,
+        pre,
+        'HARD_CUTOFF_EXPIRED',
+      );
     }
     if (move.writerGeneration !== pre.writerGeneration) {
       return this.#rejectMemory(admissionId, playerId, seriesKey, ordinal, pre, 'NOT_ACTIVE_WRITER');
@@ -614,7 +619,10 @@ export class TrustedGameplayService {
       ...pre,
       boardRevision: pre.boardRevision + 1,
       score: nextScore,
-      idleDeadlineAt: idleDeadlineFrom(trustedReceivedAt, 300),
+      idleDeadlineAt: refreshIdleDeadlineForResume(
+        trustedReceivedAt,
+        pre.hardCutoffAt,
+      ),
       status: terminal ? 'AWAIT_ADVANCE' : pre.status,
       resultsPublished: false,
       lastAppliedAdmissionId: admissionId,
@@ -939,10 +947,7 @@ export class TrustedGameplayService {
       return { ok: false, reason: 'SERIES_TERMINAL' };
     }
     const t = trustedReceivedAt;
-    if (!isTimely(t, current.idleDeadlineAt)) {
-      return { ok: false, reason: 'IDLE_EXPIRED' };
-    }
-    if (current.hardCutoffAt && !isTimely(t, current.hardCutoffAt)) {
+    if (!playWindowAllows(t, current.hardCutoffAt)) {
       return { ok: false, reason: 'HARD_CUTOFF_EXPIRED' };
     }
     if (command.commandType === 'device_handoff') {
@@ -1059,14 +1064,14 @@ export class TrustedGameplayService {
         return { ok: false, reason: 'ADVANCE_NOT_ELIGIBLE' };
       }
       const t = admit.command.trustedReceivedAt;
-      if (!isTimely(t, current.idleDeadlineAt)) {
-        return { ok: false, reason: 'IDLE_EXPIRED' };
+      if (!playWindowAllows(t, current.hardCutoffAt)) {
+        return { ok: false, reason: 'HARD_CUTOFF_EXPIRED' };
       }
       return {
         ok: true,
         next: {
           ...current,
-          idleDeadlineAt: idleDeadlineFrom(t, 300),
+          idleDeadlineAt: refreshIdleDeadlineForResume(t, current.hardCutoffAt),
           status: 'ACTIVE',
           resultsPublished: false,
           lastAppliedAdmissionId: admit.command.admissionId,
