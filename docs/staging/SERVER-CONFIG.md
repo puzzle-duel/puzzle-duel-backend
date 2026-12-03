@@ -184,14 +184,18 @@ See `puzzle-duel-client/docs/staging/SERVER-CONFIG.md` on `version/0.0.2`.
 
 Source only. Do not apply migration `0012_player_public_profile` or set a quarantine directory without owner approval.
 
-- Routes, account-scoped, exact methods: `GET/PATCH /v1/profile/me/public-settings`, `PUT/DELETE /v1/profile/me/avatar`, `GET /v1/players/{publicId}/profile`, `POST .../reports`, `PUT/DELETE .../block`.
-- Inspector route labels: `public_profile`, `public_profile_avatar`, `public_profile_report`, `public_profile_block`. No public id is logged.
-- Kill switch: `PZD_PUBLIC_PROFILE_ENABLED=false`. Unset means the routes stay on.
-- Gallery quarantine: `PZD_AVATAR_QUARANTINE_DIR` must be an absolute private directory. Unset returns `AVATAR_STORAGE_UNCONFIGURED`. Pending files are not served.
+- Routes, account-scoped, exact methods: `GET/PATCH /v1/profile/me/public-settings`, `PUT/DELETE /v1/profile/me/avatar`, `DELETE /v1/profile/me/public-data`, `GET /v1/profile/support`, `GET /v1/players/{publicId}/profile`, `POST .../reports`, `PUT/DELETE .../block`, `POST /v1/moderation/reports/{reportId}/resolve`.
+- Inspector route labels stay `public_profile`, `public_profile_avatar`, `public_profile_report`, `public_profile_block`. No public id, nickname, photo or support address is logged.
+- `PZD_PUBLIC_PROFILE_ENABLED` defaults off. Routes and leaderboard identity exist only when it is exactly `true`.
+- `PZD_AVATAR_UGC_ENABLED` defaults off. Uploads also require the profile flag and an absolute `PZD_AVATAR_QUARANTINE_DIR`. Re-encoded JPEG stays `pending` and is not served.
+- `PZD_VISIBILITY_TERMS_VERSION` is unset. The provisional token is not accepted. Mutations return `TERMS_REQUIRED` until the owner sets an approved version.
+- `PZD_MODERATOR_PLAYER_IDS` and `PZD_SUPPORT_CONTACT` are unset. Resolution and support stay closed.
+- Guests receive `403 RANKED_AUTH_REQUIRED` on every public-profile route. Practice profile is unchanged.
 - Transport origin is unchanged: `https://84-13-66-211.sslip.io`. Issuer remains `https://staging.puzzle-duel.app`.
 
 ## 9. Change log
 
+- **2026-12-03:** PZD-61 review remediation. Public profile and avatar upload default off. Migration `0012` still not applied. No paid storage. `sharp` re-encodes quarantine JPEG only.
 - **2026-12-03:** PZD-61 public profile source added on `feature/PZD-61-player-public-profile`. Migration not applied. No new paid service.
 
 - **2026-11-25:** PZD-26/27 Google staging readiness inspection; provider schema + audiences still pending owner apply.

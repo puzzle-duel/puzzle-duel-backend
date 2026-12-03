@@ -42,6 +42,11 @@ export function isStagingRankedRoute(url: string | undefined, method: string | u
     (path === '/v1/profile/me/badges/practice/sync' && verb === 'POST') ||
     (path === '/v1/profile/me/public-settings' && (verb === 'GET' || verb === 'PATCH')) ||
     (path === '/v1/profile/me/avatar' && (verb === 'PUT' || verb === 'DELETE')) ||
+    (path === '/v1/profile/me/blocks' && verb === 'GET') ||
+    (path === '/v1/profile/me/public-data' && verb === 'DELETE') ||
+    (path === '/v1/profile/support' && verb === 'GET') ||
+    (path === '/v1/moderation/reports' && verb === 'GET') ||
+    (/^\/v1\/moderation\/reports\/[0-9a-f-]{36}\/resolve$/.test(path) && verb === 'POST') ||
     (/^\/v1\/players\/[0-9a-f-]{36}\/profile$/.test(path) && verb === 'GET') ||
     (/^\/v1\/players\/[0-9a-f-]{36}\/reports$/.test(path) && verb === 'POST') ||
     (/^\/v1\/players\/[0-9a-f-]{36}\/block$/.test(path) && (verb === 'PUT' || verb === 'DELETE')) ||

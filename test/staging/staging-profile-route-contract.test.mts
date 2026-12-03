@@ -64,6 +64,21 @@ const INTENDED_STAGING_PROFILE_ROUTES: ReadonlyArray<{
     method: 'DELETE',
     diagnostic: 'public_profile_block',
   },
+  {
+    path: '/v1/profile/me/public-data',
+    method: 'DELETE',
+    diagnostic: 'public_profile',
+  },
+  {
+    path: '/v1/profile/support',
+    method: 'GET',
+    diagnostic: 'public_profile_report',
+  },
+  {
+    path: '/v1/moderation/reports/11111111-1111-4111-8111-111111111111/resolve',
+    method: 'POST',
+    diagnostic: 'public_profile_report',
+  },
 ];
 
 test('intended staging profile routes are forwarded with correct methods', () => {

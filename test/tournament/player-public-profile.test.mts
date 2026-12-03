@@ -8,11 +8,19 @@ import {
   nicknameKey,
   validateNickname,
 } from '../../src/tournament/profile/nickname-policy.mts';
+import sharp from 'sharp';
+import { reencodeAvatar } from '../../src/tournament/profile/avatar-image.mts';
 import {
   applyPublicIdentity,
+  approvedVisibilityTermsVersion,
+  avatarUgcEnabled,
   detectImage,
+  handlePublicProfileCall,
   PUBLIC_PROFILE_SQL,
+  publicProfileEnabled,
   showcasePresentation,
+  stablePublicId,
+  supportContact,
 } from '../../src/tournament/profile/player-public-profile.mts';
 
 test('nickname folds Turkish I pairs and rejects reserved or short names', () => {
@@ -20,9 +28,10 @@ test('nickname folds Turkish I pairs and rejects reserved or short names', () =>
   assert.equal(nicknameKey('ISIM'), nicknameKey('ısım'));
   assert.deepEqual(validateNickname('Ada'), { ok: true, display: 'Ada', key: 'ada' });
   assert.equal(validateNickname('ab').ok, false);
-  assert.equal(validateNickname('admin').ok, false);
-  if (!validateNickname('admin').ok) {
-    assert.equal(validateNickname('admin').code, 'NICKNAME_RESERVED');
+  const reserved = validateNickname('admin');
+  assert.equal(reserved.ok, false);
+  if (!reserved.ok) {
+    assert.equal(reserved.code, 'NICKNAME_RESERVED');
   }
   assert.equal(validateNickname('a'.repeat(21)).ok, false);
   assert.equal(validateNickname('bad\u0000name').ok, false);
@@ -51,6 +60,14 @@ test('leaderboard identity is additive and does not change rank or score', () =>
         onTimeAwarded: false,
         self: true,
       },
+      {
+        playerId: 'c',
+        score: 8,
+        rank: 3,
+        displayPosition: 3,
+        onTimeAwarded: null,
+        self: false,
+      },
     ],
     new Map([
       ['a', { publicId: '11111111-1111-4111-8111-111111111111', nickname: 'Ada', avatarKey: 'avatar_02', hidden: false }],
@@ -65,15 +82,32 @@ test('leaderboard identity is additive and does not change rank or score', () =>
   assert.equal(rows[1]?.score, 9);
   assert.equal(rows[1]?.nickname, 'Bea');
   assert.equal(rows[1]?.self, true);
+  assert.equal(rows[2]?.score, 8);
+  assert.equal(rows[2]?.rank, 3);
+  assert.equal(rows[2]?.publicId, stablePublicId('c'));
+  assert.equal(rows[2]?.nickname?.startsWith('P-'), true);
+  assert.equal(stablePublicId('c'), stablePublicId('c'));
+  assert.notEqual(stablePublicId('c'), stablePublicId('d'));
 });
 
-test('image sniff rejects svg and accepts jpeg magic', () => {
+test('image sniff rejects svg and magic bytes are not a publishable avatar', async () => {
   assert.equal(detectImage(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')), null);
-  const jpeg = Buffer.alloc(16, 0);
+  const jpeg = Buffer.alloc(64, 0);
   jpeg[0] = 0xff;
   jpeg[1] = 0xd8;
   jpeg[2] = 0xff;
-  assert.equal(detectImage(jpeg), 'image/jpeg');
+  await assert.rejects(() => reencodeAvatar(jpeg));
+  const png = await sharp({
+    create: { width: 32, height: 16, channels: 3, background: { r: 20, g: 40, b: 60 } },
+  }).png().toBuffer();
+  const encoded = await reencodeAvatar(png);
+  assert.ok(encoded.profile.length <= 80 * 1024);
+  assert.ok(encoded.thumb.length <= 16 * 1024);
+  const meta = await sharp(encoded.profile).metadata();
+  assert.equal(meta.format, 'jpeg');
+  assert.equal(meta.width, 256);
+  assert.equal(meta.height, 256);
+  assert.equal(meta.exif, undefined);
 });
 
 test('showcase presentation does not label practice badges as tournament records', () => {
@@ -101,4 +135,82 @@ test('public profile routes stay account-scoped and privacy-safe', () => {
   assert.match(PUBLIC_PROFILE_SQL.showcaseLimit, /LIMIT 3/);
   assert.match(PUBLIC_PROFILE_SQL.recordsLimit, /LIMIT 3/);
   assert.match(PUBLIC_PROFILE_SQL.leaderboardBatch, /ANY/);
+  assert.equal(isStagingRankedRoute('/v1/profile/me/public-data', 'DELETE'), true);
+  assert.equal(isStagingRankedRoute('/v1/profile/support', 'GET'), true);
+  assert.equal(diagnosticRoute('/v1/moderation/reports'), 'public_profile_report');
+  assert.equal(safeDiagnosticErrorCode('AVATAR_UGC_DISABLED'), 'AVATAR_UGC_DISABLED');
+  assert.equal(safeDiagnosticErrorCode('MODERATION_FORBIDDEN'), 'MODERATION_FORBIDDEN');
 });
+
+test('public profile and avatar uploads stay disabled until explicitly enabled', () => {
+  const previousProfile = process.env.PZD_PUBLIC_PROFILE_ENABLED;
+  const previousUgc = process.env.PZD_AVATAR_UGC_ENABLED;
+  const previousTerms = process.env.PZD_VISIBILITY_TERMS_VERSION;
+  const previousSupport = process.env.PZD_SUPPORT_CONTACT;
+  delete process.env.PZD_PUBLIC_PROFILE_ENABLED;
+  delete process.env.PZD_AVATAR_UGC_ENABLED;
+  delete process.env.PZD_VISIBILITY_TERMS_VERSION;
+  delete process.env.PZD_SUPPORT_CONTACT;
+  try {
+    assert.equal(publicProfileEnabled(), false);
+    assert.equal(avatarUgcEnabled(), false);
+    assert.equal(approvedVisibilityTermsVersion(), null);
+    assert.equal(supportContact(), null);
+    process.env.PZD_VISIBILITY_TERMS_VERSION = 'pzd-61-provisional-visibility-v1';
+    assert.equal(approvedVisibilityTermsVersion(), null);
+  } finally {
+    restoreEnv('PZD_PUBLIC_PROFILE_ENABLED', previousProfile);
+    restoreEnv('PZD_AVATAR_UGC_ENABLED', previousUgc);
+    restoreEnv('PZD_VISIBILITY_TERMS_VERSION', previousTerms);
+    restoreEnv('PZD_SUPPORT_CONTACT', previousSupport);
+  }
+});
+
+test('guests and non-moderators cannot mutate public profile or resolve reports', async () => {
+  const previous = process.env.PZD_PUBLIC_PROFILE_ENABLED;
+  process.env.PZD_PUBLIC_PROFILE_ENABLED = 'true';
+  delete process.env.PZD_MODERATOR_PLAYER_IDS;
+  const pool = {
+    async query() {
+      throw new Error('public profile SQL must not run');
+    },
+  };
+  try {
+    const guest = await handlePublicProfileCall({
+      pool: pool as never,
+      playerId: 'guest',
+      verified: false,
+      method: 'PUT',
+      path: '/v1/profile/me/avatar',
+      body: Buffer.from('not-an-image'),
+    });
+    assert.equal(guest.status, 403);
+    assert.deepEqual(guest.body, { error: 'RANKED_AUTH_REQUIRED' });
+    const settings = await handlePublicProfileCall({
+      pool: pool as never,
+      playerId: 'guest',
+      verified: false,
+      method: 'PATCH',
+      path: '/v1/profile/me/public-settings',
+      body: Buffer.from('{}'),
+    });
+    assert.equal(settings.status, 403);
+    const moderation = await handlePublicProfileCall({
+      pool: pool as never,
+      playerId: 'player',
+      verified: true,
+      method: 'POST',
+      path: '/v1/moderation/reports/11111111-1111-4111-8111-111111111111/resolve',
+      body: Buffer.from('{"action":"dismiss"}'),
+    });
+    assert.equal(moderation.status, 403);
+    assert.deepEqual(moderation.body, { error: 'MODERATION_FORBIDDEN' });
+  } finally {
+    restoreEnv('PZD_PUBLIC_PROFILE_ENABLED', previous);
+  }
+});
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}

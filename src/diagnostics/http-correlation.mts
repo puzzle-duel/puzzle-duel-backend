@@ -61,6 +61,9 @@ const SAFE_ERROR_CODES = new Set([
   'AVATAR_RATE_LIMITED',
   'TERMS_REQUIRED',
   'ALREADY_REPORTED',
+  'AVATAR_UGC_DISABLED',
+  'MODERATION_FORBIDDEN',
+  'SUPPORT_UNCONFIGURED',
   'BADGE_SYNC_FAILED',
   'BATCH_TOO_LARGE',
   'INVALID_UTC_DATE',
@@ -95,6 +98,15 @@ export function diagnosticRoute(url: string | undefined): string {
   }
   if (path === '/v1/profile/me/public-settings') return 'public_profile';
   if (path === '/v1/profile/me/avatar') return 'public_profile_avatar';
+  if (path === '/v1/profile/me/blocks' || path === '/v1/profile/me/public-data') {
+    return 'public_profile';
+  }
+  if (path === '/v1/profile/support' || path === '/v1/moderation/reports') {
+    return 'public_profile_report';
+  }
+  if (/^\/v1\/moderation\/reports\/[0-9a-f-]{36}\/resolve$/.test(path)) {
+    return 'public_profile_report';
+  }
   if (/^\/v1\/players\/[0-9a-f-]{36}\/profile$/.test(path)) return 'public_profile';
   if (/^\/v1\/players\/[0-9a-f-]{36}\/reports$/.test(path)) return 'public_profile_report';
   if (/^\/v1\/players\/[0-9a-f-]{36}\/block$/.test(path)) return 'public_profile_block';

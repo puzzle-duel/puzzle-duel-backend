@@ -1,7 +1,7 @@
 -- PZD-61: public identity, badge showcase, block/report, avatar object keys.
 -- Additive. No image bytes, no score copy, no badge prestige copy.
 -- player_id matches player_personal_best / player_badge_award (text).
--- No FK: there is no single players table; identity is the verified subject.
+-- No FK to a global players table. Child rows reference this profile and cascade on purge.
 DO $guard$
 BEGIN
   IF current_database() <> 'pzd_staging' THEN
@@ -79,8 +79,9 @@ CREATE TABLE IF NOT EXISTS public.player_report (
       'other'
     )),
   status text NOT NULL DEFAULT 'open'
-    CHECK (status IN ('open')),
+    CHECK (status IN ('open', 'dismissed', 'actioned')),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  resolved_at timestamptz,
   CONSTRAINT player_report_dedupe UNIQUE (reporter_player_id, target_public_id, reason_code)
 );
 
@@ -90,8 +91,8 @@ CREATE TABLE IF NOT EXISTS public.player_avatar_object (
   object_key text NOT NULL,
   status text NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending')),
-  byte_size integer NOT NULL CHECK (byte_size > 0 AND byte_size <= 5242880),
-  media_type text NOT NULL CHECK (media_type IN ('image/jpeg', 'image/png', 'image/webp')),
+  byte_size integer NOT NULL CHECK (byte_size > 0 AND byte_size <= 81920),
+  media_type text NOT NULL CHECK (media_type IN ('image/jpeg')),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
@@ -107,8 +108,52 @@ REVOKE ALL ON public.player_block FROM pzd_app_runtime;
 REVOKE ALL ON public.player_report FROM pzd_app_runtime;
 REVOKE ALL ON public.player_avatar_object FROM pzd_app_runtime;
 
-GRANT SELECT, INSERT, UPDATE ON public.player_public_profile TO pzd_app_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.player_public_profile TO pzd_app_runtime;
 GRANT SELECT, INSERT, DELETE ON public.player_badge_showcase TO pzd_app_runtime;
 GRANT SELECT, INSERT, DELETE ON public.player_block TO pzd_app_runtime;
-GRANT SELECT, INSERT ON public.player_report TO pzd_app_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.player_report TO pzd_app_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.player_avatar_object TO pzd_app_runtime;
+
+-- Child rows follow the profile. Blocks and reports reference identities that
+-- already exist; there is still no global players table to reference.
+ALTER TABLE public.player_badge_showcase
+  DROP CONSTRAINT IF EXISTS player_badge_showcase_player_fk;
+ALTER TABLE public.player_badge_showcase
+  ADD CONSTRAINT player_badge_showcase_player_fk
+  FOREIGN KEY (player_id) REFERENCES public.player_public_profile (player_id)
+  ON DELETE CASCADE;
+
+ALTER TABLE public.player_avatar_object
+  DROP CONSTRAINT IF EXISTS player_avatar_object_player_fk;
+ALTER TABLE public.player_avatar_object
+  ADD CONSTRAINT player_avatar_object_player_fk
+  FOREIGN KEY (player_id) REFERENCES public.player_public_profile (player_id)
+  ON DELETE CASCADE;
+
+ALTER TABLE public.player_block
+  DROP CONSTRAINT IF EXISTS player_block_blocker_fk;
+ALTER TABLE public.player_block
+  ADD CONSTRAINT player_block_blocker_fk
+  FOREIGN KEY (blocker_player_id) REFERENCES public.player_public_profile (player_id)
+  ON DELETE CASCADE;
+
+ALTER TABLE public.player_block
+  DROP CONSTRAINT IF EXISTS player_block_blocked_fk;
+ALTER TABLE public.player_block
+  ADD CONSTRAINT player_block_blocked_fk
+  FOREIGN KEY (blocked_player_id) REFERENCES public.player_public_profile (player_id)
+  ON DELETE CASCADE;
+
+ALTER TABLE public.player_report
+  DROP CONSTRAINT IF EXISTS player_report_reporter_fk;
+ALTER TABLE public.player_report
+  ADD CONSTRAINT player_report_reporter_fk
+  FOREIGN KEY (reporter_player_id) REFERENCES public.player_public_profile (player_id)
+  ON DELETE CASCADE;
+
+ALTER TABLE public.player_report
+  DROP CONSTRAINT IF EXISTS player_report_target_fk;
+ALTER TABLE public.player_report
+  ADD CONSTRAINT player_report_target_fk
+  FOREIGN KEY (target_public_id) REFERENCES public.player_public_profile (public_id)
+  ON DELETE CASCADE;
