@@ -3,19 +3,21 @@ import { test } from 'node:test';
 import { diagnosticRoute, safeDiagnosticErrorCode } from '../../src/diagnostics/http-correlation.mts';
 import { isStagingRankedRoute } from '../../src/staging/staging-server.mts';
 import { isAccountScopedReadPath } from '../../src/tournament/auth/tournament-http.mts';
+import sharp from 'sharp';
+import { AVATAR_MAX_EDGE, reencodeAvatar } from '../../src/tournament/profile/avatar-image.mts';
 import {
   cooldownUntil,
+  NICKNAME_POLICY_PROVISIONAL,
   nicknameKey,
   validateNickname,
 } from '../../src/tournament/profile/nickname-policy.mts';
-import sharp from 'sharp';
-import { reencodeAvatar } from '../../src/tournament/profile/avatar-image.mts';
 import {
   applyPublicIdentity,
   approvedVisibilityTermsVersion,
   avatarUgcEnabled,
   detectImage,
   handlePublicProfileCall,
+  PHOTO_REVIEW_TARGET_MS,
   PUBLIC_PROFILE_SQL,
   publicProfileEnabled,
   showcasePresentation,
@@ -152,6 +154,9 @@ test('public profile and avatar uploads stay disabled until explicitly enabled',
   delete process.env.PZD_VISIBILITY_TERMS_VERSION;
   delete process.env.PZD_SUPPORT_CONTACT;
   try {
+    assert.equal(NICKNAME_POLICY_PROVISIONAL, false);
+    assert.equal(AVATAR_MAX_EDGE, 4096);
+    assert.equal(PHOTO_REVIEW_TARGET_MS, 24 * 60 * 60 * 1000);
     assert.equal(publicProfileEnabled(), false);
     assert.equal(avatarUgcEnabled(), false);
     assert.equal(approvedVisibilityTermsVersion(), null);

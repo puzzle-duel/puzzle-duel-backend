@@ -1,13 +1,13 @@
 /**
  * PZD-61 nickname policy.
- * Length, cooldown and reserved list are the Jira proposal and remain
- * provisional until the owner confirms them. They are not a silent approval.
+ * Owner-approved 2026-12-03: 3–20 characters, unique, first custom
+ * change free, later changes once every 7 days.
  */
 
 export const NICKNAME_MIN = 3;
 export const NICKNAME_MAX = 20;
 export const NICKNAME_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
-export const NICKNAME_POLICY_PROVISIONAL = true;
+export const NICKNAME_POLICY_PROVISIONAL = false;
 
 const RESERVED = new Set([
   'admin',

@@ -188,7 +188,9 @@ Source only. Do not apply migration `0012_player_public_profile` or set a quaran
 - Inspector route labels stay `public_profile`, `public_profile_avatar`, `public_profile_report`, `public_profile_block`. No public id, nickname, photo or support address is logged.
 - `PZD_PUBLIC_PROFILE_ENABLED` defaults off. Routes and leaderboard identity exist only when it is exactly `true`.
 - `PZD_AVATAR_UGC_ENABLED` defaults off. Uploads also require the profile flag and an absolute `PZD_AVATAR_QUARANTINE_DIR`. Re-encoded JPEG stays `pending` and is not served.
-- `PZD_VISIBILITY_TERMS_VERSION` is unset. The provisional token is not accepted. Mutations return `TERMS_REQUIRED` until the owner sets an approved version.
+- Nickname 3–20, 7-day cooldown, 12 bundled avatars, 3 uploads/day, 5 MiB / 4096 px input, 256/80 KiB and 64/16 KiB outputs, and a 24-hour manual review target are owner-approved. Reports store `review_due_at`. Nothing is published when that time passes.
+- Existing Oracle host is the ARM VM at `84.13.66.211` with local disk. No OCI Object Storage bucket is configured. Do not add one without a separate approval. Quarantine is only `PZD_AVATAR_QUARANTINE_DIR` on that host.
+- `PZD_VISIBILITY_TERMS_VERSION` is unset. The provisional token is not accepted. Mutations return `TERMS_REQUIRED` until the owner sets the final wording.
 - `PZD_MODERATOR_PLAYER_IDS` and `PZD_SUPPORT_CONTACT` are unset. Resolution and support stay closed.
 - Guests receive `403 RANKED_AUTH_REQUIRED` on every public-profile route. Practice profile is unchanged.
 - Transport origin is unchanged: `https://84-13-66-211.sslip.io`. Issuer remains `https://staging.puzzle-duel.app`.

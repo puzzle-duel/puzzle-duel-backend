@@ -12,7 +12,7 @@ export const AVATAR_PROFILE_EDGE = 256;
 export const AVATAR_THUMB_EDGE = 64;
 export const AVATAR_PROFILE_HARD_BYTES = 80 * 1024;
 export const AVATAR_THUMB_HARD_BYTES = 16 * 1024;
-/** Provisional pixel cap until the owner sets a storage budget. */
+/** Owner-approved 2026-12-03 input edge. */
 export const AVATAR_MAX_EDGE = 4096;
 
 const ALLOWED = new Set(['jpeg', 'png', 'webp']);

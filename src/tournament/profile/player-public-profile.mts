@@ -31,7 +31,10 @@ export const DEFAULT_AVATAR_KEY = 'avatar_01';
 /** Not an approved legal text. Mutations require PZD_VISIBILITY_TERMS_VERSION. */
 export const VISIBILITY_TERMS_VERSION_UNAPPROVED = 'pzd-61-provisional-visibility-v1';
 export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+/** Owner-approved 2026-12-03: 3 gallery uploads per account per 24 hours. */
 const AVATAR_UPLOADS_PER_DAY = 3;
+/** Manual review target. Photos stay unpublished until a moderator acts. */
+export const PHOTO_REVIEW_TARGET_MS = 24 * 60 * 60 * 1000;
 const AVATAR_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PUBLIC_ID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -700,9 +703,10 @@ export async function reportPlayer(
   await ensureProfile(pool, reporterId);
   try {
     await pool.query(
-      `INSERT INTO player_report (report_id, reporter_player_id, target_public_id, reason_code)
-       VALUES ($1, $2, $3, $4)`,
-      [randomUUID(), reporterId, publicId, reasonCode],
+      `INSERT INTO player_report (
+         report_id, reporter_player_id, target_public_id, reason_code, review_due_at
+       ) VALUES ($1, $2, $3, $4, to_timestamp($5 / 1000.0))`,
+      [randomUUID(), reporterId, publicId, reasonCode, Date.now() + PHOTO_REVIEW_TARGET_MS],
     );
   } catch (error) {
     if (isUniqueViolation(error)) throw new PublicProfileError(409, 'ALREADY_REPORTED');

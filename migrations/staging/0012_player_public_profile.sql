@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS public.player_report (
   status text NOT NULL DEFAULT 'open'
     CHECK (status IN ('open', 'dismissed', 'actioned')),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  review_due_at timestamptz NOT NULL DEFAULT clock_timestamp() + interval '24 hours',
   resolved_at timestamptz,
   CONSTRAINT player_report_dedupe UNIQUE (reporter_player_id, target_public_id, reason_code)
 );
