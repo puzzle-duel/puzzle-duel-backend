@@ -55,6 +55,11 @@ const INTENDED_STAGING_PROFILE_ROUTES: ReadonlyArray<{
     diagnostic: 'public_profile',
   },
   {
+    path: '/v1/players/11111111-1111-4111-8111-111111111111/avatar',
+    method: 'GET',
+    diagnostic: 'public_profile_avatar',
+  },
+  {
     path: '/v1/players/11111111-1111-4111-8111-111111111111/reports',
     method: 'POST',
     diagnostic: 'public_profile_report',

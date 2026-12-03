@@ -11,6 +11,8 @@ import {
   EARNED_LEDGER_SQL,
   EARNED_ON_TIME_SQL,
   earnedCounts,
+  backfillPublicIdentities,
+  enrichLeaderboardRows,
   purgePlayerPublicData,
   readOwnPublicSettings,
   resetPublicProfileSchemaProbes,
@@ -191,6 +193,77 @@ describePg('public profile migration, purge and earned-count plans', async () =>
     assert.match(EARNED_ON_TIME_SQL, /completion\.player_id = \$1/);
     assert.ok(ledgerMs < 250, ledgerText);
     assert.ok(onTimeMs < 250, onTimeText);
+
+    await pool.query(
+      `INSERT INTO player_public_profile (player_id, public_id, nickname, nickname_key, avatar_key)
+       SELECT 'bench-' || i, gen_random_uuid(), 'bn' || i, 'bn' || i, 'avatar_01'
+       FROM generate_series(1, 10000) AS series(i)`,
+    );
+    await pool.query(
+      `INSERT INTO player_report (report_id, reporter_player_id, target_public_id, reason_code)
+       SELECT gen_random_uuid(), 'bench-1', public_id, 'other'
+       FROM player_public_profile
+       WHERE player_id LIKE 'bench-%' AND player_id <> 'bench-1'
+       LIMIT 2000`,
+    );
+    await pool.query('ANALYZE player_public_profile, player_report, player_block');
+    const playerPlan = await explain(pool, 'SELECT nickname FROM player_public_profile WHERE player_id = $1', ['bench-1']);
+    const publicPlan = await explain(
+      pool,
+      `SELECT player_id FROM player_public_profile
+       WHERE public_id = (SELECT public_id FROM player_public_profile WHERE player_id = 'bench-2')`,
+    );
+    const namePlan = await explain(pool, 'SELECT player_id FROM player_public_profile WHERE nickname_key = $1', ['bn2']);
+    const queuePlan = await explain(
+      pool,
+      `SELECT report_id FROM player_report WHERE status = 'open' ORDER BY review_due_at LIMIT 50`,
+    );
+    for (const text of [playerPlan, publicPlan, namePlan, queuePlan]) {
+      assert.match(text, /Index Scan|Index Only Scan|Bitmap Index Scan/);
+      assert.ok(executionMs(text) < 50, text);
+    }
+    console.log(JSON.stringify({
+      playerMs: executionMs(playerPlan),
+      publicIdMs: executionMs(publicPlan),
+      nicknameMs: executionMs(namePlan),
+      reportQueueMs: executionMs(queuePlan),
+    }));
+    await pool.query('CREATE TABLE player_personal_best (player_id text, source text)');
+    await pool.query(`INSERT INTO player_personal_best VALUES ('historical-player', 'tournament')`);
+    assert.equal(await backfillPublicIdentities(pool, 10), 1);
+    const resolved = await pool.query<{ public_id: string }>(
+      `SELECT public_id::text FROM player_public_profile WHERE player_id = 'historical-player'`,
+    );
+    assert.equal(resolved.rows[0]!.public_id, stablePublicId('historical-player'));
+    const previousFlag = process.env.PZD_PUBLIC_PROFILE_ENABLED;
+    process.env.PZD_PUBLIC_PROFILE_ENABLED = 'true';
+    const before = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM player_public_profile');
+    const page = await enrichLeaderboardRows(pool, 'bench-1', [
+      {
+        playerId: 'historical-player',
+        score: 4,
+        rank: 1,
+        displayPosition: 1,
+        onTimeAwarded: null,
+        self: false,
+      },
+      {
+        playerId: 'never-seen',
+        score: 3,
+        rank: 2,
+        displayPosition: 2,
+        onTimeAwarded: null,
+        self: false,
+      },
+    ], true);
+    const after = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM player_public_profile');
+    if (previousFlag === undefined) delete process.env.PZD_PUBLIC_PROFILE_ENABLED;
+    else process.env.PZD_PUBLIC_PROFILE_ENABLED = previousFlag;
+    assert.equal(after.rows[0]!.n, before.rows[0]!.n);
+    assert.equal(page[0]?.publicId, stablePublicId('historical-player'));
+    assert.equal(page[0]?.score, 4);
+    assert.equal(page[1]?.publicId, undefined);
+    assert.equal(page[1]?.nickname?.length, 20);
   } finally {
     await pool.end();
     await admin.query(
@@ -202,6 +275,11 @@ describePg('public profile migration, purge and earned-count plans', async () =>
     await admin.end();
   }
 });
+
+async function explain(pool: pg.Pool, sql: string, params: readonly unknown[] = []): Promise<string> {
+  const result = await pool.query<{ 'QUERY PLAN': string }>(`EXPLAIN (ANALYZE, BUFFERS) ${sql}`, params as unknown[]);
+  return result.rows.map((row) => row['QUERY PLAN']).join('\n');
+}
 
 function executionMs(plan: string): number {
   const match = plan.match(/Execution Time: ([0-9.]+) ms/);

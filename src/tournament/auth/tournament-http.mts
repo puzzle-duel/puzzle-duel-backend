@@ -311,6 +311,16 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             path,
             body,
           });
+          if (result.bytes) {
+            res.writeHead(result.status, {
+              'content-type': 'image/jpeg',
+              'cache-control': 'private, no-store',
+              'x-content-type-options': 'nosniff',
+              'content-length': result.bytes.length,
+            });
+            res.end(result.bytes);
+            return;
+          }
           send(res, result.status, result.body);
           return;
         }

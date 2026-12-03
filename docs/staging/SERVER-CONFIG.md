@@ -184,12 +184,12 @@ See `puzzle-duel-client/docs/staging/SERVER-CONFIG.md` on `version/0.0.2`.
 
 Source only. Do not apply migration `0012_player_public_profile` or set a quarantine directory without owner approval.
 
-- Routes, account-scoped, exact methods: `GET/PATCH /v1/profile/me/public-settings`, `PUT/DELETE /v1/profile/me/avatar`, `DELETE /v1/profile/me/public-data`, `GET /v1/profile/support`, `GET /v1/players/{publicId}/profile`, `POST .../reports`, `PUT/DELETE .../block`, `POST /v1/moderation/reports/{reportId}/resolve`.
+- Routes, account-scoped, exact methods: `GET/PATCH /v1/profile/me/public-settings`, `PUT/DELETE /v1/profile/me/avatar`, `DELETE /v1/profile/me/public-data`, `GET /v1/profile/support`, `GET /v1/players/{publicId}/profile`, `GET .../avatar`, `POST .../reports`, `PUT/DELETE .../block`, `GET /v1/moderation/reports`, `POST /v1/moderation/reports/{reportId}/resolve`.
 - Inspector route labels stay `public_profile`, `public_profile_avatar`, `public_profile_report`, `public_profile_block`. No public id, nickname, photo or support address is logged.
 - `PZD_PUBLIC_PROFILE_ENABLED` defaults off. Routes and leaderboard identity exist only when it is exactly `true`.
 - `PZD_AVATAR_UGC_ENABLED` defaults off. Uploads also require the profile flag and an absolute `PZD_AVATAR_QUARANTINE_DIR`. Re-encoded JPEG stays `pending` and is not served.
 - Nickname 3–20, 7-day cooldown, 12 bundled avatars, 3 uploads/day, 5 MiB / 4096 px input, 256/80 KiB and 64/16 KiB outputs, and a 24-hour manual review target are owner-approved. Reports store `review_due_at`. Nothing is published when that time passes.
-- Existing Oracle host is the ARM VM at `84.13.66.211` with local disk. No OCI Object Storage bucket is configured. Do not add one without a separate approval. Quarantine is only `PZD_AVATAR_QUARANTINE_DIR` on that host.
+- Oracle storage evaluation, 2026-12-03, from this config only. No SSH and no new service. The host is one ARM A1.Flex VM at `84.13.66.211` with local disk and Caddy. No OCI Object Storage bucket, namespace, or PAR is documented. A private directory is usable only when `PZD_AVATAR_QUARANTINE_DIR` is an absolute path: mode `0700` directories and `0600` JPEG files, keys `sha256(player)/random`, no static route and no `bytea`. Hard cap is 96 KiB per custom avatar, so 10k / 100k / 1m custom avatars are about 0.9 / 9.2 / 92 GiB plus one replaced object. Boot-volume free space is not in this document, so remaining capacity was not measured. No directory backup or snapshot is documented. Orphan files are removable by `sweepUnreferencedAvatarFiles`; replace, reject, and purge delete their own keys. UGC stays disabled until the owner sets the path, confirms free space, and a backup.
 - `PZD_VISIBILITY_TERMS_VERSION` is unset. The provisional token is not accepted. Mutations return `TERMS_REQUIRED` until the owner sets the final wording.
 - `PZD_MODERATOR_PLAYER_IDS` and `PZD_SUPPORT_CONTACT` are unset. Resolution and support stay closed.
 - Guests receive `403 RANKED_AUTH_REQUIRED` on every public-profile route. Practice profile is unchanged.
@@ -197,6 +197,7 @@ Source only. Do not apply migration `0012_player_public_profile` or set a quaran
 
 ## 9. Change log
 
+- **2026-12-03:** PZD-61 review round 2. Stable ids resolve only after a write-path insert. Avatar approval publishes; the 24-hour due time does not. No paid storage and migration `0012` is still not applied.
 - **2026-12-03:** PZD-61 review remediation. Public profile and avatar upload default off. Migration `0012` still not applied. No paid storage. `sharp` re-encodes quarantine JPEG only.
 - **2026-12-03:** PZD-61 public profile source added on `feature/PZD-61-player-public-profile`. Migration not applied. No new paid service.
 

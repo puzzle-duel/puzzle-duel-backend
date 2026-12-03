@@ -269,6 +269,20 @@ export async function projectTournamentBoardPersonalBest(
     seriesId: input.seriesId,
     subgameOrdinal: input.subgameOrdinal,
   });
+  await client.query('SAVEPOINT pzd61_public_identity');
+  try {
+    const ready = await client.query<{ ready: boolean }>(
+      `SELECT to_regclass('public.player_public_profile') IS NOT NULL AS ready`,
+    );
+    if (ready.rows[0]?.ready === true) {
+      const { insertPublicIdentity } = await import('../profile/public-id.mts');
+      await insertPublicIdentity(client, input.playerId);
+    }
+    await client.query('RELEASE SAVEPOINT pzd61_public_identity');
+  } catch (error) {
+    await client.query('ROLLBACK TO SAVEPOINT pzd61_public_identity');
+    if (isFatalPersonalBestProjectionError(error)) throw error;
+  }
 }
 
 /** Allowlisted SQLSTATE classes that may be isolated behind a SAVEPOINT. */

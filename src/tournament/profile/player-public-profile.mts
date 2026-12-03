@@ -1,12 +1,14 @@
 /**
  * PZD-61 public profile reads and self edits.
  * Leaderboard reads never write. Profile views never write.
- * Custom avatars stay in quarantine and are never returned as public bytes.
+ * A custom avatar is served only after moderator approval, and only to an
+ * authenticated viewer who is not blocked.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { AvatarImageError, reencodeAvatar } from './avatar-image.mts';
+import { insertPublicIdentity, stablePublicId, systemNickname } from './public-id.mts';
 import type pg from 'pg';
 import { BADGE_IDS, GUEST_ELIGIBLE_BADGES, resolvePrestige, type BadgeId } from '../badges/badge-catalogue.mts';
 import { DEFAULT_BADGE_THRESHOLDS } from '../badges/badge-catalogue.mts';
@@ -20,6 +22,8 @@ import {
   NICKNAME_POLICY_PROVISIONAL,
   validateNickname,
 } from './nickname-policy.mts';
+
+export { stablePublicId };
 
 export const BUNDLED_AVATAR_KEYS = [
   'avatar_01', 'avatar_02', 'avatar_03', 'avatar_04',
@@ -74,6 +78,34 @@ export function avatarUgcEnabled(env: NodeJS.ProcessEnv = process.env): boolean 
   return publicProfileEnabled(env) && env.PZD_AVATAR_UGC_ENABLED === 'true';
 }
 
+/** Stored acceptance must match the configured wording. A past due time never grants it. */
+export function visibilityConsentAccepted(
+  stored: string | null,
+  approved: string | null,
+  acceptingNow: boolean,
+): boolean {
+  if (approved === null) return false;
+  return stored === approved || acceptingNow;
+}
+
+/**
+ * reviewDueAtMs is accepted so callers cannot treat the deadline as a publish
+ * signal. Only approve_avatar promotes a pending object.
+ */
+export function nextAvatarPublication(input: {
+  objectStatus: 'pending' | 'approved' | null;
+  action: string;
+  reviewDueAtMs: number;
+  nowMs: number;
+}): 'pending' | 'approved' | 'removed' {
+  void input.reviewDueAtMs;
+  void input.nowMs;
+  if (input.action === 'approve_avatar' && input.objectStatus === 'pending') return 'approved';
+  if (input.action === 'remove_avatar' && input.objectStatus !== null) return 'removed';
+  if (input.objectStatus === 'approved') return 'approved';
+  return 'pending';
+}
+
 export function approvedVisibilityTermsVersion(env: NodeJS.ProcessEnv = process.env): string | null {
   const value = env.PZD_VISIBILITY_TERMS_VERSION?.trim() ?? '';
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/.test(value)) return null;
@@ -106,9 +138,11 @@ export function isPublicProfilePath(path: string): boolean {
   ) {
     return true;
   }
-  return /^\/v1\/players\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(?:profile|reports|block)$/.test(path)
+  return /^\/v1\/players\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(?:profile|reports|block|avatar)$/.test(path)
     || /^\/v1\/moderation\/reports\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/resolve$/.test(path);
 }
+
+type ProfileDb = pg.Pool | pg.PoolClient;
 
 type ProfileRow = {
   player_id: string;
@@ -167,7 +201,15 @@ export function applyPublicIdentity(
     if (blocked.has(row.playerId)) {
       return { ...base, identityHidden: true };
     }
-    const identity = identities.get(row.playerId) ?? stableIdentity(row.playerId);
+    const identity = identities.get(row.playerId);
+    if (!identity) {
+      const fallback = stableIdentity(row.playerId);
+      return {
+        ...base,
+        nickname: fallback.nickname,
+        ...(fallback.avatarKey ? { avatarKey: fallback.avatarKey } : {}),
+      };
+    }
     if (identity.hidden) {
       if (!row.self) return { ...base, identityHidden: true };
       return {
@@ -184,26 +226,6 @@ export function applyPublicIdentity(
       ...(identity.avatarKey ? { avatarKey: identity.avatarKey } : {}),
     };
   });
-}
-
-function systemNickname(publicId: string): { display: string; key: string } {
-  const compact = publicId.replaceAll('-', '').slice(0, 6);
-  const display = `P-${compact}`;
-  return { display, key: display.toLocaleLowerCase('tr-TR') };
-}
-
-const PUBLIC_ID_NAMESPACE = Buffer.from('7d9c1a2e61b44f0a9c3e0b5d8a1f6c27', 'hex');
-
-export function stablePublicId(playerId: string): string {
-  const hash = createHash('sha1')
-    .update(PUBLIC_ID_NAMESPACE)
-    .update(playerId, 'utf8')
-    .digest();
-  const bytes = Buffer.from(hash.subarray(0, 16));
-  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = bytes.toString('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function stableIdentity(playerId: string): {
@@ -231,7 +253,7 @@ export function resetPublicProfileSchemaProbes(): void {
   schemaReadyProbes = 0;
 }
 
-async function schemaReady(pool: pg.Pool): Promise<boolean> {
+async function schemaReady(pool: ProfileDb): Promise<boolean> {
   schemaReadyProbes += 1;
   const result = await pool.query<{ ready: boolean }>(
     `SELECT to_regclass('public.player_public_profile') IS NOT NULL
@@ -244,26 +266,49 @@ function requireReady(ready: boolean): void {
   if (!ready) throw new PublicProfileError(503, 'SCHEMA_NOT_READY');
 }
 
-async function ensureProfile(pool: pg.Pool, playerId: string): Promise<ProfileRow> {
-  const publicId = stablePublicId(playerId);
-  const nick = systemNickname(publicId);
+async function ensureProfile(pool: ProfileDb, playerId: string): Promise<ProfileRow> {
   try {
-    await pool.query(
-      `INSERT INTO player_public_profile (
-         player_id, public_id, nickname, nickname_key, avatar_kind, avatar_key
-       ) VALUES ($1, $2, $3, $4, 'bundled', $5)
-       ON CONFLICT (player_id) DO NOTHING`,
-      [playerId, publicId, nick.display, nick.key, DEFAULT_AVATAR_KEY],
-    );
+    await insertPublicIdentity(pool, playerId, DEFAULT_AVATAR_KEY);
   } catch (error) {
-    if (!isUniqueViolation(error)) throw error;
+    if (!isUniqueViolation(error) && !(error instanceof Error && error.message === 'PUBLIC_IDENTITY_CONFLICT')) {
+      throw error;
+    }
   }
   const row = await loadByPlayer(pool, playerId);
   if (row) return row;
   throw new PublicProfileError(503, 'AUTH_UNAVAILABLE');
 }
 
-async function loadByPlayer(pool: pg.Pool, playerId: string): Promise<ProfileRow | null> {
+export async function ensurePublicIdentity(db: ProfileDb, playerId: string): Promise<void> {
+  if (!(await schemaReady(db))) return;
+  await ensureProfile(db, playerId);
+}
+
+export async function backfillPublicIdentities(db: ProfileDb, limit: number): Promise<number> {
+  if (!(await schemaReady(db))) return 0;
+  const bounded = Math.max(0, Math.min(limit, 500));
+  let missing: { rows: { player_id: string }[] };
+  try {
+    missing = await db.query<{ player_id: string }>(
+      `SELECT DISTINCT best.player_id
+       FROM player_personal_best AS best
+       WHERE best.source = 'tournament'
+         AND NOT EXISTS (
+           SELECT 1 FROM player_public_profile AS profile
+           WHERE profile.player_id = best.player_id
+         )
+       LIMIT $1`,
+      [bounded],
+    );
+  } catch (error) {
+    if (isMissingRelation(error)) return 0;
+    throw error;
+  }
+  for (const row of missing.rows) await ensureProfile(db, row.player_id);
+  return missing.rows.length;
+}
+
+async function loadByPlayer(pool: ProfileDb, playerId: string): Promise<ProfileRow | null> {
   const result = await pool.query<ProfileRow>(
     `SELECT player_id, public_id::text, nickname, nickname_key,
             nickname_changed_at, nickname_change_count, avatar_kind, avatar_key,
@@ -275,7 +320,7 @@ async function loadByPlayer(pool: pg.Pool, playerId: string): Promise<ProfileRow
   return result.rows[0] ?? null;
 }
 
-async function loadByPublicId(pool: pg.Pool, publicId: string): Promise<ProfileRow | null> {
+async function loadByPublicId(pool: ProfileDb, publicId: string): Promise<ProfileRow | null> {
   const result = await pool.query<ProfileRow>(
     `SELECT player_id, public_id::text, nickname, nickname_key,
             nickname_changed_at, nickname_change_count, avatar_kind, avatar_key,
@@ -438,10 +483,10 @@ function selfDocument(
     nickname: row.nickname,
     nicknameChangeCount: row.nickname_change_count,
     nicknameCooldownUntil: until === null ? null : new Date(until).toISOString(),
-    avatarKind: 'bundled' as const,
-    avatarKey: row.avatar_kind === 'bundled' ? row.avatar_key : DEFAULT_AVATAR_KEY,
+    avatarKind: row.avatar_kind === 'custom' ? 'custom' as const : 'bundled' as const,
+    avatarKey: row.avatar_key,
     customAvatarPending: extras.pending,
-    customAvatarPublic: false,
+    customAvatarPublic: row.avatar_kind === 'custom',
     avatarRevision: row.avatar_revision,
     profileRevision: row.profile_revision,
     showcase,
@@ -573,9 +618,10 @@ export async function patchOwnPublicSettings(
       throw new PublicProfileError(409, 'REVISION_CONFLICT');
     }
     const mutating = wantsNick || wantsAvatar || wantsShowcase;
-    if (wantsTerms && !approvedTerms) throw new PublicProfileError(422, 'TERMS_REQUIRED');
-    const termsOk = approvedTerms !== null && (row.terms_version === approvedTerms || wantsTerms);
-    if (mutating && !termsOk) throw new PublicProfileError(422, 'TERMS_REQUIRED');
+    if (wantsTerms && approvedTerms === null) throw new PublicProfileError(422, 'TERMS_REQUIRED');
+    if (mutating && !visibilityConsentAccepted(row.terms_version, approvedTerms, wantsTerms)) {
+      throw new PublicProfileError(422, 'TERMS_REQUIRED');
+    }
 
     let nextCount = row.nickname_change_count;
     let nextChanged = row.nickname_changed_at;
@@ -675,8 +721,9 @@ export async function readPublicPlayer(
   return {
     publicId: row.public_id,
     nickname: row.nickname,
-    avatarKind: 'bundled' as const,
-    avatarKey: row.avatar_kind === 'bundled' ? row.avatar_key : DEFAULT_AVATAR_KEY,
+    avatarKind: row.avatar_kind === 'custom' ? 'custom' as const : 'bundled' as const,
+    avatarKey: row.avatar_key,
+    customAvatarPublic: row.avatar_kind === 'custom',
     profileRevision: row.profile_revision,
     showcase,
     tournamentRecords: records,
@@ -787,6 +834,42 @@ async function removeObjectFiles(dir: string | undefined, key: string | undefine
   await rm(join(dir, `${key}.thumb`), { force: true });
 }
 
+const avatarWrites = new Map<string, Promise<unknown>>();
+const OBJECT_KEY_RE = /^[0-9a-f]{64}\/[0-9a-f]{32}$/;
+
+function withAvatarLock<T>(playerId: string, task: () => Promise<T>): Promise<T> {
+  const previous = avatarWrites.get(playerId) ?? Promise.resolve();
+  const run = previous.then(task, task);
+  const settled = run.then(() => undefined, () => undefined);
+  avatarWrites.set(playerId, settled);
+  return run.finally(() => {
+    if (avatarWrites.get(playerId) === settled) avatarWrites.delete(playerId);
+  });
+}
+
+export async function sweepUnreferencedAvatarFiles(
+  dir: string,
+  referenced: ReadonlySet<string>,
+): Promise<number> {
+  if (!dir || !isAbsolute(dir)) return 0;
+  let removed = 0;
+  const folders = await readdir(dir, { withFileTypes: true });
+  for (const folder of folders) {
+    if (!folder.isDirectory() || !/^[0-9a-f]{64}$/.test(folder.name)) continue;
+    const files = await readdir(join(dir, folder.name));
+    for (const file of files) {
+      if (!/^[0-9a-f]{32}(?:\.thumb)?$/.test(file)) continue;
+      const key = file.endsWith('.thumb')
+        ? `${folder.name}/${file.slice(0, -'.thumb'.length)}`
+        : `${folder.name}/${file}`;
+      if (referenced.has(key)) continue;
+      await rm(join(dir, folder.name, file), { force: true });
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 export async function quarantineAvatar(
   pool: pg.Pool,
   playerId: string,
@@ -794,74 +877,89 @@ export async function quarantineAvatar(
   nowMs = Date.now(),
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  if (!avatarUgcEnabled(env)) throw new PublicProfileError(403, 'AVATAR_UGC_DISABLED');
-  requireReady(await schemaReady(pool));
-  const dir = env.PZD_AVATAR_QUARANTINE_DIR;
-  if (!dir || !isAbsolute(dir)) {
-    throw new PublicProfileError(503, 'AVATAR_STORAGE_UNCONFIGURED');
-  }
-  if (bytes.length > AVATAR_MAX_BYTES) throw new PublicProfileError(413, 'AVATAR_TOO_LARGE');
-  if (!allowAvatarUpload(playerId, nowMs)) {
-    throw new PublicProfileError(429, 'AVATAR_RATE_LIMITED');
-  }
-  let encoded: { profile: Buffer; thumb: Buffer };
-  try {
-    encoded = await reencodeAvatar(bytes);
-  } catch (error) {
-    if (error instanceof AvatarImageError) throw new PublicProfileError(422, 'AVATAR_INVALID');
-    throw error;
-  }
-  const row = await ensureProfile(pool, playerId);
-  const previous = await pool.query<{ object_key: string }>(
-    `SELECT object_key FROM player_avatar_object WHERE player_id = $1`,
-    [playerId],
-  );
-  const folder = createHash('sha256').update(playerId).digest('hex');
-  const objectKey = `${folder}/${randomBytes(16).toString('hex')}`;
-  const target = join(dir, objectKey);
-  await mkdir(join(dir, folder), { recursive: true, mode: 0o700 });
-  await writeFile(target, encoded.profile, { mode: 0o600 });
-  await writeFile(`${target}.thumb`, encoded.thumb, { mode: 0o600 });
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query(
-      `INSERT INTO player_avatar_object (player_id, object_key, status, byte_size, media_type)
-       VALUES ($1, $2, 'pending', $3, 'image/jpeg')
-       ON CONFLICT (player_id) DO UPDATE
-         SET object_key = EXCLUDED.object_key,
-             status = 'pending',
-             byte_size = EXCLUDED.byte_size,
-             media_type = 'image/jpeg',
-             created_at = clock_timestamp()`,
-      [playerId, objectKey, encoded.profile.length],
-    );
-    await client.query(
-      `UPDATE player_public_profile
-       SET avatar_revision = avatar_revision + 1,
-           profile_revision = profile_revision + 1,
-           updated_at = clock_timestamp()
-       WHERE player_id = $1`,
-      [playerId],
-    );
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    await removeObjectFiles(dir, objectKey);
-    if (isMissingRelation(error)) throw new PublicProfileError(503, 'SCHEMA_NOT_READY');
-    throw error;
-  } finally {
-    client.release();
-  }
-  await removeObjectFiles(dir, previous.rows[0]?.object_key);
-  return {
-    accepted: true,
-    public: false,
-    profileRevision: row.profile_revision + 1,
-  };
+  return withAvatarLock(playerId, async () => {
+    if (!avatarUgcEnabled(env)) throw new PublicProfileError(403, 'AVATAR_UGC_DISABLED');
+    requireReady(await schemaReady(pool));
+    const dir = env.PZD_AVATAR_QUARANTINE_DIR;
+    if (!dir || !isAbsolute(dir)) {
+      throw new PublicProfileError(503, 'AVATAR_STORAGE_UNCONFIGURED');
+    }
+    if (bytes.length > AVATAR_MAX_BYTES) throw new PublicProfileError(413, 'AVATAR_TOO_LARGE');
+    const profile = await ensureProfile(pool, playerId);
+    const approvedTerms = approvedVisibilityTermsVersion(env);
+    if (!visibilityConsentAccepted(profile.terms_version, approvedTerms, false)) {
+      throw new PublicProfileError(422, 'TERMS_REQUIRED');
+    }
+    if (!allowAvatarUpload(playerId, nowMs)) {
+      throw new PublicProfileError(429, 'AVATAR_RATE_LIMITED');
+    }
+    let encoded: { profile: Buffer; thumb: Buffer };
+    try {
+      encoded = await reencodeAvatar(bytes);
+    } catch (error) {
+      if (error instanceof AvatarImageError) throw new PublicProfileError(422, 'AVATAR_INVALID');
+      throw error;
+    }
+    const folder = createHash('sha256').update(playerId).digest('hex');
+    const objectKey = `${folder}/${randomBytes(16).toString('hex')}`;
+    const target = join(dir, objectKey);
+    await mkdir(join(dir, folder), { recursive: true, mode: 0o700 });
+    await writeFile(target, encoded.profile, { mode: 0o600 });
+    await writeFile(`${target}.thumb`, encoded.thumb, { mode: 0o600 });
+    const client = await pool.connect();
+    let replaced: string | undefined;
+    let revision = profile.profile_revision;
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `SELECT player_id FROM player_public_profile WHERE player_id = $1 FOR UPDATE`,
+        [playerId],
+      );
+      const previous = await client.query<{ object_key: string }>(
+        `SELECT object_key FROM player_avatar_object
+         WHERE player_id = $1 AND status = 'pending' FOR UPDATE`,
+        [playerId],
+      );
+      replaced = previous.rows[0]?.object_key;
+      await client.query(
+        `INSERT INTO player_avatar_object (player_id, object_key, status, byte_size, media_type)
+         VALUES ($1, $2, 'pending', $3, 'image/jpeg')
+         ON CONFLICT (player_id, status) DO UPDATE
+           SET object_key = EXCLUDED.object_key,
+               byte_size = EXCLUDED.byte_size,
+               media_type = 'image/jpeg',
+               created_at = clock_timestamp()`,
+        [playerId, objectKey, encoded.profile.length],
+      );
+      const bumped = await client.query<{ profile_revision: number }>(
+        `UPDATE player_public_profile
+         SET avatar_revision = avatar_revision + 1,
+             profile_revision = profile_revision + 1,
+             updated_at = clock_timestamp()
+         WHERE player_id = $1
+         RETURNING profile_revision`,
+        [playerId],
+      );
+      revision = bumped.rows[0]?.profile_revision ?? revision + 1;
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      await removeObjectFiles(dir, objectKey);
+      if (isMissingRelation(error)) throw new PublicProfileError(503, 'SCHEMA_NOT_READY');
+      throw error;
+    } finally {
+      client.release();
+    }
+    if (replaced && replaced !== objectKey) await removeObjectFiles(dir, replaced);
+    return { accepted: true, public: false, profileRevision: revision };
+  });
 }
 
 export async function clearAvatar(pool: pg.Pool, playerId: string, env: NodeJS.ProcessEnv = process.env) {
+  return withAvatarLock(playerId, () => clearAvatarUnlocked(pool, playerId, env));
+}
+
+async function clearAvatarUnlocked(pool: pg.Pool, playerId: string, env: NodeJS.ProcessEnv) {
   requireReady(await schemaReady(pool));
   const existing = await pool.query<{ object_key: string }>(
     `DELETE FROM player_avatar_object WHERE player_id = $1 RETURNING object_key`,
@@ -935,7 +1033,7 @@ export async function enrichLeaderboardRows(
       identities.set(row.player_id, {
         publicId: row.public_id,
         nickname: row.nickname,
-        avatarKey: row.avatar_kind === 'bundled' ? row.avatar_key : null,
+        avatarKey: row.avatar_key,
         hidden: row.moderation_status !== 'clear',
       });
     }
@@ -977,6 +1075,45 @@ export async function purgePlayerPublicData(
   return { purged: true };
 }
 
+export async function listOpenReports(
+  pool: pg.Pool,
+  moderatorId: string,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  if (!isModerator(moderatorId, env)) {
+    throw new PublicProfileError(403, 'MODERATION_FORBIDDEN');
+  }
+  requireReady(await schemaReady(pool));
+  const rows = await pool.query<{
+    report_id: string;
+    reason_code: string;
+    target_public_id: string;
+    review_due_at: Date;
+    avatar_status: string;
+  }>(
+    `SELECT report.report_id::text, report.reason_code, report.target_public_id::text,
+            report.review_due_at,
+            COALESCE(object.status, 'none') AS avatar_status
+     FROM player_report AS report
+     JOIN player_public_profile AS profile
+       ON profile.public_id = report.target_public_id
+     LEFT JOIN player_avatar_object AS object
+       ON object.player_id = profile.player_id AND object.status = 'pending'
+     WHERE report.status = 'open'
+     ORDER BY report.review_due_at
+     LIMIT 50`,
+  );
+  return {
+    reports: rows.rows.map((row) => ({
+      reportId: row.report_id,
+      reasonCode: row.reason_code,
+      targetPublicId: row.target_public_id,
+      reviewDueAt: row.review_due_at.toISOString(),
+      avatarStatus: row.avatar_status,
+    })),
+  };
+}
+
 export async function resolveReport(
   pool: pg.Pool,
   moderatorId: string,
@@ -987,46 +1124,165 @@ export async function resolveReport(
   if (!isModerator(moderatorId, env)) {
     throw new PublicProfileError(403, 'MODERATION_FORBIDDEN');
   }
-  if (action !== 'dismiss' && action !== 'hide_profile' && action !== 'remove_avatar') {
+  if (
+    action !== 'dismiss' &&
+    action !== 'hide_profile' &&
+    action !== 'remove_avatar' &&
+    action !== 'approve_avatar'
+  ) {
     throw new PublicProfileError(400, 'MALFORMED_REQUEST');
   }
   requireReady(await schemaReady(pool));
-  const report = await pool.query<{ target_public_id: string; status: string }>(
-    `SELECT target_public_id::text, status FROM player_report WHERE report_id = $1`,
+  const report = await pool.query<{
+    target_public_id: string;
+    status: string;
+    review_due_at: Date;
+  }>(
+    `SELECT target_public_id::text, status, review_due_at
+     FROM player_report WHERE report_id = $1`,
     [reportId],
   );
   const row = report.rows[0];
   if (!row || row.status !== 'open') throw new PublicProfileError(404, 'NOT_FOUND');
-  if (action === 'hide_profile') {
-    await pool.query(
-      `UPDATE player_public_profile
-       SET moderation_status = 'hidden', updated_at = clock_timestamp()
-       WHERE public_id = $1`,
-      [row.target_public_id],
+  const target = await loadByPublicId(pool, row.target_public_id);
+  if (!target) throw new PublicProfileError(404, 'NOT_FOUND');
+  const client = await pool.connect();
+  const removedKeys: string[] = [];
+  let decision: 'pending' | 'approved' | 'removed' = 'pending';
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `SELECT player_id FROM player_public_profile WHERE player_id = $1 FOR UPDATE`,
+      [target.player_id],
     );
-  }
-  if (action === 'remove_avatar') {
-    const target = await loadByPublicId(pool, row.target_public_id);
-    if (target) {
-      const removed = await pool.query<{ object_key: string }>(
+    const object = await client.query<{ status: string; object_key: string }>(
+      `SELECT status, object_key FROM player_avatar_object
+       WHERE player_id = $1 FOR UPDATE`,
+      [target.player_id],
+    );
+    const pending = object.rows.find((item) => item.status === 'pending') ?? null;
+    const approved = object.rows.find((item) => item.status === 'approved') ?? null;
+    decision = nextAvatarPublication({
+      objectStatus: pending ? 'pending' : approved ? 'approved' : null,
+      action,
+      reviewDueAtMs: row.review_due_at.getTime(),
+      nowMs: Date.now(),
+    });
+    if (action === 'approve_avatar' && decision !== 'approved') {
+      throw new PublicProfileError(404, 'NOT_FOUND');
+    }
+    if (action === 'hide_profile') {
+      await client.query(
+        `UPDATE player_public_profile
+         SET moderation_status = 'hidden',
+             profile_revision = profile_revision + 1,
+             updated_at = clock_timestamp()
+         WHERE player_id = $1`,
+        [target.player_id],
+      );
+    }
+    if (action === 'approve_avatar' && pending) {
+      if (approved) removedKeys.push(approved.object_key);
+      await client.query(
+        `DELETE FROM player_avatar_object WHERE player_id = $1 AND status = 'approved'`,
+        [target.player_id],
+      );
+      await client.query(
+        `UPDATE player_avatar_object SET status = 'approved'
+         WHERE player_id = $1 AND status = 'pending'`,
+        [target.player_id],
+      );
+      await client.query(
+        `UPDATE player_public_profile
+         SET avatar_kind = 'custom',
+             avatar_revision = avatar_revision + 1,
+             profile_revision = profile_revision + 1,
+             updated_at = clock_timestamp()
+         WHERE player_id = $1`,
+        [target.player_id],
+      );
+    }
+    if (action === 'remove_avatar') {
+      const removed = await client.query<{ object_key: string }>(
         `DELETE FROM player_avatar_object WHERE player_id = $1 RETURNING object_key`,
         [target.player_id],
       );
-      await removeObjectFiles(env.PZD_AVATAR_QUARANTINE_DIR, removed.rows[0]?.object_key);
+      removedKeys.push(...removed.rows.map((item) => item.object_key));
+      await client.query(
+        `UPDATE player_public_profile
+         SET avatar_kind = 'bundled',
+             avatar_revision = avatar_revision + 1,
+             profile_revision = profile_revision + 1,
+             updated_at = clock_timestamp()
+         WHERE player_id = $1`,
+        [target.player_id],
+      );
     }
+    const status = action === 'dismiss' ? 'dismissed' : 'actioned';
+    await client.query(
+      `UPDATE player_report
+       SET status = $2, resolved_at = clock_timestamp()
+       WHERE report_id = $1 AND status = 'open'`,
+      [reportId, status],
+    );
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
-  const status = action === 'dismiss' ? 'dismissed' : 'actioned';
-  await pool.query(
-    `UPDATE player_report
-     SET status = $2, resolved_at = clock_timestamp()
-     WHERE report_id = $1 AND status = 'open'`,
-    [reportId, status],
+  for (const key of removedKeys) {
+    await removeObjectFiles(env.PZD_AVATAR_QUARANTINE_DIR, key);
+  }
+  return {
+    status: action === 'dismiss' ? 'dismissed' : 'actioned',
+    publication: decision,
+  };
+}
+
+export async function readApprovedAvatar(
+  pool: pg.Pool,
+  viewerId: string,
+  publicId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Buffer> {
+  if (!PUBLIC_ID_RE.test(publicId)) throw new PublicProfileError(404, 'NOT_FOUND');
+  requireReady(await schemaReady(pool));
+  const row = await loadByPublicId(pool, publicId);
+  if (!row || row.moderation_status !== 'clear' || row.avatar_kind !== 'custom') {
+    throw new PublicProfileError(404, 'NOT_FOUND');
+  }
+  const hidden = await pool.query<{ blocked: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM player_block
+       WHERE (blocker_player_id = $1 AND blocked_player_id = $2)
+          OR (blocker_player_id = $2 AND blocked_player_id = $1)
+     ) AS blocked`,
+    [viewerId, row.player_id],
   );
-  return { status };
+  if (hidden.rows[0]?.blocked && row.player_id !== viewerId) {
+    throw new PublicProfileError(404, 'NOT_FOUND');
+  }
+  const object = await pool.query<{ object_key: string }>(
+    `SELECT object_key FROM player_avatar_object
+     WHERE player_id = $1 AND status = 'approved'`,
+    [row.player_id],
+  );
+  const key = object.rows[0]?.object_key;
+  const dir = env.PZD_AVATAR_QUARANTINE_DIR;
+  if (!key || !OBJECT_KEY_RE.test(key) || !dir || !isAbsolute(dir)) {
+    throw new PublicProfileError(404, 'NOT_FOUND');
+  }
+  try {
+    return await readFile(join(dir, key));
+  } catch {
+    throw new PublicProfileError(404, 'NOT_FOUND');
+  }
 }
 
 const PLAYER_PATH =
-  /^\/v1\/players\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(profile|reports|block)$/;
+  /^\/v1\/players\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(profile|reports|block|avatar)$/;
 const RESOLVE_PATH =
   /^\/v1\/moderation\/reports\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/resolve$/;
 
@@ -1038,7 +1294,7 @@ export async function handlePublicProfileCall(input: {
   path: string;
   body: Buffer | null;
   nowMs?: number;
-}): Promise<{ status: number; body: unknown }> {
+}): Promise<{ status: number; body: unknown; bytes?: Buffer }> {
   if (!publicProfileEnabled()) {
     return { status: 404, body: { error: 'NOT_FOUND' } };
   }
@@ -1047,6 +1303,9 @@ export async function handlePublicProfileCall(input: {
   }
   const nowMs = input.nowMs ?? Date.now();
   try {
+    if (input.path === '/v1/moderation/reports' && input.method === 'GET') {
+      return { status: 200, body: await listOpenReports(input.pool, input.playerId) };
+    }
     if (input.path === '/v1/profile/support' && input.method === 'GET') {
       const contact = supportContact();
       if (!contact) return { status: 404, body: { error: 'SUPPORT_UNCONFIGURED' } };
@@ -1110,6 +1369,13 @@ export async function handlePublicProfileCall(input: {
     if (!match) return { status: 404, body: { error: 'NOT_FOUND' } };
     const publicId = match[1]!;
     const action = match[2];
+    if (action === 'avatar' && input.method === 'GET') {
+      return {
+        status: 200,
+        body: null,
+        bytes: await readApprovedAvatar(input.pool, input.playerId, publicId),
+      };
+    }
     if (action === 'profile' && input.method === 'GET') {
       return {
         status: 200,

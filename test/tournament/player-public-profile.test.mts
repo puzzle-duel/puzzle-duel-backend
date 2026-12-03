@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { diagnosticRoute, safeDiagnosticErrorCode } from '../../src/diagnostics/http-correlation.mts';
 import { isStagingRankedRoute } from '../../src/staging/staging-server.mts';
@@ -15,11 +18,14 @@ import {
   applyPublicIdentity,
   approvedVisibilityTermsVersion,
   avatarUgcEnabled,
+  nextAvatarPublication,
+  visibilityConsentAccepted,
   detectImage,
   handlePublicProfileCall,
   PHOTO_REVIEW_TARGET_MS,
   PUBLIC_PROFILE_SQL,
   publicProfileEnabled,
+  sweepUnreferencedAvatarFiles,
   showcasePresentation,
   stablePublicId,
   supportContact,
@@ -37,6 +43,10 @@ test('nickname folds Turkish I pairs and rejects reserved or short names', () =>
   }
   assert.equal(validateNickname('a'.repeat(21)).ok, false);
   assert.equal(validateNickname('bad\u0000name').ok, false);
+  assert.equal(nicknameKey('\u0430dmin'), 'admin');
+  assert.equal(validateNickname('\u0430dmin').ok, false);
+  assert.equal(validateNickname('puzzle-duel').ok, false);
+  assert.equal(validateNickname('adm1n').ok, false);
   const first = cooldownUntil(0, null, 1_000);
   assert.equal(first, null);
   const active = cooldownUntil(1, 0, 1_000);
@@ -86,7 +96,8 @@ test('leaderboard identity is additive and does not change rank or score', () =>
   assert.equal(rows[1]?.self, true);
   assert.equal(rows[2]?.score, 8);
   assert.equal(rows[2]?.rank, 3);
-  assert.equal(rows[2]?.publicId, stablePublicId('c'));
+  assert.equal(rows[2]?.publicId, undefined);
+  assert.equal(rows[2]?.nickname?.length, 20);
   assert.equal(rows[2]?.nickname?.startsWith('P-'), true);
   assert.equal(stablePublicId('c'), stablePublicId('c'));
   assert.notEqual(stablePublicId('c'), stablePublicId('d'));
@@ -132,6 +143,8 @@ test('public profile routes stay account-scoped and privacy-safe', () => {
   assert.equal(diagnosticRoute('/v1/profile/me/avatar'), 'public_profile_avatar');
   assert.equal(diagnosticRoute(`/v1/players/${publicId}/reports`), 'public_profile_report');
   assert.equal(diagnosticRoute(`/v1/players/${publicId}/block`), 'public_profile_block');
+  assert.equal(isStagingRankedRoute(`/v1/players/${publicId}/avatar`, 'GET'), true);
+  assert.equal(diagnosticRoute(`/v1/players/${publicId}/avatar`), 'public_profile_avatar');
   assert.equal(safeDiagnosticErrorCode('NICKNAME_TAKEN'), 'NICKNAME_TAKEN');
   assert.equal(safeDiagnosticErrorCode('Ada'), undefined);
   assert.match(PUBLIC_PROFILE_SQL.showcaseLimit, /LIMIT 3/);
@@ -157,6 +170,20 @@ test('public profile and avatar uploads stay disabled until explicitly enabled',
     assert.equal(NICKNAME_POLICY_PROVISIONAL, false);
     assert.equal(AVATAR_MAX_EDGE, 4096);
     assert.equal(PHOTO_REVIEW_TARGET_MS, 24 * 60 * 60 * 1000);
+    assert.equal(visibilityConsentAccepted('terms-v1', null, true), false);
+    assert.equal(visibilityConsentAccepted('terms-v1', 'terms-v1', false), true);
+    assert.equal(nextAvatarPublication({
+      objectStatus: 'pending',
+      action: 'dismiss',
+      reviewDueAtMs: 0,
+      nowMs: PHOTO_REVIEW_TARGET_MS,
+    }), 'pending');
+    assert.equal(nextAvatarPublication({
+      objectStatus: 'pending',
+      action: 'approve_avatar',
+      reviewDueAtMs: 0,
+      nowMs: PHOTO_REVIEW_TARGET_MS,
+    }), 'approved');
     assert.equal(publicProfileEnabled(), false);
     assert.equal(avatarUgcEnabled(), false);
     assert.equal(approvedVisibilityTermsVersion(), null);
@@ -213,6 +240,22 @@ test('guests and non-moderators cannot mutate public profile or resolve reports'
   } finally {
     restoreEnv('PZD_PUBLIC_PROFILE_ENABLED', previous);
   }
+});
+
+test('orphan avatar files are removed and referenced files stay', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pzd61-avatar-'));
+  const folder = 'a'.repeat(64);
+  const keep = 'b'.repeat(32);
+  const drop = 'c'.repeat(32);
+  await mkdir(join(dir, folder), { recursive: true });
+  await writeFile(join(dir, folder, keep), Buffer.from('keep'));
+  await writeFile(join(dir, folder, `${keep}.thumb`), Buffer.from('keep-thumb'));
+  await writeFile(join(dir, folder, drop), Buffer.from('drop'));
+  await writeFile(join(dir, folder, `${drop}.thumb`), Buffer.from('drop-thumb'));
+  const removed = await sweepUnreferencedAvatarFiles(dir, new Set([`${folder}/${keep}`]));
+  assert.equal(removed, 2);
+  await assert.rejects(() => rm(join(dir, folder, drop)));
+  await rm(dir, { recursive: true, force: true });
 });
 
 function restoreEnv(name: string, value: string | undefined): void {

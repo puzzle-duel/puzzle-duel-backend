@@ -27,6 +27,22 @@ const RESERVED = new Set([
   'player',
 ]);
 
+/** Letters that stay distinct in Unicode but render as Latin. Digits stay in the stored key. */
+const LETTER_CONFUSABLES: Record<string, string> = {
+  '\u0430': 'a',
+  '\u0435': 'e',
+  '\u043e': 'o',
+  '\u0440': 'p',
+  '\u0441': 'c',
+  '\u0443': 'y',
+  '\u0445': 'x',
+  '\u0456': 'i',
+  '\u03b1': 'a',
+  '\u03bf': 'o',
+};
+
+const RESERVED_SKELETONS = new Set([...RESERVED].map((value) => reservedSkeleton(value)));
+
 export type NicknameDecision =
   | { ok: true; display: string; key: string }
   | { ok: false; code: 'NICKNAME_INVALID' | 'NICKNAME_RESERVED' };
@@ -35,15 +51,35 @@ export function codePointLength(value: string): number {
   return [...value].length;
 }
 
-/** NFKC + Turkish casefold. İ/i and I/ı fold as pairs. */
+/** NFKC + Turkish casefold + Latin confusables. İ/i and I/ı fold as pairs. */
 export function nicknameKey(display: string): string {
-  const nfkc = display.normalize('NFKC');
-  return nfkc
+  const folded = display.normalize('NFKC')
     .replaceAll('İ', 'i')
     .replaceAll('I', 'ı')
     .toLocaleLowerCase('tr-TR')
     .replace(/\s+/gu, ' ')
     .trim();
+  let key = '';
+  for (const char of folded) key += LETTER_CONFUSABLES[char] ?? char;
+  return key;
+}
+
+/** Separators and digit lookalikes count only for the reserved-name check. */
+export function reservedSkeleton(value: string): string {
+  const digits: Record<string, string> = {
+    '0': 'o',
+    '1': 'i',
+    '3': 'e',
+    '4': 'a',
+    '5': 's',
+    '7': 't',
+  };
+  let skeleton = '';
+  for (const char of value) {
+    if (char === ' ' || char === '.' || char === '_' || char === '-') continue;
+    skeleton += digits[char] ?? char;
+  }
+  return skeleton;
 }
 
 export function validateNickname(raw: unknown): NicknameDecision {
@@ -58,7 +94,7 @@ export function validateNickname(raw: unknown): NicknameDecision {
     return { ok: false, code: 'NICKNAME_INVALID' };
   }
   const key = nicknameKey(display);
-  if (key.length < NICKNAME_MIN || RESERVED.has(key)) {
+  if (key.length < NICKNAME_MIN || RESERVED_SKELETONS.has(reservedSkeleton(key))) {
     return { ok: false, code: 'NICKNAME_RESERVED' };
   }
   return { ok: true, display, key };

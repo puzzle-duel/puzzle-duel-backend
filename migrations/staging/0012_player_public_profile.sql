@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS public.player_public_profile (
   nickname_change_count integer NOT NULL DEFAULT 0
     CHECK (nickname_change_count >= 0 AND nickname_change_count <= 10000),
   avatar_kind text NOT NULL DEFAULT 'bundled'
-    CHECK (avatar_kind IN ('bundled', 'custom_pending')),
+    CHECK (avatar_kind IN ('bundled', 'custom')),
   avatar_key text NOT NULL,
   avatar_revision integer NOT NULL DEFAULT 0
     CHECK (avatar_revision >= 0),
@@ -32,8 +32,8 @@ CREATE TABLE IF NOT EXISTS public.player_public_profile (
   CONSTRAINT player_public_profile_public_id_key UNIQUE (public_id),
   CONSTRAINT player_public_profile_nickname_key_key UNIQUE (nickname_key),
   CONSTRAINT player_public_profile_avatar_kind_key_chk CHECK (
-    (avatar_kind = 'bundled' AND avatar_key ~ '^avatar_(0[1-9]|1[0-2])$')
-    OR (avatar_kind = 'custom_pending' AND char_length(avatar_key) BETWEEN 16 AND 128)
+    avatar_kind IN ('bundled', 'custom')
+    AND avatar_key ~ '^avatar_(0[1-9]|1[0-2])$'
   )
 );
 
@@ -86,15 +86,20 @@ CREATE TABLE IF NOT EXISTS public.player_report (
   CONSTRAINT player_report_dedupe UNIQUE (reporter_player_id, target_public_id, reason_code)
 );
 
--- Object key only. Bytes stay outside PostgreSQL, in quarantine, unpublished.
+CREATE INDEX IF NOT EXISTS player_report_open_due_idx
+  ON public.player_report (review_due_at)
+  WHERE status = 'open';
+
+-- Object key only. Bytes stay on the private directory. One pending and one approved row.
 CREATE TABLE IF NOT EXISTS public.player_avatar_object (
-  player_id text PRIMARY KEY,
+  player_id text NOT NULL,
   object_key text NOT NULL,
   status text NOT NULL DEFAULT 'pending'
-    CHECK (status IN ('pending')),
+    CHECK (status IN ('pending', 'approved')),
   byte_size integer NOT NULL CHECK (byte_size > 0 AND byte_size <= 81920),
   media_type text NOT NULL CHECK (media_type IN ('image/jpeg')),
-  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (player_id, status)
 );
 
 REVOKE ALL ON public.player_public_profile FROM PUBLIC;
