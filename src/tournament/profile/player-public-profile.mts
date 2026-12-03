@@ -1566,6 +1566,9 @@ export async function resolveAvatarReview(
       )) {
         throw new PublicProfileError(422, 'TERMS_REQUIRED');
       }
+      if (action === 'approve' && !avatarUgcEnabled(env)) {
+        throw new PublicProfileError(403, 'AVATAR_UGC_DISABLED');
+      }
       if (action === 'approve') {
         const previous = await client.query<{ object_key: string }>(
           `DELETE FROM player_avatar_object

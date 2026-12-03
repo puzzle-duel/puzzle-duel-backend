@@ -195,8 +195,34 @@ Source only. Do not apply migration `0012_player_public_profile` or set a quaran
 - Guests receive `403 RANKED_AUTH_REQUIRED` on every public-profile route. Practice profile is unchanged.
 - Transport origin is unchanged: `https://84-13-66-211.sslip.io`. Issuer remains `https://staging.puzzle-duel.app`.
 
+### Owner approval package (not executed)
+
+Do not set these values or apply `0012` until the owner accepts this package. Nothing below was done in the PZD-61 branch.
+
+Private `staging.env` (mode `0600`, not committed), only after that acceptance:
+
+```
+PZD_PUBLIC_PROFILE_ENABLED=true
+PZD_AVATAR_UGC_ENABLED=true
+PZD_AVATAR_QUARANTINE_DIR=/home/pzd-staging/avatar-quarantine
+PZD_VISIBILITY_TERMS_VERSION=<final wording>
+PZD_MODERATOR_PLAYER_IDS=<internal player ids>
+PZD_SUPPORT_CONTACT=<support email>
+```
+
+`pzd-61-provisional-visibility-v1` stays rejected. The directory is an operator `mkdir -m 0700` outside `current` and outside any Caddy file root. The app then writes `0600` JPEG files. Creating it is not part of this change.
+
+Migration id: `0012_player_public_profile`. Pair: `migrations/staging/0012_player_public_profile.sql` and `migrations/staging/0012_player_public_profile.verify.sql`. Runner: `.github/workflows/staging-db-migrations.yml` in environment `pzd-staging-migrations`. That runner currently accepts only `refs/heads/version/0.0.2`. This file targets `version/0.0.5`, so plan and apply cannot run until the reviewed pair is on a branch the runner accepts and the runner's ref guard includes that branch. This change does not retarget the runner.
+
+1. Plan: mode `plan`, confirmation empty. No database write.
+2. Separate apply, after the plan and a restore rehearsal: mode `apply`, confirmation exactly `APPLY pzd_staging 0012_player_public_profile`.
+3. The runner writes a private custom-format backup under `/home/pzd-staging/pzd-staging/backups/db/`, then runs the SQL and verify in one transaction. It does not restart the service or turn a flag on.
+
+Storage preflight on 2026-12-03: not run. Dispatch needs the workflow on the default branch, and this change does not merge for that. No local staging SSH identity is configured. Disk capacity, free space, inodes, directory permissions and backup coverage are unmeasured. The server was not contacted.
+
 ## 9. Change log
 
+- **2026-12-03:** PZD-61 approval now requires `avatarUgcEnabled` before any publication write. Rejection still deletes the pending object when UGC is off. The storage preflight was not run and the server was not changed. Migration `0012` remains unapplied.
 - **2026-12-03:** PZD-61 photo publication is only the avatar review route. Report resolve rejects `approve_avatar`. Read-only capacity preflight is `.github/workflows/pzd61-avatar-storage-preflight.yml`. It was not dispatched and creates nothing. Proposed directory: `/home/pzd-staging/avatar-quarantine`, mode `0700`, outside the release tree. Free space, inodes and backup remain unmeasured.
 - **2026-12-03:** PZD-61 targeted completion. Pending photos have their own moderator queue. Approval matches object id and revision. Custom bytes require current consent and the UGC flag. Historical backfill is `scripts/pzd61-backfill-public-identities.mts` and was not run. Migration `0012` is still not applied.
 - **2026-12-03:** PZD-61 review round 2. Stable ids resolve only after a write-path insert. Avatar approval publishes; the 24-hour due time does not. No paid storage and migration `0012` is still not applied.
