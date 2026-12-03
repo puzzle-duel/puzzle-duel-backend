@@ -99,6 +99,10 @@ export function diagnosticRoute(url: string | undefined): string {
   if (path === '/v1/profile/me/public-settings') return 'public_profile';
   if (path === '/v1/profile/me/avatar') return 'public_profile_avatar';
   if (/^\/v1\/players\/[0-9a-f-]{36}\/avatar$/.test(path)) return 'public_profile_avatar';
+  if (path === '/v1/moderation/avatars') return 'public_profile_avatar';
+  if (/^\/v1\/moderation\/avatars\/[0-9a-f-]{36}(?:\/resolve)?$/.test(path)) {
+    return 'public_profile_avatar';
+  }
   if (path === '/v1/profile/me/blocks' || path === '/v1/profile/me/public-data') {
     return 'public_profile';
   }

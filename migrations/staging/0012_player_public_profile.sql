@@ -98,8 +98,26 @@ CREATE TABLE IF NOT EXISTS public.player_avatar_object (
     CHECK (status IN ('pending', 'approved')),
   byte_size integer NOT NULL CHECK (byte_size > 0 AND byte_size <= 81920),
   media_type text NOT NULL CHECK (media_type IN ('image/jpeg')),
+  object_id uuid NOT NULL DEFAULT gen_random_uuid(),
+  object_revision integer NOT NULL DEFAULT 1 CHECK (object_revision >= 1),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  PRIMARY KEY (player_id, status)
+  PRIMARY KEY (player_id, status),
+  CONSTRAINT player_avatar_object_id_key UNIQUE (object_id)
+);
+
+CREATE INDEX IF NOT EXISTS player_avatar_object_pending_idx
+  ON public.player_avatar_object (created_at)
+  WHERE status = 'pending';
+
+-- Moderator action only. No image bytes, nickname, or report text.
+CREATE TABLE IF NOT EXISTS public.player_avatar_moderation_audit (
+  audit_id uuid PRIMARY KEY,
+  object_id uuid NOT NULL,
+  player_id text NOT NULL,
+  object_revision integer NOT NULL,
+  moderator_player_id text NOT NULL,
+  action text NOT NULL CHECK (action IN ('approve', 'reject')),
+  acted_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
 REVOKE ALL ON public.player_public_profile FROM PUBLIC;
@@ -107,18 +125,21 @@ REVOKE ALL ON public.player_badge_showcase FROM PUBLIC;
 REVOKE ALL ON public.player_block FROM PUBLIC;
 REVOKE ALL ON public.player_report FROM PUBLIC;
 REVOKE ALL ON public.player_avatar_object FROM PUBLIC;
+REVOKE ALL ON public.player_avatar_moderation_audit FROM PUBLIC;
 
 REVOKE ALL ON public.player_public_profile FROM pzd_app_runtime;
 REVOKE ALL ON public.player_badge_showcase FROM pzd_app_runtime;
 REVOKE ALL ON public.player_block FROM pzd_app_runtime;
 REVOKE ALL ON public.player_report FROM pzd_app_runtime;
 REVOKE ALL ON public.player_avatar_object FROM pzd_app_runtime;
+REVOKE ALL ON public.player_avatar_moderation_audit FROM pzd_app_runtime;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.player_public_profile TO pzd_app_runtime;
 GRANT SELECT, INSERT, DELETE ON public.player_badge_showcase TO pzd_app_runtime;
 GRANT SELECT, INSERT, DELETE ON public.player_block TO pzd_app_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.player_report TO pzd_app_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.player_avatar_object TO pzd_app_runtime;
+GRANT SELECT, INSERT, DELETE ON public.player_avatar_moderation_audit TO pzd_app_runtime;
 
 -- Child rows follow the profile. Blocks and reports reference identities that
 -- already exist; there is still no global players table to reference.
@@ -133,6 +154,13 @@ ALTER TABLE public.player_avatar_object
   DROP CONSTRAINT IF EXISTS player_avatar_object_player_fk;
 ALTER TABLE public.player_avatar_object
   ADD CONSTRAINT player_avatar_object_player_fk
+  FOREIGN KEY (player_id) REFERENCES public.player_public_profile (player_id)
+  ON DELETE CASCADE;
+
+ALTER TABLE public.player_avatar_moderation_audit
+  DROP CONSTRAINT IF EXISTS player_avatar_moderation_audit_player_fk;
+ALTER TABLE public.player_avatar_moderation_audit
+  ADD CONSTRAINT player_avatar_moderation_audit_player_fk
   FOREIGN KEY (player_id) REFERENCES public.player_public_profile (player_id)
   ON DELETE CASCADE;
 

@@ -3,7 +3,10 @@
  * disposable pzd_*test* database. Never connects to pzd_staging.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
@@ -13,7 +16,9 @@ import {
   earnedCounts,
   backfillPublicIdentities,
   enrichLeaderboardRows,
+  PublicProfileError,
   purgePlayerPublicData,
+  resolveAvatarReview,
   readOwnPublicSettings,
   resetPublicProfileSchemaProbes,
   publicProfileSchemaProbeCount,
@@ -228,8 +233,100 @@ describePg('public profile migration, purge and earned-count plans', async () =>
       nicknameMs: executionMs(namePlan),
       reportQueueMs: executionMs(queuePlan),
     }));
-    await pool.query('CREATE TABLE player_personal_best (player_id text, source text)');
-    await pool.query(`INSERT INTO player_personal_best VALUES ('historical-player', 'tournament')`);
+    const personalBest = readFileSync(
+      new URL('../../migrations/staging/0010_player_personal_best.sql', import.meta.url),
+      'utf8',
+    ).replaceAll("current_database() <> 'pzd_staging'", `current_database() <> '${isolatedName}'`)
+      .replace(/GRANT[\s\S]*$/m, '')
+      .replaceAll(/^REVOKE .*pzd_app_runtime;$/gm, '');
+    await pool.query(personalBest);
+    await pool.query(
+      `INSERT INTO player_personal_best (
+         player_id, source, difficulty, rules_version, generator_version,
+         score, achieved_at_ms, provenance
+       ) VALUES
+         ('historical-player', 'tournament', 'easy', 'core-001.v3', 'gen-001.v1', 10, 1,
+          'tournament_f2b_verified_subgame')`,
+    );
+    const recordPlan = await explain(
+      pool,
+      `SELECT difficulty FROM player_personal_best
+       WHERE player_id = $1 AND source = 'tournament'
+         AND provenance = 'tournament_f2b_verified_subgame'
+         AND rules_version = $2 AND generator_version = $3
+         AND difficulty IN ('easy', 'medium', 'hard')
+       LIMIT 3`,
+      ['historical-player', 'core-001.v3', 'gen-001.v1'],
+    );
+    assert.match(recordPlan, /Index Scan|Index Only Scan|Bitmap Index Scan/);
+    assert.ok(executionMs(recordPlan) < 50, recordPlan);
+    await pool.query(
+      `INSERT INTO player_avatar_object (player_id, object_key, status, byte_size, media_type)
+       SELECT 'bench-' || i, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' || lpad(i::text, 32, '0'),
+              'pending', 100, 'image/jpeg'
+       FROM generate_series(1, 1000) AS series(i)
+       ON CONFLICT DO NOTHING`,
+    );
+    await pool.query('ANALYZE player_avatar_object, player_personal_best');
+    const pendingPlan = await explain(
+      pool,
+      `SELECT object_id FROM player_avatar_object WHERE status = 'pending' ORDER BY created_at LIMIT 50`,
+    );
+    assert.match(pendingPlan, /Index Scan|Index Only Scan|Bitmap Index Scan/);
+    assert.ok(executionMs(pendingPlan) < 50, pendingPlan);
+    console.log(JSON.stringify({
+      recordMs: executionMs(recordPlan),
+      pendingQueueMs: executionMs(pendingPlan),
+    }));
+    const avatarDir = mkdtempSync(join(tmpdir(), 'pzd61-review-'));
+    const objectA = randomUUID();
+    const objectB = randomUUID();
+    const folder = 'd'.repeat(64);
+    const keyB = `${folder}/${'e'.repeat(32)}`;
+    mkdirSync(join(avatarDir, folder), { recursive: true });
+    writeFileSync(join(avatarDir, keyB), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    await pool.query(
+      `UPDATE player_public_profile SET terms_version = 'visibility-v1' WHERE player_id = $1`,
+      [otherId],
+    );
+    await pool.query(
+      `INSERT INTO player_avatar_object (
+         player_id, object_key, status, byte_size, media_type, object_id, object_revision
+       ) VALUES ($1, $2, 'pending', 4, 'image/jpeg', $3, 1)`,
+      [otherId, `${folder}/${'f'.repeat(32)}`, objectA],
+    );
+    await pool.query(
+      `UPDATE player_avatar_object
+       SET object_id = $2, object_revision = 2, object_key = $3
+       WHERE player_id = $1 AND status = 'pending'`,
+      [otherId, objectB, keyB],
+    );
+    process.env.PZD_MODERATOR_PLAYER_IDS = 'mod-1';
+    process.env.PZD_VISIBILITY_TERMS_VERSION = 'visibility-v1';
+    process.env.PZD_AVATAR_UGC_ENABLED = 'true';
+    process.env.PZD_AVATAR_QUARANTINE_DIR = avatarDir;
+    await assert.rejects(
+      () => resolveAvatarReview(pool, 'mod-1', objectA, 1, 'approve'),
+      (error: unknown) => error instanceof PublicProfileError && error.code === 'REVISION_CONFLICT',
+    );
+    const pendingStill = await pool.query<{ object_id: string }>(
+      `SELECT object_id::text FROM player_avatar_object WHERE player_id = $1 AND status = 'pending'`,
+      [otherId],
+    );
+    assert.equal(pendingStill.rows[0]?.object_id, objectB);
+    await resolveAvatarReview(pool, 'mod-1', objectB, 2, 'approve');
+    const published = await pool.query<{ avatar_kind: string }>(
+      `SELECT avatar_kind FROM player_public_profile WHERE player_id = $1`,
+      [otherId],
+    );
+    assert.equal(published.rows[0]?.avatar_kind, 'custom');
+    const audit = await pool.query<{ action: string; object_id: string }>(
+      `SELECT action, object_id::text FROM player_avatar_moderation_audit WHERE player_id = $1`,
+      [otherId],
+    );
+    assert.equal(audit.rows.length, 1);
+    assert.equal(audit.rows[0]?.action, 'approve');
+    assert.equal(audit.rows[0]?.object_id, objectB);
     assert.equal(await backfillPublicIdentities(pool, 10), 1);
     const resolved = await pool.query<{ public_id: string }>(
       `SELECT public_id::text FROM player_public_profile WHERE player_id = 'historical-player'`,

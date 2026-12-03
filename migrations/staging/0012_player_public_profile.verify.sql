@@ -16,6 +16,9 @@ BEGIN
   IF to_regclass('public.player_avatar_object') IS NULL THEN
     RAISE EXCEPTION 'VERIFY_FAIL: player_avatar_object missing';
   END IF;
+  IF to_regclass('public.player_avatar_moderation_audit') IS NULL THEN
+    RAISE EXCEPTION 'VERIFY_FAIL: player_avatar_moderation_audit missing';
+  END IF;
   IF EXISTS (
     SELECT 1
     FROM information_schema.columns

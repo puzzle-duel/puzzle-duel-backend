@@ -15,6 +15,7 @@ PZD-61 is the product specification. This note records only the implementation c
 - Showcase stores badge ids only. Prestige is resolved from the catalogue thresholds at read time. A slot with zero earned count is omitted and is not deleted on read.
 - Gallery bytes are decoded with `sharp`, stripped, and re-encoded to a 256 JPEG (hard 80 KiB) and a 64 JPEG (hard 16 KiB). Input limit is 5 MiB and 4096×4096. Uploads are capped at 3 per account per 24 hours. A pending object does not replace an approved one. `approve_avatar` is the only publication step. `GET /v1/players/{publicId}/avatar` returns those bytes to an authenticated, unblocked viewer.
 - Owner approval 2026-12-03 makes the nickname rule (3–20, unique, first custom change free, then 7 days), 12 bundled avatars, the image limits, a free showcase of up to 3 earned badges, verified Tournament personal bests only, and a 24-hour manual photo-review target binding. Optional statistics stay omitted: no existing cheap projection supports them. Photos are not auto-published at 24 hours.
+- Pending photos are a queue separate from user reports. Approval and rejection match the reviewed object id and revision and write a moderator audit row. Custom bytes are served only when the UGC flag and the current visibility consent are both true. Historical players become addressable through `scripts/pzd61-backfill-public-identities.mts`, which is not run from a leaderboard read and has not been executed.
 
 ## Not approved by this change
 

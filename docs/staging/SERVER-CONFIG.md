@@ -197,6 +197,7 @@ Source only. Do not apply migration `0012_player_public_profile` or set a quaran
 
 ## 9. Change log
 
+- **2026-12-03:** PZD-61 targeted completion. Pending photos have their own moderator queue. Approval matches object id and revision. Custom bytes require current consent and the UGC flag. Historical backfill is `scripts/pzd61-backfill-public-identities.mts` and was not run. Migration `0012` is still not applied.
 - **2026-12-03:** PZD-61 review round 2. Stable ids resolve only after a write-path insert. Avatar approval publishes; the 24-hour due time does not. No paid storage and migration `0012` is still not applied.
 - **2026-12-03:** PZD-61 review remediation. Public profile and avatar upload default off. Migration `0012` still not applied. No paid storage. `sharp` re-encodes quarantine JPEG only.
 - **2026-12-03:** PZD-61 public profile source added on `feature/PZD-61-player-public-profile`. Migration not applied. No new paid service.

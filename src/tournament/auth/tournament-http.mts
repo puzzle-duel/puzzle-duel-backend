@@ -310,6 +310,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             method,
             path,
             body,
+            avatarSize: url.searchParams.get('size') === 'thumb' ? 'thumb' : 'profile',
           });
           if (result.bytes) {
             res.writeHead(result.status, {

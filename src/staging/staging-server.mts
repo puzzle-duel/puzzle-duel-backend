@@ -46,6 +46,9 @@ export function isStagingRankedRoute(url: string | undefined, method: string | u
     (path === '/v1/profile/me/public-data' && verb === 'DELETE') ||
     (path === '/v1/profile/support' && verb === 'GET') ||
     (path === '/v1/moderation/reports' && verb === 'GET') ||
+    (path === '/v1/moderation/avatars' && verb === 'GET') ||
+    (/^\/v1\/moderation\/avatars\/[0-9a-f-]{36}$/.test(path) && verb === 'GET') ||
+    (/^\/v1\/moderation\/avatars\/[0-9a-f-]{36}\/resolve$/.test(path) && verb === 'POST') ||
     (/^\/v1\/moderation\/reports\/[0-9a-f-]{36}\/resolve$/.test(path) && verb === 'POST') ||
     (/^\/v1\/players\/[0-9a-f-]{36}\/profile$/.test(path) && verb === 'GET') ||
     (/^\/v1\/players\/[0-9a-f-]{36}\/avatar$/.test(path) && verb === 'GET') ||

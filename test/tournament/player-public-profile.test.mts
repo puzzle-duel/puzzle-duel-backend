@@ -19,6 +19,7 @@ import {
   approvedVisibilityTermsVersion,
   avatarUgcEnabled,
   nextAvatarPublication,
+  customAvatarServed,
   visibilityConsentAccepted,
   detectImage,
   handlePublicProfileCall,
@@ -47,6 +48,9 @@ test('nickname folds Turkish I pairs and rejects reserved or short names', () =>
   assert.equal(validateNickname('\u0430dmin').ok, false);
   assert.equal(validateNickname('puzzle-duel').ok, false);
   assert.equal(validateNickname('adm1n').ok, false);
+  assert.equal(validateNickname('ADMIN').ok, false);
+  assert.equal(validateNickname('Admin').ok, false);
+  assert.equal(validateNickname(`P-${'ab'.repeat(9)}`).ok, false);
   const first = cooldownUntil(0, null, 1_000);
   assert.equal(first, null);
   const active = cooldownUntil(1, 0, 1_000);
@@ -82,8 +86,8 @@ test('leaderboard identity is additive and does not change rank or score', () =>
       },
     ],
     new Map([
-      ['a', { publicId: '11111111-1111-4111-8111-111111111111', nickname: 'Ada', avatarKey: 'avatar_02', hidden: false }],
-      ['b', { publicId: '22222222-2222-4222-8222-222222222222', nickname: 'Bea', avatarKey: 'avatar_03', hidden: true }],
+      ['a', { publicId: '11111111-1111-4111-8111-111111111111', nickname: 'Ada', avatarKey: 'avatar_02', avatarRevision: 1, customAvatar: false, hidden: false }],
+      ['b', { publicId: '22222222-2222-4222-8222-222222222222', nickname: 'Bea', avatarKey: 'avatar_03', avatarRevision: 0, customAvatar: false, hidden: true }],
     ]),
     new Set(['a']),
   );
@@ -172,6 +176,11 @@ test('public profile and avatar uploads stay disabled until explicitly enabled',
     assert.equal(PHOTO_REVIEW_TARGET_MS, 24 * 60 * 60 * 1000);
     assert.equal(visibilityConsentAccepted('terms-v1', null, true), false);
     assert.equal(visibilityConsentAccepted('terms-v1', 'terms-v1', false), true);
+    assert.equal(customAvatarServed({
+      termsVersion: 'terms-v1',
+      avatarKind: 'custom',
+      env: { PZD_PUBLIC_PROFILE_ENABLED: 'true' },
+    }), false);
     assert.equal(nextAvatarPublication({
       objectStatus: 'pending',
       action: 'dismiss',

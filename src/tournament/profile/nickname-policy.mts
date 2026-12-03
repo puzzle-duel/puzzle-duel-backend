@@ -64,6 +64,28 @@ export function nicknameKey(display: string): string {
   return key;
 }
 
+/**
+ * Reserved words also fold ASCII I to i. Turkish nickname keys still keep I/ı.
+ * ADMIN must not survive as admın.
+ */
+export function latinReservedKey(display: string): string {
+  const folded = display.normalize('NFKC')
+    .replaceAll('İ', 'i')
+    .replaceAll('I', 'i')
+    .toLocaleLowerCase('tr-TR')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  let key = '';
+  for (const char of folded) key += LETTER_CONFUSABLES[char] ?? char;
+  return key;
+}
+
+const GENERATED_NICKNAME = /^p-[0-9a-f]{6,18}$/;
+
+export function isGeneratedNickname(key: string): boolean {
+  return GENERATED_NICKNAME.test(key);
+}
+
 /** Separators and digit lookalikes count only for the reserved-name check. */
 export function reservedSkeleton(value: string): string {
   const digits: Record<string, string> = {
@@ -94,7 +116,14 @@ export function validateNickname(raw: unknown): NicknameDecision {
     return { ok: false, code: 'NICKNAME_INVALID' };
   }
   const key = nicknameKey(display);
-  if (key.length < NICKNAME_MIN || RESERVED_SKELETONS.has(reservedSkeleton(key))) {
+  const latin = latinReservedKey(display);
+  if (
+    key.length < NICKNAME_MIN
+    || RESERVED_SKELETONS.has(reservedSkeleton(key))
+    || RESERVED_SKELETONS.has(reservedSkeleton(latin))
+    || isGeneratedNickname(key)
+    || isGeneratedNickname(latin)
+  ) {
     return { ok: false, code: 'NICKNAME_RESERVED' };
   }
   return { ok: true, display, key };
