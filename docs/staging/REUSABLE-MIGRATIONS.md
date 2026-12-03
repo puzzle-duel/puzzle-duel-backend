@@ -6,13 +6,14 @@ This is a **manual, reusable migration workflow**, not an automatic deployment h
 - Runner: `ops/staging/migrations/run.sh`
 - SQL: `migrations/staging/NNNN_description.sql` with paired `NNNN_description.verify.sql`
 - Environment: **pzd-staging-migrations** (separate from `pzd-staging`)
-- Branch: **version/0.0.2** only. Production and `main` are refused.
+- Branch: an exact `version/MAJOR.MINOR.PATCH` ref. `main`, production names, tags, and feature branches are refused. The GitHub environment's custom branch list is a second gate and is not changed by this file.
 - Target: **local PostgreSQL 18 database `pzd_staging` only**.
 
 ## Initial protected-environment provisioning — operator/admin action
 
-The GitHub environment **pzd-staging-migrations** MUST be created and restricted to
-`version/0.0.2`, with required reviewers / no self-approval where available.
+The GitHub environment **pzd-staging-migrations** MUST use custom branch policies
+for exact `version/MAJOR.MINOR.PATCH` names, with required reviewers / no
+self-approval where available. A wildcard or all-branch policy is not acceptable.
 Do not use `pzd-staging` (which may deploy without individual review), and do
 not grant pull requests access. The following **new** environment secrets are
 required: `PZD_MIGRATION_HOST`, `PZD_MIGRATION_USER`,
@@ -67,7 +68,7 @@ staging deployment SSH environment is **not** an authorization substitute.
    This Action creates a complete archive and validates that the archive
    **can be listed**; it cannot claim it was restore-tested.
 3. Open the [Staging DB Migration Action](https://github.com/puzzle-duel/puzzle-duel-backend/actions/workflows/staging-db-migrations.yml)
-   and select `version/0.0.2`, the reviewed migration ID, `plan`,
+   and select the exact release branch that contains the reviewed file, the migration ID, `plan`,
    and leave the confirmation empty. A plan performs **no DB mutation**.
 4. Check the plan and approve a separate run with `apply`, confirmation
    exactly `APPLY pzd_staging NNNN_description`, and required GitHub

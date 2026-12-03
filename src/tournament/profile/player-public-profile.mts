@@ -338,9 +338,8 @@ export async function ensurePublicIdentity(db: ProfileDb, playerId: string): Pro
   await ensureProfile(db, playerId);
 }
 
-export async function backfillPublicIdentities(db: ProfileDb, limit: number): Promise<number> {
-  if (!(await schemaReady(db))) return 0;
-  const bounded = Math.max(0, Math.min(limit, 500));
+async function missingIdentitySourceSql(db: ProfileDb): Promise<string | null> {
+  if (!(await schemaReady(db))) return null;
   const sources: string[] = [];
   const tables = await db.query<{ personal_best: boolean; snapshot: boolean }>(
     `SELECT to_regclass('public.player_personal_best') IS NOT NULL AS personal_best,
@@ -352,14 +351,30 @@ export async function backfillPublicIdentities(db: ProfileDb, limit: number): Pr
   if (tables.rows[0]?.snapshot) {
     sources.push(`SELECT player_id FROM tournament_f2c_rank_snapshot`);
   }
-  if (sources.length === 0) return 0;
-  const missing = await db.query<{ player_id: string }>(
-    `SELECT DISTINCT eligible.player_id
+  if (sources.length === 0) return null;
+  return `SELECT DISTINCT eligible.player_id
      FROM (${sources.join(' UNION ')}) AS eligible
      WHERE NOT EXISTS (
        SELECT 1 FROM player_public_profile AS profile
        WHERE profile.player_id = eligible.player_id
-     )
+     )`;
+}
+
+export async function countMissingPublicIdentities(db: ProfileDb): Promise<number> {
+  const source = await missingIdentitySourceSql(db);
+  if (!source) return 0;
+  const result = await db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM (${source}) AS missing`,
+  );
+  return result.rows[0]?.n ?? 0;
+}
+
+export async function backfillPublicIdentities(db: ProfileDb, limit: number): Promise<number> {
+  const source = await missingIdentitySourceSql(db);
+  if (!source) return 0;
+  const bounded = Math.max(0, Math.min(limit, 500));
+  const missing = await db.query<{ player_id: string }>(
+    `${source}
      LIMIT $1`,
     [bounded],
   );

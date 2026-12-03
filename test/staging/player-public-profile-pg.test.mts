@@ -15,6 +15,7 @@ import {
   EARNED_ON_TIME_SQL,
   earnedCounts,
   backfillPublicIdentities,
+  countMissingPublicIdentities,
   enrichLeaderboardRows,
   PublicProfileError,
   purgePlayerPublicData,
@@ -366,7 +367,10 @@ describePg('public profile migration, purge and earned-count plans', async () =>
     else process.env.PZD_PUBLIC_PROFILE_ENABLED = profileBefore;
     if (ugcBefore === undefined) delete process.env.PZD_AVATAR_UGC_ENABLED;
     else process.env.PZD_AVATAR_UGC_ENABLED = ugcBefore;
+    const missingBefore = await countMissingPublicIdentities(pool);
+    assert.ok(missingBefore >= 1);
     assert.equal(await backfillPublicIdentities(pool, 10), 1);
+    assert.ok(await countMissingPublicIdentities(pool) < missingBefore);
     const resolved = await pool.query<{ public_id: string }>(
       `SELECT public_id::text FROM player_public_profile WHERE player_id = 'historical-player'`,
     );

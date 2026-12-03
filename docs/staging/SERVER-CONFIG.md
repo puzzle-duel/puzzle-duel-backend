@@ -197,12 +197,23 @@ Source only. Do not apply migration `0012_player_public_profile` or set a quaran
 
 ### Owner approval package (not executed)
 
-Do not set these values or apply `0012` until the owner accepts this package. Nothing below was done in the PZD-61 branch.
+Nothing in this package was applied. Flags stay unset and migration `0012` stays unapplied.
 
-Private `staging.env` (mode `0600`, not committed), only after that acceptance:
+Independent read of environment `pzd-staging-migrations` on 2026-12-03: `custom_branch_policies=true`, `protected_branches=false`, allowed branch `version/0.0.2` only, `required_reviewers=false`, `wait_timer_minutes=10`, `can_admins_bypass=true`. `version/0.0.2` and `version/0.0.5` are not protected branches. This change does not edit that environment.
+
+The workflow now accepts only `refs/heads/version/MAJOR.MINOR.PATCH`, then keeps the dedicated environment, pinned migration SSH, `pzd_staging` loopback identity checks, SQL validation, private backup, and exact apply confirmation. `main` and production names are refused. A plan still performs no backup and no SQL.
+
+Initial staging UAT, only after migration apply and a separate owner edit of private `staging.env` (mode `0600`):
 
 ```
 PZD_PUBLIC_PROFILE_ENABLED=true
+```
+
+Leave `PZD_AVATAR_UGC_ENABLED` unset. Leave `PZD_AVATAR_QUARANTINE_DIR` unset. Uploads and photo approval stay `403 AVATAR_UGC_DISABLED`. Rejection and pending-file cleanup stay available. Nickname edits stay `TERMS_REQUIRED` until the owner sets a final `PZD_VISIBILITY_TERMS_VERSION` other than `pzd-61-provisional-visibility-v1`.
+
+Photo UGC, only after the disk inspection below is accepted:
+
+```
 PZD_AVATAR_UGC_ENABLED=true
 PZD_AVATAR_QUARANTINE_DIR=/home/pzd-staging/avatar-quarantine
 PZD_VISIBILITY_TERMS_VERSION=<final wording>
@@ -210,18 +221,56 @@ PZD_MODERATOR_PLAYER_IDS=<internal player ids>
 PZD_SUPPORT_CONTACT=<support email>
 ```
 
-`pzd-61-provisional-visibility-v1` stays rejected. The directory is an operator `mkdir -m 0700` outside `current` and outside any Caddy file root. The app then writes `0600` JPEG files. Creating it is not part of this change.
+The directory is an operator `mkdir -m 0700` outside `current` and outside any Caddy file root.
 
-Migration id: `0012_player_public_profile`. Pair: `migrations/staging/0012_player_public_profile.sql` and `migrations/staging/0012_player_public_profile.verify.sql`. Runner: `.github/workflows/staging-db-migrations.yml` in environment `pzd-staging-migrations`. That runner currently accepts only `refs/heads/version/0.0.2`. This file targets `version/0.0.5`, so plan and apply cannot run until the reviewed pair is on a branch the runner accepts and the runner's ref guard includes that branch. This change does not retarget the runner.
+Migration id: `0012_player_public_profile`. Pair: `migrations/staging/0012_player_public_profile.sql` and `migrations/staging/0012_player_public_profile.verify.sql`.
 
-1. Plan: mode `plan`, confirmation empty. No database write.
-2. Separate apply, after the plan and a restore rehearsal: mode `apply`, confirmation exactly `APPLY pzd_staging 0012_player_public_profile`.
-3. The runner writes a private custom-format backup under `/home/pzd-staging/pzd-staging/backups/db/`, then runs the SQL and verify in one transaction. It does not restart the service or turn a flag on.
+1. Owner adds the exact branch, without removing `version/0.0.2` and without a wildcard: `gh api --method POST repos/puzzle-duel/puzzle-duel-backend/environments/pzd-staging-migrations/deployment-branch-policies -f name=version/0.0.5 -f type=branch`
+2. Re-read with `bash ops/staging/migrations/inspect-release-authorization.sh`. Continue only when `allowed_branches` contains `version/0.0.5` and `exact_release_names=true`.
+3. After this file is on `version/0.0.5`, plan with no confirmation: `gh workflow run staging-db-migrations.yml --ref version/0.0.5 -f migration=0012_player_public_profile -f mode=plan`
+4. Apply is a separate run after that plan and a restore rehearsal: `-f mode=apply -f confirmation='APPLY pzd_staging 0012_player_public_profile'`. The runner writes a private dump under `/home/pzd-staging/pzd-staging/backups/db/`, then runs the SQL and `0012_player_public_profile.verify.sql` in one transaction. It does not restart the service or turn a flag on.
 
-Storage preflight on 2026-12-03: not run. Dispatch needs the workflow on the default branch, and this change does not merge for that. No local staging SSH identity is configured. Disk capacity, free space, inodes, directory permissions and backup coverage are unmeasured. The server was not contacted.
+Historical identity backfill runs on the staging host after `0012`, not from a laptop and not from CI. Plan writes nothing. Apply inserts at most 5000 rows.
+
+```
+PZD_BACKFILL_CONFIRM=historical-public-identity-plan \
+PZD_BACKFILL_PGSERVICE=pzd_staging_migrate \
+PZD_BACKFILL_TARGET=pzd_staging \
+node --experimental-strip-types scripts/pzd61-backfill-public-identities.mts
+```
+
+Apply uses `PZD_BACKFILL_CONFIRM=historical-public-identity` and the same service and target. `PGSERVICEFILE` must already point at the private mode `0600` service file.
+
+Owner disk inspection, read-only, run from an already authorized SSH session. It does not create a directory, read `staging.env`, or print crontab:
+
+```
+python3 -s -c 'import os, shutil
+p="/home/pzd-staging"
+s=os.statvfs(p)
+print("bytes_total", s.f_blocks*s.f_frsize)
+print("bytes_available", s.f_bavail*s.f_frsize)
+print("inodes_total", s.f_files)
+print("inodes_available", s.f_favail)
+print("home_mode", oct(os.stat(p).st_mode & 0o777))
+q=p+"/avatar-quarantine"
+print("proposed_exists", os.path.isdir(q))
+print("proposed_mode", oct(os.stat(q).st_mode & 0o777) if os.path.isdir(q) else "absent")
+b=p+"/pzd-staging/backups/db"
+print("backup_dir_exists", os.path.isdir(b))
+names=[n for n in os.listdir(b) if n.endswith(".dump")] if os.path.isdir(b) else []
+print("backup_dump_count", len(names))
+print("backup_dump_bytes", sum(os.path.getsize(os.path.join(b,n)) for n in names) if names else 0)
+print("backup_checksum_count", sum(1 for n in names if os.path.isfile(os.path.join(b,n+".sha256"))))
+print("restic", shutil.which("restic") is not None)
+print("borg", shutil.which("borg") is not None)
+print("duplicity", shutil.which("duplicity") is not None)'
+```
+
+Storage numbers remain unmeasured. The server was not contacted for this inspection.
 
 ## 9. Change log
 
+- **2026-12-03:** PZD-61 migration workflow accepts exact `version/MAJOR.MINOR.PATCH` refs. The live environment still lists only `version/0.0.2`. No branch was added, no migration was planned or applied, and no flag was set.
 - **2026-12-03:** PZD-61 approval now requires `avatarUgcEnabled` before any publication write. Rejection still deletes the pending object when UGC is off. The storage preflight was not run and the server was not changed. Migration `0012` remains unapplied.
 - **2026-12-03:** PZD-61 photo publication is only the avatar review route. Report resolve rejects `approve_avatar`. Read-only capacity preflight is `.github/workflows/pzd61-avatar-storage-preflight.yml`. It was not dispatched and creates nothing. Proposed directory: `/home/pzd-staging/avatar-quarantine`, mode `0700`, outside the release tree. Free space, inodes and backup remain unmeasured.
 - **2026-12-03:** PZD-61 targeted completion. Pending photos have their own moderator queue. Approval matches object id and revision. Custom bytes require current consent and the UGC flag. Historical backfill is `scripts/pzd61-backfill-public-identities.mts` and was not run. Migration `0012` is still not applied.

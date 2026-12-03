@@ -77,8 +77,12 @@ else
 }
 JSON
 fi
-gh api --method POST "repos/$repo/environments/$environment/deployment-branch-policies" \
-  -f name="version/0.0.2" >/dev/null
+for release_branch in version/0.0.2 version/0.0.5; do
+  [[ "$release_branch" =~ ^version/[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+    fail "Release branch name is not an exact version"
+  gh api --method POST "repos/$repo/environments/$environment/deployment-branch-policies" \
+    -f name="$release_branch" -f type="branch" >/dev/null
+done
 
 if [[ "$solo" == true ]]; then
   gh api "repos/$repo/environments/$environment" \
@@ -93,9 +97,14 @@ else
     --jq '.protection_rules[].type' | grep -Fxq required_reviewers ||
     fail "Required reviewer protection was not confirmed"
 fi
-gh api "repos/$repo/environments/$environment/deployment-branch-policies" \
-  --jq '.branch_policies[].name' | grep -Fxq "version/0.0.2" ||
-  fail "Exact release branch restriction was not confirmed"
+policies="$(gh api "repos/$repo/environments/$environment/deployment-branch-policies" \
+  --jq '.branch_policies[].name')"
+printf '%s\n' "$policies" | grep -Fxq "version/0.0.2" ||
+  fail "version/0.0.2 restriction was not confirmed"
+printf '%s\n' "$policies" | grep -Fxq "version/0.0.5" ||
+  fail "version/0.0.5 restriction was not confirmed"
+printf '%s\n' "$policies" | grep -Eq '[*]|^main$|^master$|^production$|^prod$' &&
+  fail "Broad or production branch policy was created"
 gh api "repos/$repo/environments/$environment" --jq '.deployment_branch_policy.custom_branch_policies' |
   grep -Fxq true || fail "Custom branch restriction is not enabled"
 if [[ "$solo" == false ]]; then
