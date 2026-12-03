@@ -90,7 +90,8 @@ export function visibilityConsentAccepted(
 
 /**
  * reviewDueAtMs is accepted so callers cannot treat the deadline as a publish
- * signal. Only approve_avatar promotes a pending object.
+ * signal. A user report never publishes a photo. Publication is only
+ * resolveAvatarReview for the exact object id and revision.
  */
 export function nextAvatarPublication(input: {
   objectStatus: 'pending' | 'approved' | null;
@@ -100,10 +101,40 @@ export function nextAvatarPublication(input: {
 }): 'pending' | 'approved' | 'removed' {
   void input.reviewDueAtMs;
   void input.nowMs;
-  if (input.action === 'approve_avatar' && input.objectStatus === 'pending') return 'approved';
   if (input.action === 'remove_avatar' && input.objectStatus !== null) return 'removed';
-  if (input.objectStatus === 'approved') return 'approved';
+  if (input.objectStatus === 'approved' && input.action !== 'remove_avatar') return 'approved';
   return 'pending';
+}
+
+/** Public surfaces keep the system nickname and omit chosen showcase without current consent. */
+export function publicConsentProjection(input: {
+  consented: boolean;
+  nickname: string;
+  publicId: string;
+  avatarKind: string;
+  avatarKey: string;
+  termsVersion: string | null;
+  showcase: readonly unknown[];
+  env?: NodeJS.ProcessEnv;
+}): {
+  nickname: string;
+  avatarKey: string;
+  avatarKind: 'bundled' | 'custom';
+  customAvatarPublic: boolean;
+  showcase: readonly unknown[];
+} {
+  const served = input.consented && customAvatarServed({
+    termsVersion: input.termsVersion,
+    avatarKind: input.avatarKind,
+    env: input.env,
+  });
+  return {
+    nickname: input.consented ? input.nickname : systemNickname(input.publicId).display,
+    avatarKey: input.consented ? input.avatarKey : DEFAULT_AVATAR_KEY,
+    avatarKind: served ? 'custom' : 'bundled',
+    customAvatarPublic: served,
+    showcase: input.consented ? input.showcase : [],
+  };
 }
 
 export function customAvatarServed(input: {
@@ -769,16 +800,24 @@ export async function readPublicPlayer(
     approvedVisibilityTermsVersion(),
     false,
   );
-  const served = customAvatarServed({ termsVersion: row.terms_version, avatarKind: row.avatar_kind });
+  const visible = publicConsentProjection({
+    consented,
+    nickname: row.nickname,
+    publicId: row.public_id,
+    avatarKind: row.avatar_kind,
+    avatarKey: row.avatar_key,
+    termsVersion: row.terms_version,
+    showcase,
+  });
   return {
     publicId: row.public_id,
-    nickname: consented ? row.nickname : systemNickname(row.public_id).display,
-    avatarKind: served ? 'custom' as const : 'bundled' as const,
-    avatarKey: row.avatar_key,
-    customAvatarPublic: served,
+    nickname: visible.nickname,
+    avatarKind: visible.avatarKind,
+    avatarKey: visible.avatarKey,
+    customAvatarPublic: visible.customAvatarPublic,
     avatarRevision: row.avatar_revision,
     profileRevision: row.profile_revision,
-    showcase,
+    showcase: visible.showcase,
     tournamentRecords: records,
   };
 }
@@ -1159,15 +1198,21 @@ export async function enrichLeaderboardRows(
         approvedVisibilityTermsVersion(),
         false,
       );
+      const visible = publicConsentProjection({
+        consented,
+        nickname: row.nickname,
+        publicId: row.public_id,
+        avatarKind: row.avatar_kind,
+        avatarKey: row.avatar_key,
+        termsVersion: row.terms_version,
+        showcase: [],
+      });
       identities.set(row.player_id, {
         publicId: row.public_id,
-        nickname: consented ? row.nickname : systemNickname(row.public_id).display,
-        avatarKey: row.avatar_key,
+        nickname: visible.nickname,
+        avatarKey: visible.avatarKey,
         avatarRevision: row.avatar_revision,
-        customAvatar: customAvatarServed({
-          termsVersion: row.terms_version,
-          avatarKind: row.avatar_kind,
-        }),
+        customAvatar: visible.customAvatarPublic,
         hidden: row.moderation_status !== 'clear',
       });
     }
@@ -1266,12 +1311,7 @@ export async function resolveReport(
   if (!isModerator(moderatorId, env)) {
     throw new PublicProfileError(403, 'MODERATION_FORBIDDEN');
   }
-  if (
-    action !== 'dismiss' &&
-    action !== 'hide_profile' &&
-    action !== 'remove_avatar' &&
-    action !== 'approve_avatar'
-  ) {
+  if (action !== 'dismiss' && action !== 'hide_profile' && action !== 'remove_avatar') {
     throw new PublicProfileError(400, 'MALFORMED_REQUEST');
   }
   requireReady(await schemaReady(pool));
@@ -1310,34 +1350,10 @@ export async function resolveReport(
       reviewDueAtMs: row.review_due_at.getTime(),
       nowMs: Date.now(),
     });
-    if (action === 'approve_avatar' && decision !== 'approved') {
-      throw new PublicProfileError(404, 'NOT_FOUND');
-    }
     if (action === 'hide_profile') {
       await client.query(
         `UPDATE player_public_profile
          SET moderation_status = 'hidden',
-             profile_revision = profile_revision + 1,
-             updated_at = clock_timestamp()
-         WHERE player_id = $1`,
-        [target.player_id],
-      );
-    }
-    if (action === 'approve_avatar' && pending) {
-      if (approved) removedKeys.push(approved.object_key);
-      await client.query(
-        `DELETE FROM player_avatar_object WHERE player_id = $1 AND status = 'approved'`,
-        [target.player_id],
-      );
-      await client.query(
-        `UPDATE player_avatar_object SET status = 'approved'
-         WHERE player_id = $1 AND status = 'pending'`,
-        [target.player_id],
-      );
-      await client.query(
-        `UPDATE player_public_profile
-         SET avatar_kind = 'custom',
-             avatar_revision = avatar_revision + 1,
              profile_revision = profile_revision + 1,
              updated_at = clock_timestamp()
          WHERE player_id = $1`,

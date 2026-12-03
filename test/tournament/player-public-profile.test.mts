@@ -19,6 +19,7 @@ import {
   approvedVisibilityTermsVersion,
   avatarUgcEnabled,
   nextAvatarPublication,
+  publicConsentProjection,
   customAvatarServed,
   visibilityConsentAccepted,
   detectImage,
@@ -192,7 +193,27 @@ test('public profile and avatar uploads stay disabled until explicitly enabled',
       action: 'approve_avatar',
       reviewDueAtMs: 0,
       nowMs: PHOTO_REVIEW_TARGET_MS,
-    }), 'approved');
+    }), 'pending');
+    const hidden = publicConsentProjection({
+      consented: false,
+      nickname: 'Ada',
+      publicId: '11111111-1111-4111-8111-111111111111',
+      avatarKind: 'custom',
+      avatarKey: 'avatar_07',
+      termsVersion: 'terms-v1',
+      showcase: [{ badgeId: 'loyalty' }],
+      env: {
+        PZD_PUBLIC_PROFILE_ENABLED: 'true',
+        PZD_AVATAR_UGC_ENABLED: 'true',
+        PZD_VISIBILITY_TERMS_VERSION: 'terms-v1',
+      },
+    });
+    assert.equal(hidden.nickname.startsWith('P-'), true);
+    assert.notEqual(hidden.nickname, 'Ada');
+    assert.equal(hidden.avatarKey, 'avatar_01');
+    assert.equal(hidden.avatarKind, 'bundled');
+    assert.equal(hidden.customAvatarPublic, false);
+    assert.deepEqual(hidden.showcase, []);
     assert.equal(publicProfileEnabled(), false);
     assert.equal(avatarUgcEnabled(), false);
     assert.equal(approvedVisibilityTermsVersion(), null);
@@ -209,6 +230,7 @@ test('public profile and avatar uploads stay disabled until explicitly enabled',
 
 test('guests and non-moderators cannot mutate public profile or resolve reports', async () => {
   const previous = process.env.PZD_PUBLIC_PROFILE_ENABLED;
+  const previousModerators = process.env.PZD_MODERATOR_PLAYER_IDS;
   process.env.PZD_PUBLIC_PROFILE_ENABLED = 'true';
   delete process.env.PZD_MODERATOR_PLAYER_IDS;
   const pool = {
@@ -246,8 +268,28 @@ test('guests and non-moderators cannot mutate public profile or resolve reports'
     });
     assert.equal(moderation.status, 403);
     assert.deepEqual(moderation.body, { error: 'MODERATION_FORBIDDEN' });
+    process.env.PZD_MODERATOR_PLAYER_IDS = 'mod-1';
+    let queried = false;
+    const closed = {
+      async query() {
+        queried = true;
+        throw new Error('legacy approve must not query');
+      },
+    };
+    const legacy = await handlePublicProfileCall({
+      pool: closed as never,
+      playerId: 'mod-1',
+      verified: true,
+      method: 'POST',
+      path: '/v1/moderation/reports/11111111-1111-4111-8111-111111111111/resolve',
+      body: Buffer.from('{"action":"approve_avatar"}'),
+    });
+    assert.equal(legacy.status, 400);
+    assert.deepEqual(legacy.body, { error: 'MALFORMED_REQUEST' });
+    assert.equal(queried, false);
   } finally {
     restoreEnv('PZD_PUBLIC_PROFILE_ENABLED', previous);
+    restoreEnv('PZD_MODERATOR_PLAYER_IDS', previousModerators);
   }
 });
 
