@@ -180,7 +180,19 @@ See `puzzle-duel-client/docs/staging/SERVER-CONFIG.md` on `version/0.0.2`.
 - Provider routes **not mounted**: migrations `0005`/`0006`/`0007` not applied; `PZD_STAGING_GOOGLE_AUDIENCES` missing → challenge returns **404**.
 - Exact owner plan: `docs/staging/PZD-26-GOOGLE-STAGING-READINESS.md`. Do not apply migrations or edit `staging.env` without owner approval.
 
+## 8A. PZD-61 public profile (not deployed)
+
+Source only. Do not apply migration `0012_player_public_profile` or set a quarantine directory without owner approval.
+
+- Routes, account-scoped, exact methods: `GET/PATCH /v1/profile/me/public-settings`, `PUT/DELETE /v1/profile/me/avatar`, `GET /v1/players/{publicId}/profile`, `POST .../reports`, `PUT/DELETE .../block`.
+- Inspector route labels: `public_profile`, `public_profile_avatar`, `public_profile_report`, `public_profile_block`. No public id is logged.
+- Kill switch: `PZD_PUBLIC_PROFILE_ENABLED=false`. Unset means the routes stay on.
+- Gallery quarantine: `PZD_AVATAR_QUARANTINE_DIR` must be an absolute private directory. Unset returns `AVATAR_STORAGE_UNCONFIGURED`. Pending files are not served.
+- Transport origin is unchanged: `https://84-13-66-211.sslip.io`. Issuer remains `https://staging.puzzle-duel.app`.
+
 ## 9. Change log
+
+- **2026-12-03:** PZD-61 public profile source added on `feature/PZD-61-player-public-profile`. Migration not applied. No new paid service.
 
 - **2026-11-25:** PZD-26/27 Google staging readiness inspection; provider schema + audiences still pending owner apply.
 - **2026-11-22:** `version/0.0.1` backend Oracle CD success: SHA `1508771188487802d7e9ec53c22dfb6eece0bdad`, run `45003330165`.
