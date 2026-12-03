@@ -234,6 +234,10 @@ describePg('account-scoped routes enforce staging exact-family', async (t) => {
       headers: { authorization: bearer },
     });
     assert.equal(badges.status, 401);
+    const profile = await fetch(`${base}/v1/profile/me/public-settings`, {
+      headers: { authorization: bearer },
+    });
+    assert.equal(profile.status, 401);
     const report = await fetch(`${base}/v1/diagnostics/reports`, {
       method: 'POST',
       headers: {
@@ -247,6 +251,38 @@ describePg('account-scoped routes enforce staging exact-family', async (t) => {
       `UPDATE public.pzd_guest_families SET revoked_at=NULL WHERE family_id=$1`,
       [familyId],
     );
+  });
+
+  await t.test('guest token cannot bypass into public settings or avatar', async () => {
+    const previous = process.env.PZD_PUBLIC_PROFILE_ENABLED;
+    process.env.PZD_PUBLIC_PROFILE_ENABLED = 'true';
+    await pool.query(
+      `UPDATE public.pzd_guest_accounts SET account_class='guest' WHERE player_id=$1`,
+      [playerId],
+    );
+    try {
+      const bearer = mintStagingAccess({
+        privateKey: pair.privateKey, kid, sub: playerId,
+        accountType: 'guest', familyId, now,
+      });
+      const settings = await fetch(`${base}/v1/profile/me/public-settings`, {
+        headers: { authorization: bearer },
+      });
+      assert.equal(settings.status, 403);
+      const avatar = await fetch(`${base}/v1/profile/me/avatar`, {
+        method: 'PUT',
+        headers: { authorization: bearer, 'content-type': 'application/octet-stream' },
+        body: Buffer.from([0xff, 0xd8, 0xff, 0x00]),
+      });
+      assert.equal(avatar.status, 403);
+    } finally {
+      await pool.query(
+        `UPDATE public.pzd_guest_accounts SET account_class='verified' WHERE player_id=$1`,
+        [playerId],
+      );
+      if (previous === undefined) delete process.env.PZD_PUBLIC_PROFILE_ENABLED;
+      else process.env.PZD_PUBLIC_PROFILE_ENABLED = previous;
+    }
   });
 
   await t.test('expired refresh tip rejects account-scoped badges', async () => {

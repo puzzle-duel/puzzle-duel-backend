@@ -129,6 +129,14 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
     diagnosticRoute('/v1/profile/me/personal-records/practice/sync'),
     'profile_personal_records',
   );
+  assert.equal(diagnosticRoute('/v1/profile/me/public-settings'), 'public_profile');
+  assert.equal(
+    diagnosticRoute('/v1/players/11111111-1111-4111-8111-111111111111/profile'),
+    'public_profile',
+  );
+  for (const route of ['public_profile', 'public_profile_avatar', 'public_profile_report', 'public_profile_block']) {
+    assert.match(inspectorAllowlist, new RegExp(`\\b${route}\\b`));
+  }
   assert.equal(safeDiagnosticErrorCode('BADGE_SYNC_FAILED'), 'BADGE_SYNC_FAILED');
   assert.equal(safeDiagnosticErrorCode('BATCH_TOO_LARGE'), 'BATCH_TOO_LARGE');
   assert.equal(safeDiagnosticErrorCode('SCHEMA_NOT_READY'), 'SCHEMA_NOT_READY');

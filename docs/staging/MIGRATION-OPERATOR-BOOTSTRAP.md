@@ -17,7 +17,7 @@ bash ops/staging/migrations/setup-github-environment.sh OTHER_REVIEWER_GITHUB_LO
 
 The script creates `pzd-staging-migrations` with **required reviewers**, **prevent_self_review=true**, and an **exact `version/0.0.2` deployment branch policy**. It refuses if the environment already exists, if you are the reviewer, the branch policy cannot be verified, or permissions are insufficient. It generates a new SSH key `~/.ssh/pzd-staging-migrations` if absent and uploads the private key and pinned known-host entry as **environment secrets**, not as repository secrets. It never prints the key.
 
-**GitHub admin warning:** If the environment already exists, review it through [GitHub Environments](https://github.com/puzzle-duel/puzzle-duel-backend/settings/environments); do not overwrite existing protection rules blindly. If GitHub denies required reviewers under your repository plan, stop; do not replace them with self-approval. The deployment workflow contains an independent hard `version/0.0.2` branch check, but that is not a substitute for deployment review.
+**GitHub admin warning:** If the environment already exists, review it through [GitHub Environments](https://github.com/puzzle-duel/puzzle-duel-backend/settings/environments); do not overwrite existing protection rules blindly. If GitHub denies required reviewers under your repository plan, stop; do not replace them with self-approval. The migration workflow accepts only `refs/heads/version/MAJOR.MINOR.PATCH` and still refuses `main` and production names. That check is not a substitute for the environment's exact branch list.
 
 ## Single-admin alternative (one GitHub user)
 
