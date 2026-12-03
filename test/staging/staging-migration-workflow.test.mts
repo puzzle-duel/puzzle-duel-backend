@@ -15,7 +15,10 @@ test('reusable staging migration runner is valid bash and manual-only', () => {
   assert.doesNotMatch(workflow, /^\s+push:/m);
   assert.doesNotMatch(workflow, /^\s+pull_request:/m);
   assert.match(workflow, /environment: pzd-staging-migrations/);
-  assert.match(workflow, /github\.ref == 'refs\/heads\/version\/0\.0\.2'/);
+  assert.match(workflow, /startsWith\(github\.ref, 'refs\/heads\/version\/'\)/);
+  assert.match(workflow, /refs\/heads\/version\/\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$/);
+  assert.match(workflow, /Production and main refs are refused/);
+  assert.doesNotMatch(workflow, /github\.ref == 'refs\/heads\/version\/0\.0\.2'/);
   assert.match(workflow, /APPLY pzd_staging \$MIGRATION/);
   assert.match(workflow, /StrictHostKeyChecking=yes/);
   assert.match(workflow, /permissions:\n  contents: read/);
