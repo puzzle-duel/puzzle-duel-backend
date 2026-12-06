@@ -9,6 +9,9 @@ BEGIN
   IF to_regclass('public.player_progression_award') IS NULL THEN
     RAISE EXCEPTION 'VERIFY_FAIL: player_progression_award missing';
   END IF;
+  IF to_regclass('public.player_progression_live_recovery') IS NULL THEN
+    RAISE EXCEPTION 'VERIFY_FAIL: player_progression_live_recovery missing';
+  END IF;
 
   IF NOT EXISTS (
     SELECT 1
@@ -33,6 +36,23 @@ BEGIN
     RAISE EXCEPTION 'VERIFY_FAIL: player_progression_award PK must be (source_type, source_id), got %', pk_cols;
   END IF;
 
+  -- Immutable receipt columns required.
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'player_progression_award'
+      AND column_name = 'previous_level'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'player_progression_award'
+      AND column_name = 'awarded_total_xp'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'player_progression_award'
+      AND column_name = 'awarded_revision'
+  ) THEN
+    RAISE EXCEPTION 'VERIFY_FAIL: immutable receipt columns missing';
+  END IF;
+
   IF NOT has_table_privilege('pzd_app_runtime', 'public.player_progression', 'SELECT')
      OR NOT has_table_privilege('pzd_app_runtime', 'public.player_progression', 'INSERT')
      OR NOT has_table_privilege('pzd_app_runtime', 'public.player_progression', 'UPDATE')
@@ -44,6 +64,21 @@ BEGIN
      OR NOT has_table_privilege('pzd_app_runtime', 'public.player_progression_award', 'INSERT')
   THEN
     RAISE EXCEPTION 'VERIFY_FAIL: player_progression_award grants';
+  END IF;
+
+  -- Append-only: runtime must NOT have UPDATE/DELETE on awards.
+  IF has_table_privilege('pzd_app_runtime', 'public.player_progression_award', 'UPDATE')
+     OR has_table_privilege('pzd_app_runtime', 'public.player_progression_award', 'DELETE')
+  THEN
+    RAISE EXCEPTION 'VERIFY_FAIL: player_progression_award must be append-only for runtime';
+  END IF;
+
+  IF NOT has_table_privilege('pzd_app_runtime', 'public.player_progression_live_recovery', 'SELECT')
+     OR NOT has_table_privilege('pzd_app_runtime', 'public.player_progression_live_recovery', 'INSERT')
+     OR NOT has_table_privilege('pzd_app_runtime', 'public.player_progression_live_recovery', 'UPDATE')
+     OR NOT has_table_privilege('pzd_app_runtime', 'public.player_progression_live_recovery', 'DELETE')
+  THEN
+    RAISE EXCEPTION 'VERIFY_FAIL: player_progression_live_recovery grants';
   END IF;
 END;
 $verify$;

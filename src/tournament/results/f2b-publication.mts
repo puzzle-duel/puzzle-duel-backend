@@ -48,6 +48,7 @@ import {
 } from './player-personal-records.mts';
 import { onTournamentSeriesCompleted } from '../badges/badge-evaluators.mts';
 import { awardOfficialSeriesXp } from '../progression/progression-awards.mts';
+import { enqueueOfficialSeriesLiveRecovery } from '../progression/progression-live-recovery.mts';
 
 export const F2B_PROVENANCE_KEY_MIN_LENGTH = 32;
 
@@ -939,15 +940,34 @@ export class F2BPublicationService {
           // Badge evaluation must not fail an already-committed publication.
           // Observability: callers can reconcile via practice/tournament sync.
         }
+        // Durable live recovery: enqueue first so process crash after commit
+        // still recovers XP. Award failure must never fail F2-B.
+        await enqueueOfficialSeriesLiveRecovery(
+          this.#pool,
+          result.seriesId,
+          result.playerId,
+          result.completedAtMs,
+        );
         try {
-          await awardOfficialSeriesXp(
+          const xp = await awardOfficialSeriesXp(
             this.#pool,
             result.playerId,
             result.seriesId,
-            { awardedAtMs: result.completedAtMs },
+            {
+              awardedAtMs: result.completedAtMs,
+              alreadyTrustedPublication: true,
+              provenanceKey: this.#key,
+            },
           );
+          if (xp?.granted || xp?.duplicatePrevented) {
+            await this.#pool.query(
+              `DELETE FROM player_progression_live_recovery WHERE series_id = $1::uuid`,
+              [result.seriesId],
+            ).catch(() => undefined);
+          }
         } catch {
           // XP award must not fail an already-committed publication.
+          // Live recovery loop drains the queued series_id.
         }
       }
       return result;

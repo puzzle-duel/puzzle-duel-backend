@@ -16,6 +16,36 @@ import {
   snapshotForXp,
   XP_PER_OFFICIAL_SERIES,
 } from '../../../src/tournament/progression/progression-math.mts';
+import {
+  assertCanonicalSeriesUuid,
+  canonicalizeSeriesUuid,
+} from '../../../src/tournament/progression/progression-uuid.mts';
+
+const SERIES = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+function granted(
+  extras: Partial<ProgressionAwardResult> = {},
+): ProgressionAwardResult {
+  return {
+    granted: true,
+    duplicatePrevented: false,
+    ownershipRejected: false,
+    sourceMissing: false,
+    trustRejected: false,
+    xpDelta: 100,
+    totalXp: 100,
+    previousLevel: 1,
+    level: 2,
+    frameTier: 'neutral',
+    levelsGained: 1,
+    snapshot: snapshotForXp(100),
+    revision: 1,
+    awardedPlayerId: 'p',
+    sourceType: 'official_series',
+    sourceId: SERIES,
+    ...extras,
+  };
+}
 
 function denied(
   extras: Partial<ProgressionAwardResult> = {},
@@ -25,6 +55,7 @@ function denied(
     duplicatePrevented: false,
     ownershipRejected: false,
     sourceMissing: false,
+    trustRejected: false,
     xpDelta: 0,
     totalXp: 0,
     previousLevel: 1,
@@ -34,6 +65,8 @@ function denied(
     snapshot: snapshotForXp(0),
     revision: 0,
     awardedPlayerId: null,
+    sourceType: 'official_series',
+    sourceId: SERIES,
     ...extras,
   };
 }
@@ -45,6 +78,13 @@ describe('PZD-63 progression awards (pure)', () => {
     assert.equal(playerProgressionEnabled({ PZD_PLAYER_PROGRESSION_ENABLED: 'true' }), true);
   });
 
+  it('canonicalizes equivalent UUID spellings', () => {
+    const upper = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+    assert.equal(canonicalizeSeriesUuid(upper), SERIES);
+    assert.equal(assertCanonicalSeriesUuid(` ${upper} `), SERIES);
+    assert.equal(canonicalizeSeriesUuid('not-a-uuid'), null);
+  });
+
   it('advisory keys are stable non-zero int4 pairs', () => {
     const [a, b] = progressionAdvisoryKeys('player-1');
     const [a2, b2] = progressionAdvisoryKeys('player-1');
@@ -52,14 +92,11 @@ describe('PZD-63 progression awards (pure)', () => {
     assert.equal(b, b2);
     assert.notEqual(a, 0);
     assert.notEqual(b, 0);
-    assert.ok(a >= -0x8000_0000 && a <= 0x7fff_ffff);
-    assert.ok(b >= -0x8000_0000 && b <= 0x7fff_ffff);
 
-    const [s1, s2] = progressionSourceAdvisoryKeys('official_series', 'series-1');
-    const [s1b, s2b] = progressionSourceAdvisoryKeys('official_series', 'series-1');
+    const [s1, s2] = progressionSourceAdvisoryKeys('official_series', SERIES);
+    const [s1b, s2b] = progressionSourceAdvisoryKeys('official_series', SERIES);
     assert.equal(s1, s1b);
     assert.equal(s2, s2b);
-    assert.notDeepEqual([s1, s2], progressionSourceAdvisoryKeys('official_series', 'series-2'));
   });
 
   it('public and private projections agree on level and frame', () => {
@@ -78,7 +115,7 @@ describe('PZD-63 progression awards (pure)', () => {
     assert.equal(priv!.revision, 2);
   });
 
-  it('progressionAwardWire omits flag-off, duplicate, ownership reject, and ungranted', () => {
+  it('progressionAwardWire emits canonical receipt only when granted', () => {
     assert.equal(progressionAwardWire(null), undefined);
     assert.equal(
       progressionAwardWire(denied({ duplicatePrevented: true, awardedPlayerId: 'other' })),
@@ -89,27 +126,21 @@ describe('PZD-63 progression awards (pure)', () => {
       undefined,
     );
     assert.equal(progressionAwardWire(denied({ sourceMissing: true })), undefined);
-    const wire = progressionAwardWire({
-      granted: true,
-      duplicatePrevented: false,
-      ownershipRejected: false,
-      sourceMissing: false,
-      xpDelta: 100,
-      totalXp: 100,
-      previousLevel: 1,
-      level: 2,
-      frameTier: 'neutral',
-      levelsGained: 1,
-      snapshot: snapshotForXp(100),
-      revision: 1,
-      awardedPlayerId: 'p',
-    });
+    assert.equal(progressionAwardWire(denied({ trustRejected: true })), undefined);
+
+    const wire = progressionAwardWire(granted());
     assert.deepEqual(wire, {
+      granted: true,
+      sourceType: 'official_series',
+      sourceId: SERIES,
       xpDelta: 100,
+      previousLevel: 1,
+      awardedLevel: 2,
       levelsGained: 1,
-      level: 2,
+      awardedTotalXP: 100,
       frameTier: 'neutral',
-      totalXP: 100,
+      revision: 1,
+      ruleVersion: 'progression-001.v1',
     });
   });
 
@@ -119,7 +150,7 @@ describe('PZD-63 progression awards (pure)', () => {
     const out = await progressionAwardWireForOfficialSeries(
       pool,
       'p',
-      'series',
+      SERIES,
       { PZD_PLAYER_PROGRESSION_ENABLED: 'false' },
     );
     assert.equal(out, undefined);

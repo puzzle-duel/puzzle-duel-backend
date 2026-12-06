@@ -1635,3 +1635,127 @@ describe('PZD-41 F2-B atomic six-game publication', () => {
     assert.notEqual(fence.rows[0].status, 'COMPLETED');
   });
 });
+
+describe('PZD-63 XP on trusted F2-B publication', () => {
+  const progressionRoot = join(__dirname, '../../..');
+
+  async function ensureProgressionSchema(): Promise<void> {
+    const db = await pool.query<{ current_database: string }>('SELECT current_database()');
+    const dbName = db.rows[0]!.current_database;
+    const escaped = dbName.replace(/'/g, "''");
+    const sql = readFileSync(
+      join(progressionRoot, 'migrations/staging/0014_player_progression.sql'),
+      'utf8',
+    ).replace(/current_database\(\) <> 'pzd_staging'/g, `current_database() <> '${escaped}'`);
+    const ddlOnly = sql.replace(/\nREVOKE ALL[\s\S]*$/m, '\n');
+    await pool.query(ddlOnly);
+  }
+
+  it('awards immutable XP receipt after trusted publish and survives award failure via live recovery', async () => {
+    const { awardOfficialSeriesXp, progressionAwardWireForOfficialSeries } = await import(
+      '../../../src/tournament/progression/progression-awards.mts'
+    );
+    const { runOfficialSeriesLiveRecoveryBatch } = await import(
+      '../../../src/tournament/progression/progression-live-recovery.mts'
+    );
+    await ensureProgressionSchema();
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
+
+    const row = await seed({ completesSeries: true });
+    const published = publishedScores(
+      await service().publish({
+        seriesId: row.seriesId,
+        playerId: row.playerId,
+        writerGeneration: row.writerGeneration,
+        commandIdempotencyKey: `cmd-xp-${row.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(published.outcome, 'published');
+
+    const xpRow = await pool.query<{ xp: string }>(
+      `SELECT xp::text FROM player_progression WHERE player_id=$1`,
+      [row.playerId],
+    );
+    assert.equal(Number(xpRow.rows[0]?.xp ?? 0), 100);
+
+    const receipt = await progressionAwardWireForOfficialSeries(
+      pool,
+      row.playerId,
+      row.seriesId,
+      process.env,
+    );
+    assert.ok(receipt);
+    assert.equal(receipt!.granted, true);
+    assert.equal(receipt!.xpDelta, 100);
+    assert.equal(receipt!.awardedTotalXP, 100);
+    assert.equal(receipt!.sourceType, 'official_series');
+    assert.equal(receipt!.sourceId, row.seriesId.toLowerCase());
+
+    // Simulate later XP then prove historical receipt is immutable.
+    await pool.query(
+      `UPDATE player_progression SET xp = xp + 400 WHERE player_id=$1`,
+      [row.playerId],
+    );
+    const again = await progressionAwardWireForOfficialSeries(
+      pool,
+      row.playerId,
+      row.seriesId,
+      process.env,
+    );
+    assert.equal(again!.awardedTotalXP, 100);
+    assert.equal(again!.previousLevel, receipt!.previousLevel);
+
+    // Crash recovery: delete award+projection, re-enqueue via failed award path,
+    // then drain with trusted provenance key.
+    await pool.query(
+      `DELETE FROM player_progression_award WHERE source_id=$1`,
+      [row.seriesId.toLowerCase()],
+    );
+    await pool.query(`DELETE FROM player_progression WHERE player_id=$1`, [row.playerId]);
+    await pool.query(
+      `INSERT INTO player_progression_live_recovery
+         (series_id, player_id, completed_at_ms, attempts, next_attempt_at_ms,
+          last_outcome, created_at_ms, updated_at_ms)
+       VALUES ($1::uuid,$2,$3,0,$3,'enqueued',$3,$3)
+       ON CONFLICT (series_id) DO UPDATE SET next_attempt_at_ms=EXCLUDED.next_attempt_at_ms`,
+      [row.seriesId, row.playerId, Date.now()],
+    );
+    const recovered = await runOfficialSeriesLiveRecoveryBatch(pool, {
+      provenanceKey: KEY,
+      env: { ...process.env, PZD_PLAYER_PROGRESSION_ENABLED: 'true' },
+    });
+    assert.ok(recovered.granted + recovered.duplicates >= 1);
+    const restored = await awardOfficialSeriesXp(pool, row.playerId, row.seriesId, {
+      env: { ...process.env, PZD_PLAYER_PROGRESSION_ENABLED: 'true' },
+      provenanceKey: KEY,
+    });
+    assert.equal(restored?.duplicatePrevented || restored?.granted, true);
+    const finalXp = await pool.query<{ xp: string }>(
+      `SELECT xp::text FROM player_progression WHERE player_id=$1`,
+      [row.playerId],
+    );
+    assert.equal(Number(finalXp.rows[0]?.xp ?? 0), 100);
+  });
+
+  it('does not fail F2-B publication when XP award throws', async () => {
+    await ensureProgressionSchema();
+    // Drop award table mid-flight simulation: publish still succeeds.
+    await pool.query('DROP TABLE IF EXISTS public.player_progression_award CASCADE');
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
+    const row = await seed({ completesSeries: true });
+    const published = publishedScores(
+      await service().publish({
+        seriesId: row.seriesId,
+        playerId: row.playerId,
+        writerGeneration: row.writerGeneration,
+        commandIdempotencyKey: `cmd-xp-failsoft-${row.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(published.outcome, 'published');
+    assert.equal((await counts(row.seriesId)).completion, 1);
+    // Restore schema for subsequent suites sharing the pool.
+    await ensureProgressionSchema();
+  });
+});

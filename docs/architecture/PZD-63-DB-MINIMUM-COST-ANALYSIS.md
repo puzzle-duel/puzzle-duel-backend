@@ -36,19 +36,22 @@ client-reported events, token refresh.
 | Table | Role |
 | --- | --- |
 | `player_progression` | `player_id` PK TEXT, `xp BIGINT CHECK (xp >= 0)`, `rule_version TEXT`, `revision BIGINT`, timestamps |
-| `player_progression_award` | **Global** PK `(source_type, source_id)`; `player_id` + `rule_version` stored for recipient/audit only |
+| `player_progression_award` | **Global** PK `(source_type, source_id)`; immutable receipt columns (`previous_level`, `awarded_level`, `levels_gained`, `awarded_total_xp`, `awarded_revision`, `frame_tier`) + `player_id`/`rule_version` audit |
+| `player_progression_live_recovery` | Durable live crash/failure queue (UUID PK `series_id`); distinct from historical backfill |
 
-**Global source uniqueness:** the same canonical official series cannot mint XP twice even if `player_id` remaps (account link) or `rule_version` changes. Official grants verify `tournament_daily_series_completion.player_id` in the award transaction.
+**Global source uniqueness:** the same canonical official series cannot mint XP twice even if `player_id` remaps (account link) or `rule_version` changes. Official grants require trusted F2-B publication eligibility (`authorizePublishedSeries` / post-publish trust) — completion row alone is insufficient.
 A future `progression-002` rule change must not mint a second +100 for the same
 `series_id`; reconciliation and backfill remain idempotent on source identity.
+
+**Immutable receipt cost (minimum persistence for P1-02):** +5 integers + frame_tier TEXT per award (~40 B/row). Avoids history scan / cumulative recompute on GET /results. Chosen over recomputing `totalXp - xpDelta` which drifts after later awards.
 
 | Aspect | Assessment |
 | --- | --- |
 | Writes | One ledger insert + one projection upsert per **new** eligible series; duplicates no-op |
-| Reads | O(1) projection join on public/leaderboard enrichment; level/frame derived in pure math |
-| Crash recovery | Bounded reconcile from completions LEFT JOIN awards |
+| Reads | O(1) projection join on public/leaderboard enrichment; level/frame derived in pure math; results award wire reads immutable receipt |
+| Crash recovery | Enqueue live recovery on F2-B commit + bounded runtime drain with backoff; historical backfill remains separate owner-gated helper |
 | Ranking txn | Must not couple XP to competitive score publication |
-| Infra | No Redis/CDN/new paid service; no binary photo storage |
+| Infra | No Redis/CDN/new paid service / microservice; tick embeds in existing staging runtime |
 
 ### C — Persist level/frame columns as authority
 

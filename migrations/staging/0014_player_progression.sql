@@ -6,7 +6,13 @@
 -- Exactly-once: PRIMARY KEY (source_type, source_id) is GLOBAL. The same canonical
 -- official series cannot mint XP twice even if player_id or rule_version changes
 -- (account link / identity remap / rule bump). Award recipient must match
--- tournament_daily_series_completion.player_id at grant time.
+-- trusted F2-B publication ownership at grant time.
+--
+-- Immutable receipt columns capture level/XP/revision at grant time so historical
+-- results GET payloads never recompute from later cumulative XP.
+--
+-- Live recovery queue is separate from historical backfill: crash/failure after
+-- F2-B commit enqueues here; a bounded runtime loop drains it with backoff.
 DO $guard$
 BEGIN
   IF current_database() <> 'pzd_staging' THEN
@@ -35,9 +41,16 @@ CREATE TABLE IF NOT EXISTS public.player_progression_award (
   player_id TEXT NOT NULL,
   rule_version TEXT NOT NULL,
   xp_delta INTEGER NOT NULL CHECK (xp_delta > 0 AND xp_delta <= 100000),
+  -- Immutable historical receipt (never recomputed from later cumulative XP).
+  previous_level INTEGER NOT NULL CHECK (previous_level >= 1),
+  awarded_level INTEGER NOT NULL CHECK (awarded_level >= 1),
+  levels_gained INTEGER NOT NULL CHECK (levels_gained >= 0),
+  awarded_total_xp BIGINT NOT NULL CHECK (awarded_total_xp >= 0),
+  awarded_revision BIGINT NOT NULL CHECK (awarded_revision >= 1),
+  frame_tier TEXT NOT NULL,
   awarded_at_ms BIGINT NOT NULL,
   provenance TEXT NOT NULL
-    CHECK (provenance IN ('server_award', 'reconcile', 'backfill')),
+    CHECK (provenance IN ('server_award', 'reconcile', 'backfill', 'live_recovery')),
   -- Global uniqueness on canonical source identity (not player_id, not rule_version).
   PRIMARY KEY (source_type, source_id),
   CONSTRAINT player_progression_award_source_type_nonempty
@@ -47,11 +60,17 @@ CREATE TABLE IF NOT EXISTS public.player_progression_award (
   CONSTRAINT player_progression_award_rule_version_nonempty
     CHECK (char_length(rule_version) BETWEEN 1 AND 64),
   CONSTRAINT player_progression_award_player_id_nonempty
-    CHECK (char_length(player_id) BETWEEN 1 AND 128)
+    CHECK (char_length(player_id) BETWEEN 1 AND 128),
+  CONSTRAINT player_progression_award_frame_tier_nonempty
+    CHECK (char_length(frame_tier) BETWEEN 1 AND 32),
+  CONSTRAINT player_progression_award_level_order
+    CHECK (awarded_level >= previous_level),
+  CONSTRAINT player_progression_award_levels_gained_match
+    CHECK (levels_gained = awarded_level - previous_level)
 );
 
 COMMENT ON TABLE public.player_progression_award IS
-  'PZD-63 exactly-once XP ledger. PK (source_type, source_id) is global; official_series source_id = series_id UUID text.';
+  'PZD-63 exactly-once XP ledger. PK (source_type, source_id) is global; official_series source_id = canonical lowercase series UUID. Receipt fields are immutable.';
 
 CREATE INDEX IF NOT EXISTS player_progression_award_player_awarded_idx
   ON public.player_progression_award (player_id, awarded_at_ms DESC);
@@ -59,12 +78,37 @@ CREATE INDEX IF NOT EXISTS player_progression_award_player_awarded_idx
 CREATE INDEX IF NOT EXISTS player_progression_award_source_type_idx
   ON public.player_progression_award (source_type, awarded_at_ms DESC);
 
+-- Durable live recovery queue (not historical backfill).
+CREATE TABLE IF NOT EXISTS public.player_progression_live_recovery (
+  series_id UUID PRIMARY KEY,
+  player_id TEXT NOT NULL,
+  completed_at_ms BIGINT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  next_attempt_at_ms BIGINT NOT NULL,
+  last_outcome TEXT,
+  created_at_ms BIGINT NOT NULL,
+  updated_at_ms BIGINT NOT NULL,
+  CONSTRAINT player_progression_live_recovery_player_nonempty
+    CHECK (char_length(player_id) BETWEEN 1 AND 128),
+  CONSTRAINT player_progression_live_recovery_outcome_len
+    CHECK (last_outcome IS NULL OR char_length(last_outcome) BETWEEN 1 AND 64)
+);
+
+COMMENT ON TABLE public.player_progression_live_recovery IS
+  'PZD-63 bounded live XP recovery after F2-B commit crash/failure. Distinct from historical backfill.';
+
+CREATE INDEX IF NOT EXISTS player_progression_live_recovery_due_idx
+  ON public.player_progression_live_recovery (next_attempt_at_ms ASC, attempts ASC);
+
 REVOKE ALL ON public.player_progression FROM PUBLIC;
 REVOKE ALL ON public.player_progression_award FROM PUBLIC;
+REVOKE ALL ON public.player_progression_live_recovery FROM PUBLIC;
 
 REVOKE ALL ON public.player_progression FROM pzd_app_runtime;
 REVOKE ALL ON public.player_progression_award FROM pzd_app_runtime;
+REVOKE ALL ON public.player_progression_live_recovery FROM pzd_app_runtime;
 
 GRANT SELECT, INSERT, UPDATE ON public.player_progression TO pzd_app_runtime;
 -- Awards are append-only; no UPDATE/DELETE for runtime.
 GRANT SELECT, INSERT ON public.player_progression_award TO pzd_app_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.player_progression_live_recovery TO pzd_app_runtime;

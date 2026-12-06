@@ -7,16 +7,18 @@ explicit owner approval on Jira PZD-63.
 
 - DDL: `migrations/staging/0014_player_progression.sql`
 - Verify: `migrations/staging/0014_player_progression.verify.sql`
-  (asserts PK is exactly `(source_type, source_id)`)
+  (asserts **global** PK is exactly `(source_type, source_id)`; immutable receipt
+  columns; append-only award grants; live recovery table grants)
 - Runtime: `PZD_PLAYER_PROGRESSION_ENABLED` (default **OFF** — schema alone does not award)
-- Exactly-once: global source uniqueness + F2-B ownership check in the award TX
-- Backfill: `backfillOfficialSeriesXpBatch` in `progression-reconcile.mts` (callable; never auto-run on deploy)
+- Exactly-once: global source uniqueness + trusted F2-B eligibility in the award TX
+- Live recovery: `player_progression_live_recovery` + staging runtime drain loop
+- Historical backfill: `backfillOfficialSeriesXpBatch` (callable; never auto-run on deploy)
 
 ## Preconditions
 
 1. Owner storage-plan gate recorded in `docs/DEVELOPMENT-HISTORY.md` (client repo ledger).
 2. Staging backup / rollback window confirmed.
-3. CI green on feature branch SHA including progression tests.
+3. CI green on feature branch SHA including progression PG tests (**SKIP=0**).
 4. No competitive score, badge, or consent regression from this change.
 
 ## Apply (authorized Actions only — **NOT_RUN** until approval)
@@ -24,7 +26,10 @@ explicit owner approval on Jira PZD-63.
 1. Run verify twin on a staging clone or owner-approved maintenance window.
 2. Apply `0014_player_progression.sql` via authorized pipeline (not manual SSH unless runbook says so).
 3. Run `0014_player_progression.verify.sql`.
-4. Confirm `pzd_app_runtime` grants: projection `SELECT/INSERT/UPDATE`, awards `SELECT/INSERT` only.
+4. Confirm `pzd_app_runtime` grants:
+   - projection `SELECT/INSERT/UPDATE`
+   - awards `SELECT/INSERT` only (no UPDATE/DELETE)
+   - live recovery `SELECT/INSERT/UPDATE/DELETE`
 
 ## Rollback guidance
 
@@ -32,35 +37,47 @@ explicit owner approval on Jira PZD-63.
 2. Drop tables only if owner approves data loss:
 
 ```sql
+DROP TABLE IF EXISTS public.player_progression_live_recovery;
 DROP TABLE IF EXISTS public.player_progression_award;
 DROP TABLE IF EXISTS public.player_progression;
 ```
 
-3. Old clients ignore missing `progression` fields.
+3. Old clients ignore missing `progression` / `progressionAward` fields.
 
 ## Historical backfill (separate gate — **NOT TO RUN LIVE**)
 
 1. Enable flag on a maintenance window only after DDL verify PASS.
-2. Call `backfillOfficialSeriesXpBatch(pool, { limit: 100 })` in bounded loops until `scanned=0`.
-3. Monitor `granted`, `duplicates`, `failed` in operator logs.
+2. Call `backfillOfficialSeriesXpBatch(pool, { limit: 100, provenanceKey })` in bounded loops until `scanned=0`.
+3. Monitor `granted`, `duplicates`, `failed`, `trustRejected` in operator logs.
 4. Use `provenance = 'backfill'` rows in `player_progression_award` for audit.
 5. Disable flag again if rolling back runtime activation.
 
-## Reconcile (crash recovery)
+## Live recovery (distinct from backfill)
+
+- F2-B post-commit enqueues `player_progression_live_recovery` then attempts award.
+- Staging runtime `startOfficialSeriesLiveRecoveryLoop` drains due rows with backoff
+  (failed items cannot starve newer work).
+- Each drain reuses trusted `authorizePublishedSeries` eligibility.
+- XP failures never fail F2-B publication.
+
+## Reconcile (operator helper — not automatic recovery)
 
 - `reconcileMissingOfficialSeriesAwards` — bounded LEFT JOIN from
   `tournament_daily_series_completion` to missing `official_series` awards.
-- Safe to re-run; idempotent with gameplay awards.
+- Requires `provenanceKey`; safe to re-run; idempotent with gameplay awards.
 
 ## Verification checklist
 
 | Check | Method |
 | --- | --- |
 | Tables exist | verify SQL |
-| PK `(player_id, source_type, source_id)` | verify SQL |
+| Global PK `(source_type, source_id)` | verify SQL |
+| Immutable receipt columns | verify SQL |
+| Append-only awards for runtime | verify SQL + negative PG test |
 | Flag OFF → no XP writes | unit + staging smoke |
-| H1 completion → post-commit award fail-soft | integration / UAT |
-| Duplicate series → single +100 XP | `progression-awards-pg.test.mts` |
+| Trusted F2-B publish → award fail-soft | `f2b-publication.test.mts` PZD-63 suite |
+| Duplicate / remap / UUID case → single +100 XP | `progression-awards-pg.test.mts` |
+| Live recovery drain | PG + F2-B XP suite |
 | Public profile omit progression without consent | profile tests / UAT |
 
 ## UAT

@@ -95,13 +95,23 @@ Preferred minimum-cost shape (see
    The same canonical official series cannot mint XP twice even if `player_id` or
    `rule_version` changes (account link / identity remap / rule bump). `player_id`
    and `rule_version` are stored columns for audit/recipient, not uniqueness keys.
-3. Official-series grants verify `tournament_daily_series_completion.player_id`
-   inside the same transaction as ledger insert + projection increment. Source
-   advisory lock serializes concurrent remaps.
+   Immutable receipt columns (`previous_level`, `awarded_level`, `levels_gained`,
+   `awarded_total_xp`, `awarded_revision`, `frame_tier`) feed GET `/results`
+   without recomputing from later cumulative XP.
+3. Official-series grants require **trusted F2-B publication eligibility**
+   (`authorizePublishedSeries` / post-publish trust) — completion row alone is
+   insufficient. UUID canonicalization happens before source lock + ledger insert.
+   Only `official_series` + fixed `+100` under `progression-001.v1` may mint XP.
+   Ledger insert + projection increment remain one transaction.
 4. Staging migration **0014** (`0014_player_progression.sql` + verify twin) drafted
-   after inventory **0013**. **Do not apply live** without owner apply/verify gate.
-5. Historical backfill is a separate plan/apply/verify gate. XP failures never fail
-   committed F2-B publication.
+   after inventory **0013**. Includes `player_progression_live_recovery` for durable
+   post-commit crash recovery (distinct from historical backfill). **Do not apply live**
+   without owner apply/verify gate.
+5. Historical backfill is a separate plan/apply/verify gate. Live recovery is a
+   bounded staging-runtime drain with backoff. XP failures never fail committed
+   F2-B publication. Canonical award wire includes `granted`, `revision`,
+   `awardedLevel`, `awardedTotalXP`, and source identity — pending/duplicate omit
+   the field.
 
 ## Consequences
 

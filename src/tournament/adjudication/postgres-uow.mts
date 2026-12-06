@@ -31,6 +31,7 @@ import {
   progressionAwardWire,
   type ProgressionAwardWire,
 } from '../progression/progression-awards.mts';
+import { enqueueOfficialSeriesLiveRecovery } from '../progression/progression-live-recovery.mts';
 import {
   isTimely,
   playWindowAllows,
@@ -517,15 +518,24 @@ export class PostgresTrustedUnitOfWork {
           // Badge reconciliation must not fail committed gameplay.
         }
         try {
+          await enqueueOfficialSeriesLiveRecovery(
+            this.#pool,
+            badgeCompletion.seriesId,
+            badgeCompletion.playerId,
+            badgeCompletion.completedAtMs,
+          );
           const xp = await awardOfficialSeriesXp(
             this.#pool,
             badgeCompletion.playerId,
             badgeCompletion.seriesId,
-            { awardedAtMs: badgeCompletion.completedAtMs },
+            {
+              awardedAtMs: badgeCompletion.completedAtMs,
+              alreadyTrustedPublication: true,
+            },
           );
           progressionAward = progressionAwardWire(xp);
         } catch {
-          // XP award must not fail committed gameplay; reconcile recovers.
+          // XP award must not fail committed gameplay; live recovery drains queue.
         }
       }
 

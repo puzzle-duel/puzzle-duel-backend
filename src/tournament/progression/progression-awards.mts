@@ -2,8 +2,9 @@
  * PZD-63 exactly-once XP awards.
  *
  * Global ledger uniqueness: PRIMARY KEY (source_type, source_id).
- * Official series awards require authoritative F2-B completion ownership.
+ * Official series awards require trusted F2-B publication eligibility.
  * Ledger insert + projection increment share one transaction.
+ * Immutable receipt columns feed historical GET /results (never recompute).
  * Callers must fail-soft at gameplay boundaries so XP never fails F2-B results.
  */
 import type pg from 'pg';
@@ -21,11 +22,14 @@ import {
   type ProgressionSnapshot,
   type ProfileFrameTier,
 } from './progression-math.mts';
+import { verifyOfficialSeriesTrustedForXp } from './progression-trust.mts';
+import { assertCanonicalSeriesUuid, canonicalizeSeriesUuid } from './progression-uuid.mts';
 
 export type ProgressionAwardProvenance =
   | 'server_award'
   | 'reconcile'
-  | 'backfill';
+  | 'backfill'
+  | 'live_recovery';
 
 export interface ProgressionAwardAttempt {
   readonly sourceType: string;
@@ -34,15 +38,20 @@ export interface ProgressionAwardAttempt {
   readonly provenance: ProgressionAwardProvenance;
   readonly awardedAtMs?: number;
   readonly ruleVersion?: string;
+  /** Required for official_series unless alreadyTrustedPublication. */
+  readonly provenanceKey?: string;
+  /** Set only by F2-B post-commit after successful trusted publish. */
+  readonly alreadyTrustedPublication?: boolean;
 }
 
 export interface ProgressionAwardResult {
   readonly granted: boolean;
   readonly duplicatePrevented: boolean;
-  /** Claimed player_id does not match F2-B completion owner. */
+  /** Claimed player_id does not match trusted F2-B owner. */
   readonly ownershipRejected: boolean;
-  /** Official series has no authoritative completion row. */
+  /** Official series has no trusted publication / completion. */
   readonly sourceMissing: boolean;
+  readonly trustRejected: boolean;
   readonly xpDelta: number;
   readonly totalXp: number;
   readonly previousLevel: number;
@@ -53,6 +62,8 @@ export interface ProgressionAwardResult {
   readonly revision: number;
   /** Ledger player_id when an award already exists for this source. */
   readonly awardedPlayerId: string | null;
+  readonly sourceType: string;
+  readonly sourceId: string;
 }
 
 export interface PlayerProgressionRow {
@@ -61,6 +72,24 @@ export interface PlayerProgressionRow {
   readonly ruleVersion: string;
   readonly revision: number;
 }
+
+/**
+ * Canonical HTTP award receipt. Present ONLY when granted=true.
+ * Pending/duplicate paths omit the field entirely (never fake a win).
+ */
+export type ProgressionAwardWire = {
+  readonly granted: true;
+  readonly sourceType: typeof OFFICIAL_SERIES_SOURCE_TYPE;
+  readonly sourceId: string;
+  readonly xpDelta: number;
+  readonly previousLevel: number;
+  readonly awardedLevel: number;
+  readonly levelsGained: number;
+  readonly awardedTotalXP: number;
+  readonly frameTier: ProfileFrameTier;
+  readonly revision: number;
+  readonly ruleVersion: string;
+};
 
 function assertSource(attempt: ProgressionAwardAttempt): void {
   if (!attempt.sourceType || attempt.sourceType.length > 64) {
@@ -77,8 +106,11 @@ function emptyResult(
     duplicatePrevented?: boolean;
     ownershipRejected?: boolean;
     sourceMissing?: boolean;
+    trustRejected?: boolean;
     awardedPlayerId?: string | null;
     revision?: number;
+    sourceType?: string;
+    sourceId?: string;
   } = {},
 ): ProgressionAwardResult {
   const snap = snapshotForXp(previousXp);
@@ -87,6 +119,7 @@ function emptyResult(
     duplicatePrevented: extras.duplicatePrevented === true,
     ownershipRejected: extras.ownershipRejected === true,
     sourceMissing: extras.sourceMissing === true,
+    trustRejected: extras.trustRejected === true,
     xpDelta: 0,
     totalXp: previousXp,
     previousLevel: snap.level,
@@ -96,7 +129,21 @@ function emptyResult(
     snapshot: snap,
     revision: extras.revision ?? 0,
     awardedPlayerId: extras.awardedPlayerId ?? null,
+    sourceType: extras.sourceType ?? '',
+    sourceId: extras.sourceId ?? '',
   };
+}
+
+function assertSafeXpIncrement(previousXp: number, xpDelta: number): void {
+  if (!Number.isSafeInteger(previousXp) || previousXp < 0) {
+    throw new Error('PROGRESSION_AWARD_OVERFLOW');
+  }
+  if (!Number.isSafeInteger(xpDelta) || xpDelta <= 0) {
+    throw new Error('PROGRESSION_AWARD_INVALID');
+  }
+  if (!Number.isSafeInteger(previousXp + xpDelta)) {
+    throw new Error('PROGRESSION_AWARD_OVERFLOW');
+  }
 }
 
 /** Stable int4 pair from an arbitrary string (player or source lock). */
@@ -223,50 +270,8 @@ async function readExistingAwardOwner(
 }
 
 /**
- * Authoritative F2-B owner for an official series.
- * Returns null when the completion row is absent (42P01 treated as missing).
- */
-export async function loadOfficialSeriesCompletionOwner(
-  client: pg.Pool | pg.PoolClient,
-  seriesId: string,
-): Promise<{ playerId: string; completedAtMs: number } | null> {
-  try {
-    const result = await client.query<{
-      player_id: string;
-      completed_at_ms: string | number;
-    }>(
-      `SELECT player_id, completed_at_ms
-       FROM tournament_daily_series_completion
-       WHERE series_id = $1::uuid`,
-      [seriesId],
-    );
-    const row = result.rows[0];
-    if (!row) return null;
-    return {
-      playerId: row.player_id,
-      completedAtMs: Number(row.completed_at_ms),
-    };
-  } catch (error) {
-    if (isMissingRelation(error)) return null;
-    // Invalid UUID input → treat as missing source rather than crashing gameplay.
-    if (
-      typeof error === 'object'
-      && error !== null
-      && 'code' in error
-      && (error as { code?: string }).code === '22P02'
-    ) {
-      return null;
-    }
-    throw error;
-  }
-}
-
-/**
- * Atomically insert award ledger row and increment projection.
+ * Atomically insert immutable award receipt and increment projection.
  * Idempotent on global (source_type, source_id).
- *
- * For `official_series`, verifies F2-B completion ownership inside the same TX
- * before insert. Callers should still fail-soft around this at gameplay edges.
  */
 export async function awardProgressionXp(
   pool: pg.Pool,
@@ -275,52 +280,78 @@ export async function awardProgressionXp(
 ): Promise<ProgressionAwardResult> {
   if (!playerId) throw new Error('PROGRESSION_AWARD_INVALID');
   assertSource(attempt);
-  const xpDelta = attempt.xpDelta ?? XP_PER_OFFICIAL_SERIES;
-  if (!Number.isSafeInteger(xpDelta) || xpDelta <= 0) {
-    throw new Error('PROGRESSION_AWARD_INVALID');
+
+  // Only official_series is authorized under progression-001.v1.
+  if (attempt.sourceType !== OFFICIAL_SERIES_SOURCE_TYPE) {
+    throw new Error('PROGRESSION_AWARD_SOURCE_TYPE_FORBIDDEN');
   }
-  const ruleVersion = attempt.ruleVersion ?? PROGRESSION_RULE_VERSION;
+
+  const sourceId = assertCanonicalSeriesUuid(attempt.sourceId);
+  // Official series XP + rule are fixed — callers cannot bypass progression-001.v1.
+  const xpDelta = XP_PER_OFFICIAL_SERIES;
+  if (attempt.xpDelta != null && attempt.xpDelta !== XP_PER_OFFICIAL_SERIES) {
+    throw new Error('PROGRESSION_AWARD_XP_DELTA_FORBIDDEN');
+  }
+  // Always persist canonical rule; ignore caller bumps so remap/rule change
+  // cannot mint a second award (global PK) or invent a parallel economy.
+  const ruleVersion = PROGRESSION_RULE_VERSION;
   let awardedAtMs = attempt.awardedAtMs ?? Date.now();
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    // Lock the canonical source first so concurrent player remaps cannot double-grant.
+    // Canonicalize BEFORE source lock so equivalent UUID spellings share the lock.
     const [sk1, sk2] = progressionSourceAdvisoryKeys(
-      attempt.sourceType,
-      attempt.sourceId,
+      OFFICIAL_SERIES_SOURCE_TYPE,
+      sourceId,
     );
     await client.query('SELECT pg_advisory_xact_lock($1, $2)', [sk1, sk2]);
 
-    let awardPlayerId = playerId;
-
-    if (attempt.sourceType === OFFICIAL_SERIES_SOURCE_TYPE) {
-      const completion = await loadOfficialSeriesCompletionOwner(
-        client,
-        attempt.sourceId,
-      );
-      if (!completion) {
-        await client.query('COMMIT');
-        return emptyResult(0, { sourceMissing: true });
-      }
-      if (completion.playerId !== playerId) {
-        const beforeWrong = await readPlayerProgression(client, playerId);
-        await client.query('COMMIT');
-        return emptyResult(beforeWrong?.xp ?? 0, {
-          ownershipRejected: true,
-          awardedPlayerId: completion.playerId,
-          revision: beforeWrong?.revision ?? 0,
+    const trust = await verifyOfficialSeriesTrustedForXp(
+      client,
+      sourceId,
+      playerId,
+      {
+        alreadyTrustedPublication: attempt.alreadyTrustedPublication === true,
+        provenanceKey: attempt.provenanceKey,
+      },
+    );
+    if (!trust.ok) {
+      const before = await readPlayerProgression(client, playerId);
+      await client.query('COMMIT');
+      if (trust.reason === 'SOURCE_MISSING') {
+        return emptyResult(before?.xp ?? 0, {
+          sourceMissing: true,
+          revision: before?.revision ?? 0,
+          sourceType: OFFICIAL_SERIES_SOURCE_TYPE,
+          sourceId,
         });
       }
-      awardPlayerId = completion.playerId;
-      if (attempt.awardedAtMs == null) {
-        awardedAtMs = completion.completedAtMs;
+      if (trust.reason === 'OWNERSHIP_MISMATCH') {
+        return emptyResult(before?.xp ?? 0, {
+          ownershipRejected: true,
+          awardedPlayerId: trust.ownerPlayerId ?? null,
+          revision: before?.revision ?? 0,
+          sourceType: OFFICIAL_SERIES_SOURCE_TYPE,
+          sourceId,
+        });
       }
+      return emptyResult(before?.xp ?? 0, {
+        trustRejected: true,
+        revision: before?.revision ?? 0,
+        sourceType: OFFICIAL_SERIES_SOURCE_TYPE,
+        sourceId,
+      });
+    }
+
+    const awardPlayerId = trust.playerId;
+    if (attempt.awardedAtMs == null && trust.completedAtMs != null) {
+      awardedAtMs = trust.completedAtMs;
     }
 
     const existingOwner = await readExistingAwardOwner(
       client,
-      attempt.sourceType,
-      attempt.sourceId,
+      OFFICIAL_SERIES_SOURCE_TYPE,
+      sourceId,
     );
     if (existingOwner !== null) {
       const before = await readPlayerProgression(client, awardPlayerId);
@@ -329,6 +360,8 @@ export async function awardProgressionXp(
         duplicatePrevented: true,
         awardedPlayerId: existingOwner,
         revision: before?.revision ?? 0,
+        sourceType: OFFICIAL_SERIES_SOURCE_TYPE,
+        sourceId,
       });
     }
 
@@ -337,20 +370,34 @@ export async function awardProgressionXp(
 
     const before = await readPlayerProgression(client, awardPlayerId);
     const previousXp = before?.xp ?? 0;
+    assertSafeXpIncrement(previousXp, xpDelta);
     const previousLevel = levelForXp(previousXp);
+    const nextTotalXp = previousXp + xpDelta;
+    const nextSnap = snapshotForXp(nextTotalXp);
+    const levelsGained = Math.max(0, nextSnap.level - previousLevel);
+    // provisional revision: existing+1 or 1
+    const nextRevision = (before?.revision ?? 0) + 1;
 
     const insert = await client.query<{ source_id: string }>(
       `INSERT INTO player_progression_award
-         (source_type, source_id, player_id, rule_version, xp_delta, awarded_at_ms, provenance)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+         (source_type, source_id, player_id, rule_version, xp_delta,
+          previous_level, awarded_level, levels_gained, awarded_total_xp,
+          awarded_revision, frame_tier, awarded_at_ms, provenance)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        ON CONFLICT (source_type, source_id) DO NOTHING
        RETURNING source_id`,
       [
-        attempt.sourceType,
-        attempt.sourceId,
+        OFFICIAL_SERIES_SOURCE_TYPE,
+        sourceId,
         awardPlayerId,
         ruleVersion,
         xpDelta,
+        previousLevel,
+        nextSnap.level,
+        levelsGained,
+        nextTotalXp,
+        nextRevision,
+        nextSnap.frameTier,
         awardedAtMs,
         attempt.provenance,
       ],
@@ -359,14 +406,16 @@ export async function awardProgressionXp(
     if ((insert.rowCount ?? 0) === 0) {
       const owner = await readExistingAwardOwner(
         client,
-        attempt.sourceType,
-        attempt.sourceId,
+        OFFICIAL_SERIES_SOURCE_TYPE,
+        sourceId,
       );
       await client.query('COMMIT');
       return emptyResult(previousXp, {
         duplicatePrevented: true,
         awardedPlayerId: owner,
         revision: before?.revision ?? 0,
+        sourceType: OFFICIAL_SERIES_SOURCE_TYPE,
+        sourceId,
       });
     }
 
@@ -386,25 +435,31 @@ export async function awardProgressionXp(
       [awardPlayerId, xpDelta, ruleVersion, awardedAtMs],
     );
 
-    const totalXp = Number(upsert.rows[0]?.xp ?? previousXp + xpDelta);
-    const revision = Number(upsert.rows[0]?.revision ?? 1);
+    const totalXp = Number(upsert.rows[0]?.xp ?? nextTotalXp);
+    const revision = Number(upsert.rows[0]?.revision ?? nextRevision);
+    if (totalXp !== nextTotalXp || revision !== nextRevision) {
+      // Projection drift vs immutable receipt — abort rather than lie.
+      throw new Error('PROGRESSION_AWARD_RECEIPT_MISMATCH');
+    }
     await client.query('COMMIT');
 
-    const snap = snapshotForXp(totalXp);
     return {
       granted: true,
       duplicatePrevented: false,
       ownershipRejected: false,
       sourceMissing: false,
+      trustRejected: false,
       xpDelta,
       totalXp,
       previousLevel,
-      level: snap.level,
-      frameTier: snap.frameTier,
-      levelsGained: Math.max(0, snap.level - previousLevel),
-      snapshot: snap,
+      level: nextSnap.level,
+      frameTier: nextSnap.frameTier,
+      levelsGained,
+      snapshot: nextSnap,
       revision,
       awardedPlayerId: awardPlayerId,
+      sourceType: OFFICIAL_SERIES_SOURCE_TYPE,
+      sourceId,
     };
   } catch (error) {
     try {
@@ -428,18 +483,34 @@ export async function awardOfficialSeriesXp(
     awardedAtMs?: number;
     ruleVersion?: string;
     env?: NodeJS.ProcessEnv;
+    provenanceKey?: string;
+    alreadyTrustedPublication?: boolean;
   } = {},
 ): Promise<ProgressionAwardResult | null> {
   if (!playerProgressionEnabled(opts.env ?? process.env)) return null;
-  if (!seriesId) throw new Error('PROGRESSION_AWARD_INVALID');
-  return awardProgressionXp(pool, playerId, {
+  const canonical = canonicalizeSeriesUuid(seriesId);
+  if (!canonical) throw new Error('PROGRESSION_AWARD_INVALID_SOURCE_ID');
+  const result = await awardProgressionXp(pool, playerId, {
     sourceType: OFFICIAL_SERIES_SOURCE_TYPE,
-    sourceId: seriesId,
+    sourceId: canonical,
     xpDelta: XP_PER_OFFICIAL_SERIES,
     provenance: opts.provenance ?? 'server_award',
     awardedAtMs: opts.awardedAtMs,
     ruleVersion: opts.ruleVersion,
+    provenanceKey: opts.provenanceKey,
+    alreadyTrustedPublication: opts.alreadyTrustedPublication,
   });
+  if (result.granted || result.duplicatePrevented) {
+    try {
+      await pool.query(
+        `DELETE FROM player_progression_live_recovery WHERE series_id = $1::uuid`,
+        [canonical],
+      );
+    } catch {
+      // Recovery table may be absent pre-migration; ignore.
+    }
+  }
+  return result;
 }
 
 export function publicProgressionProjection(xp: number): {
@@ -474,29 +545,27 @@ export function privateProgressionProjection(
   };
 }
 
-/** HTTP wire fields after a granted official-series XP award. Omit when flag off or duplicate. */
-export type ProgressionAwardWire = {
-  readonly xpDelta: number;
-  readonly levelsGained: number;
-  readonly level: number;
-  readonly frameTier: ProfileFrameTier;
-  readonly totalXP: number;
-};
-
+/** HTTP wire fields after a granted official-series XP award. Omit when not granted. */
 export function progressionAwardWire(
   result: ProgressionAwardResult | null | undefined,
 ): ProgressionAwardWire | undefined {
   if (!result?.granted) return undefined;
   return {
+    granted: true,
+    sourceType: OFFICIAL_SERIES_SOURCE_TYPE,
+    sourceId: result.sourceId,
     xpDelta: result.xpDelta,
+    previousLevel: result.previousLevel,
+    awardedLevel: result.level,
     levelsGained: result.levelsGained,
-    level: result.level,
+    awardedTotalXP: result.totalXp,
     frameTier: result.frameTier,
-    totalXP: result.totalXp,
+    revision: result.revision,
+    ruleVersion: PROGRESSION_RULE_VERSION,
   };
 }
 
-/** Read-path snapshot when an official_series award ledger row exists (GET /results recovery). */
+/** Read-path immutable receipt when an official_series award ledger row exists. */
 export async function progressionAwardWireForOfficialSeries(
   pool: pg.Pool | pg.PoolClient,
   playerId: string,
@@ -505,29 +574,45 @@ export async function progressionAwardWireForOfficialSeries(
 ): Promise<ProgressionAwardWire | undefined> {
   if (!playerProgressionEnabled(env)) return undefined;
   if (!(await progressionSchemaPresent(pool))) return undefined;
+  const canonical = canonicalizeSeriesUuid(seriesId);
+  if (!canonical) return undefined;
   try {
-    const award = await pool.query<{ xp_delta: number; player_id: string }>(
-      `SELECT xp_delta, player_id
+    const award = await pool.query<{
+      player_id: string;
+      xp_delta: string | number;
+      previous_level: string | number;
+      awarded_level: string | number;
+      levels_gained: string | number;
+      awarded_total_xp: string | number;
+      awarded_revision: string | number;
+      frame_tier: string;
+      rule_version: string;
+      source_type: string;
+      source_id: string;
+    }>(
+      `SELECT player_id, xp_delta, previous_level, awarded_level, levels_gained,
+              awarded_total_xp, awarded_revision, frame_tier, rule_version,
+              source_type, source_id
        FROM player_progression_award
        WHERE source_type = $1
          AND source_id = $2`,
-      [OFFICIAL_SERIES_SOURCE_TYPE, seriesId],
+      [OFFICIAL_SERIES_SOURCE_TYPE, canonical],
     );
     const row = award.rows[0];
     if (!row) return undefined;
-    // Only the ledger owner (F2-B player) may see this award on results.
     if (row.player_id !== playerId) return undefined;
-    const xpDelta = Number(row.xp_delta);
-    const prog = await readPlayerProgression(pool, playerId);
-    const totalXp = prog?.xp ?? xpDelta;
-    const snap = snapshotForXp(totalXp);
-    const levelBefore = levelForXp(Math.max(0, totalXp - xpDelta));
     return {
-      xpDelta,
-      levelsGained: Math.max(0, snap.level - levelBefore),
-      level: snap.level,
-      frameTier: snap.frameTier,
-      totalXP: totalXp,
+      granted: true,
+      sourceType: OFFICIAL_SERIES_SOURCE_TYPE,
+      sourceId: row.source_id,
+      xpDelta: Number(row.xp_delta),
+      previousLevel: Number(row.previous_level),
+      awardedLevel: Number(row.awarded_level),
+      levelsGained: Number(row.levels_gained),
+      awardedTotalXP: Number(row.awarded_total_xp),
+      frameTier: row.frame_tier as ProfileFrameTier,
+      revision: Number(row.awarded_revision),
+      ruleVersion: row.rule_version,
     };
   } catch (error) {
     if (isMissingRelation(error)) return undefined;
