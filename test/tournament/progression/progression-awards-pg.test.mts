@@ -329,27 +329,23 @@ describePg('PZD-63 progression awards PostgreSQL lifecycle', () => {
     );
     assert.equal(enq, 'enqueued');
 
-    // Direct trusted award simulates successful recovery worker path.
+    // Stub completion alone is trust_rejected; terminal rejects are quarantined.
     const batch = await runOfficialSeriesLiveRecoveryBatch(pool, {
       provenanceKey: PROVENANCE_KEY,
       env: envOn,
-      // Worker uses authorizePublishedSeries — stub completion alone is trust_rejected.
-      // Claim row is cleared on terminal trust rejection to avoid starvation.
     });
     assert.equal(batch.scanned, 1);
-    // Without full F2-B seal, trust rejects and clears — no silent grant.
     assert.equal(batch.granted, 0);
+    assert.equal(batch.quarantined, 1);
     assert.equal(await countXp(pool, playerId), 0);
-
-    // Enqueue again and grant via already-trusted path (F2-B post-commit style).
-    const enq2 = await enqueueOfficialSeriesLiveRecovery(
-      pool,
-      seriesId,
-      playerId,
-      1_700_000_000_000,
-      envOn,
+    const quarantined = await pool.query<{ n: string; next: string }>(
+      `SELECT count(*)::text AS n, max(next_attempt_at_ms)::text AS next
+       FROM player_progression_live_recovery WHERE series_id = $1::uuid`,
+      [seriesId],
     );
-    assert.equal(enq2, 'enqueued');
+    assert.equal(Number(quarantined.rows[0]?.n ?? 0), 1);
+    assert.ok(Number(quarantined.rows[0]?.next ?? 0) > Date.now());
+
     const granted = await awardOfficialSeriesXp(pool, playerId, seriesId, {
       env: envOn,
       ...trusted,
@@ -361,6 +357,75 @@ describePg('PZD-63 progression awards PostgreSQL lifecycle', () => {
       [seriesId],
     );
     assert.equal(Number(remaining.rows[0]?.n ?? -1), 0);
+  });
+
+  it('quarantines >limit terminal rejects so a later valid row is not starved', async (t) => {
+    const pool = await withFreshSchema(t);
+    const limit = 25;
+    const liveSince = 1_700_000_000_000;
+    const envFence = {
+      ...envOn,
+      PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: String(liveSince),
+    };
+
+    for (let i = 0; i < limit + 5; i += 1) {
+      const playerId = randomUUID();
+      const seriesId = randomUUID();
+      await seedCompletion(pool, seriesId, playerId, liveSince + i);
+      assert.equal(
+        await enqueueOfficialSeriesLiveRecovery(
+          pool,
+          seriesId,
+          playerId,
+          liveSince + i,
+          envFence,
+        ),
+        'enqueued',
+      );
+    }
+
+    const validPlayer = randomUUID();
+    const validSeries = randomUUID();
+    await seedCompletion(pool, validSeries, validPlayer, liveSince + 1000);
+    assert.equal(
+      await enqueueOfficialSeriesLiveRecovery(
+        pool,
+        validSeries,
+        validPlayer,
+        liveSince + 1000,
+        envFence,
+      ),
+      'enqueued',
+    );
+
+    const drainNow = Date.now() + 1_000;
+    const first = await runOfficialSeriesLiveRecoveryBatch(pool, {
+      provenanceKey: PROVENANCE_KEY,
+      env: envFence,
+      limit,
+      nowMs: drainNow,
+    });
+    assert.equal(first.scanned, limit);
+    assert.equal(first.quarantined, limit);
+    assert.equal(first.granted, 0);
+
+    const second = await runOfficialSeriesLiveRecoveryBatch(pool, {
+      provenanceKey: PROVENANCE_KEY,
+      env: envFence,
+      limit,
+      nowMs: drainNow,
+    });
+    assert.ok(second.scanned >= 1, JSON.stringify(second));
+    assert.equal(second.granted, 0);
+    assert.ok(second.quarantined >= 1, JSON.stringify(second));
+
+    const granted = await awardOfficialSeriesXp(pool, validPlayer, validSeries, {
+      env: envFence,
+      ...trusted,
+      provenance: 'live_recovery',
+    });
+    assert.ok(granted?.granted);
+    assert.equal(await countXp(pool, validPlayer), 100);
   });
 
   it('migration verify twin accepts global PK + receipt columns when role exists', async (t) => {

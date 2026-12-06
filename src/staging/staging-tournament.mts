@@ -105,6 +105,15 @@ export async function createStagingTournamentHandler(
     provenanceKey,
     intervalMs: 15_000,
     limit: 25,
+    onBatchDiagnostic: (summary) => {
+      // Aggregate typed counts only — never raw series/player identifiers.
+      options?.diagnosticSink?.(
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          ...summary,
+        }),
+      );
+    },
   });
   const diagnosticFiles = new StagingDiagnosticReportFiles();
   return createTournamentHttpHandler({

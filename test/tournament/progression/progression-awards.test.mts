@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { playerProgressionEnabled } from '../../../src/tournament/progression/progression-flag.mts';
+import {
+  playerProgressionEnabled,
+  progressionLiveSinceMs,
+} from '../../../src/tournament/progression/progression-flag.mts';
+import { summarizeLiveRecoveryBatch } from '../../../src/tournament/progression/progression-live-recovery.mts';
 import {
   privateProgressionProjection,
   progressionAdvisoryKeys,
@@ -76,6 +80,37 @@ describe('PZD-63 progression awards (pure)', () => {
     assert.equal(playerProgressionEnabled({}), false);
     assert.equal(playerProgressionEnabled({ PZD_PLAYER_PROGRESSION_ENABLED: 'false' }), false);
     assert.equal(playerProgressionEnabled({ PZD_PLAYER_PROGRESSION_ENABLED: 'true' }), true);
+  });
+
+  it('LIVE_SINCE fence fails closed on absent, zero, or invalid values', () => {
+    assert.equal(progressionLiveSinceMs({}), null);
+    assert.equal(progressionLiveSinceMs({ PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '' }), null);
+    assert.equal(progressionLiveSinceMs({ PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '0' }), null);
+    assert.equal(progressionLiveSinceMs({ PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '-1' }), null);
+    assert.equal(progressionLiveSinceMs({ PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '1.5' }), null);
+    assert.equal(progressionLiveSinceMs({ PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '1700000000000' }), 1_700_000_000_000);
+  });
+
+  it('batch diagnostic summary omits raw series identifiers', () => {
+    const summary = summarizeLiveRecoveryBatch({
+      scanned: 2,
+      granted: 1,
+      duplicates: 0,
+      deferred: 0,
+      cleared: 1,
+      quarantined: 1,
+      enqueuedFromFence: 0,
+      outcomes: [
+        { seriesId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', outcome: 'granted' },
+        { seriesId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', outcome: 'quarantined' },
+      ],
+    });
+    const encoded = JSON.stringify(summary);
+    assert.equal(summary.code, 'progression_live_recovery_batch');
+    assert.equal(summary.outcomeCounts.granted, 1);
+    assert.equal(summary.outcomeCounts.quarantined, 1);
+    assert.equal(encoded.includes('aaaaaaaa'), false);
+    assert.equal(encoded.includes('bbbbbbbb'), false);
   });
 
   it('canonicalizes equivalent UUID spellings', () => {

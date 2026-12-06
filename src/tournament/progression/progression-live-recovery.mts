@@ -5,6 +5,9 @@
  * (savepoint-fenced) so COMMIT→enqueue crashes cannot lose work. Post-commit
  * award clears the outbox on success. A separate activation-fenced reconcile
  * covers enqueue-savepoint failure for completions at/after LIVE_SINCE only.
+ *
+ * Terminal trust/ownership/source rejects are quarantined (not deleted) so the
+ * activation fence cannot immediately re-enqueue them and starve later work.
  */
 import type pg from 'pg';
 
@@ -27,7 +30,9 @@ export type LiveRecoveryOutcomeCode =
   | 'schema_missing'
   | 'award_error'
   | 'invalid_series'
-  | 'skipped_pre_activation';
+  | 'skipped_pre_activation'
+  | 'quarantined'
+  | 'batch_error';
 
 export interface LiveRecoveryBatchResult {
   readonly scanned: number;
@@ -35,12 +40,26 @@ export interface LiveRecoveryBatchResult {
   readonly duplicates: number;
   readonly deferred: number;
   readonly cleared: number;
+  readonly quarantined: number;
   readonly enqueuedFromFence: number;
   readonly outcomes: ReadonlyArray<{
     readonly seriesId: string;
     readonly outcome: LiveRecoveryOutcomeCode;
   }>;
 }
+
+/** Privacy-safe aggregate for runtime logs (no raw series/player ids). */
+export type LiveRecoveryBatchDiagnostic = {
+  readonly code: 'progression_live_recovery_batch';
+  readonly scanned: number;
+  readonly granted: number;
+  readonly duplicates: number;
+  readonly deferred: number;
+  readonly cleared: number;
+  readonly quarantined: number;
+  readonly enqueuedFromFence: number;
+  readonly outcomeCounts: Readonly<Record<string, number>>;
+};
 
 export type LiveRecoveryDiagnostic = {
   readonly code: string;
@@ -52,6 +71,8 @@ const DEFAULT_LIMIT = 25;
 const MAX_LIMIT = 100;
 const BASE_BACKOFF_MS = 5_000;
 const MAX_BACKOFF_MS = 15 * 60_000;
+/** Bounded quarantine so terminal rejects do not hot-loop the fence. */
+export const TERMINAL_QUARANTINE_MS = 7 * 24 * 60 * 60 * 1000;
 
 function clampLimit(limit: number | undefined): number {
   const n = typeof limit === 'number' && Number.isFinite(limit) ? Math.trunc(limit) : DEFAULT_LIMIT;
@@ -72,6 +93,26 @@ export function hashSeriesIdForDiagnostic(seriesId: string): string {
     h = Math.imul(h ^ seriesId.charCodeAt(i), 0x01000193) >>> 0;
   }
   return h.toString(16).padStart(8, '0');
+}
+
+export function summarizeLiveRecoveryBatch(
+  result: LiveRecoveryBatchResult,
+): LiveRecoveryBatchDiagnostic {
+  const outcomeCounts: Record<string, number> = {};
+  for (const row of result.outcomes) {
+    outcomeCounts[row.outcome] = (outcomeCounts[row.outcome] ?? 0) + 1;
+  }
+  return {
+    code: 'progression_live_recovery_batch',
+    scanned: result.scanned,
+    granted: result.granted,
+    duplicates: result.duplicates,
+    deferred: result.deferred,
+    cleared: result.cleared,
+    quarantined: result.quarantined,
+    enqueuedFromFence: result.enqueuedFromFence,
+    outcomeCounts,
+  };
 }
 
 /**
@@ -149,6 +190,7 @@ export async function enqueueOfficialSeriesLiveRecovery(
 /**
  * Activation-fenced: enqueue missing awards only for completions at/after
  * PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS. Never historical backfill.
+ * Fail closed when fence absent/invalid/zero.
  */
 export async function enqueueActivationFencedMissingAwards(
   pool: pg.Pool,
@@ -170,6 +212,7 @@ export async function enqueueActivationFencedMissingAwards(
     completed_at_ms: string | number;
   }>;
   try {
+    // Quarantined/pending outbox rows keep r.series_id set → excluded here.
     missing = await pool.query(
       `SELECT c.series_id::text AS series_id, c.player_id, c.completed_at_ms
        FROM tournament_daily_series_completion AS c
@@ -210,7 +253,7 @@ export async function enqueueActivationFencedMissingAwards(
 
 /**
  * Drain due live-recovery rows. Uses trusted award path.
- * Failed items deferred with backoff (no starvation of newer work).
+ * Terminal rejects are quarantined (bounded) so they cannot starve newer work.
  */
 export async function runOfficialSeriesLiveRecoveryBatch(
   pool: pg.Pool,
@@ -228,6 +271,7 @@ export async function runOfficialSeriesLiveRecoveryBatch(
     duplicates: 0,
     deferred: 0,
     cleared: 0,
+    quarantined: 0,
     enqueuedFromFence: 0,
     outcomes: [],
   };
@@ -299,6 +343,7 @@ export async function runOfficialSeriesLiveRecoveryBatch(
   let duplicates = 0;
   let deferred = 0;
   let cleared = 0;
+  let quarantined = 0;
   const outcomes: Array<{ seriesId: string; outcome: LiveRecoveryOutcomeCode }> = [];
 
   for (const row of dueRows) {
@@ -361,9 +406,11 @@ export async function runOfficialSeriesLiveRecoveryBatch(
         || code === 'source_missing'
         || code === 'trust_rejected'
       ) {
-        await clearRecovery(pool, seriesId);
-        cleared += 1;
-        outcomes.push({ seriesId, outcome: code });
+        // Quarantine — do NOT delete. Fence excludes rows still in outbox,
+        // preventing immediate re-enqueue starvation of later valid work.
+        await markTerminalQuarantine(pool, seriesId, attempts, code, now);
+        quarantined += 1;
+        outcomes.push({ seriesId, outcome: 'quarantined' });
         options.onDiagnostic?.({
           code: 'progression_live_recovery',
           outcome: code,
@@ -392,6 +439,7 @@ export async function runOfficialSeriesLiveRecoveryBatch(
     duplicates,
     deferred,
     cleared,
+    quarantined,
     enqueuedFromFence: fenced.enqueued,
     outcomes,
   };
@@ -406,6 +454,30 @@ async function markDeferred(
 ): Promise<void> {
   const nextAttempts = attempts + 1;
   const nextAt = now + backoffMs(nextAttempts);
+  try {
+    await pool.query(
+      `UPDATE player_progression_live_recovery
+       SET attempts = $2,
+           next_attempt_at_ms = $3,
+           last_outcome = $4,
+           updated_at_ms = $5
+       WHERE series_id = $1::uuid`,
+      [seriesId, nextAttempts, nextAt, outcome, now],
+    );
+  } catch {
+    // Best-effort.
+  }
+}
+
+async function markTerminalQuarantine(
+  pool: pg.Pool,
+  seriesId: string,
+  attempts: number,
+  outcome: LiveRecoveryOutcomeCode,
+  now: number,
+): Promise<void> {
+  const nextAttempts = attempts + 1;
+  const nextAt = now + TERMINAL_QUARANTINE_MS;
   try {
     await pool.query(
       `UPDATE player_progression_live_recovery
@@ -441,6 +513,7 @@ export function startOfficialSeriesLiveRecoveryLoop(
     readonly env?: NodeJS.ProcessEnv;
     readonly onBatch?: (result: LiveRecoveryBatchResult) => void;
     readonly onDiagnostic?: (d: LiveRecoveryDiagnostic) => void;
+    readonly onBatchDiagnostic?: (d: LiveRecoveryBatchDiagnostic) => void;
   },
 ): { stop: () => void } {
   const intervalMs = options.intervalMs ?? 15_000;
@@ -459,8 +532,24 @@ export function startOfficialSeriesLiveRecoveryLoop(
         onDiagnostic: options.onDiagnostic,
       });
       options.onBatch?.(result);
+      const summary = summarizeLiveRecoveryBatch(result);
+      options.onBatchDiagnostic?.(summary);
     } catch {
-      // Privacy-safe: swallow; next tick retries.
+      options.onBatchDiagnostic?.({
+        code: 'progression_live_recovery_batch',
+        scanned: 0,
+        granted: 0,
+        duplicates: 0,
+        deferred: 0,
+        cleared: 0,
+        quarantined: 0,
+        enqueuedFromFence: 0,
+        outcomeCounts: { batch_error: 1 },
+      });
+      options.onDiagnostic?.({
+        code: 'progression_live_recovery',
+        outcome: 'batch_error',
+      });
     } finally {
       running = false;
     }

@@ -306,15 +306,28 @@ export async function awardProgressionXp(
     );
     await client.query('SELECT pg_advisory_xact_lock($1, $2)', [sk1, sk2]);
 
-    const trust = await verifyOfficialSeriesTrustedForXp(
-      client,
-      sourceId,
-      playerId,
-      {
-        alreadyTrustedPublication: attempt.alreadyTrustedPublication === true,
-        provenanceKey: attempt.provenanceKey,
-      },
-    );
+    // Trust reads may hit missing/unauthorized F2-B relations. Those SQL errors
+    // abort the current subtransaction; always open a SAVEPOINT so a caught
+    // failure cannot poison the outer award TX (25P02).
+    await client.query('SAVEPOINT pzd63_xp_trust');
+    let trust;
+    try {
+      trust = await verifyOfficialSeriesTrustedForXp(
+        client,
+        sourceId,
+        playerId,
+        {
+          alreadyTrustedPublication: attempt.alreadyTrustedPublication === true,
+          provenanceKey: attempt.provenanceKey,
+        },
+      );
+    } finally {
+      try {
+        await client.query('ROLLBACK TO SAVEPOINT pzd63_xp_trust');
+      } catch {
+        // ignore
+      }
+    }
     if (!trust.ok) {
       const before = await readPlayerProgression(client, playerId);
       await client.query('COMMIT');
