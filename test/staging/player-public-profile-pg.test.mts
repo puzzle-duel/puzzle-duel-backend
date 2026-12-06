@@ -310,59 +310,18 @@ describePg('public profile migration, purge and earned-count plans', async () =>
     delete process.env.PZD_AVATAR_UGC_ENABLED;
     await assert.rejects(
       () => resolveAvatarReview(pool, 'mod-1', objectB, 2, 'approve'),
-      (error: unknown) => error instanceof PublicProfileError && error.code === 'AVATAR_UGC_DISABLED',
+      (error: unknown) => error instanceof PublicProfileError && error.code === 'AVATAR_RETIRED',
     );
-    const unpublished = await pool.query<{ status: string; avatar_kind: string }>(
-      `SELECT object.status, profile.avatar_kind
-       FROM player_avatar_object AS object
-       JOIN player_public_profile AS profile ON profile.player_id = object.player_id
-       WHERE object.player_id = $1 AND object.status = 'pending'`,
-      [otherId],
-    );
-    assert.equal(unpublished.rows[0]?.status, 'pending');
-    assert.notEqual(unpublished.rows[0]?.avatar_kind, 'custom');
-    const rejectPlayer = randomUUID();
-    const rejectId = randomUUID();
-    const keyR = `${folder}/${'a'.repeat(32)}`;
-    await readOwnPublicSettings(pool, rejectPlayer, true, 1_700_000_000_000);
-    writeFileSync(join(avatarDir, keyR), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
-    await pool.query(
-      `INSERT INTO player_avatar_object (
-         player_id, object_key, status, byte_size, media_type, object_id, object_revision
-       ) VALUES ($1, $2, 'pending', 4, 'image/jpeg', $3, 1)`,
-      [rejectPlayer, keyR, rejectId],
-    );
-    await resolveAvatarReview(pool, 'mod-1', rejectId, 1, 'reject');
-    const rejected = await pool.query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM player_avatar_object WHERE object_id = $1`,
-      [rejectId],
-    );
-    assert.equal(rejected.rows[0]?.n, 0);
-    assert.equal(existsSync(join(avatarDir, keyR)), false);
     process.env.PZD_PUBLIC_PROFILE_ENABLED = 'true';
     process.env.PZD_AVATAR_UGC_ENABLED = 'true';
     await assert.rejects(
       () => resolveAvatarReview(pool, 'mod-1', objectA, 1, 'approve'),
-      (error: unknown) => error instanceof PublicProfileError && error.code === 'REVISION_CONFLICT',
+      (error: unknown) => error instanceof PublicProfileError && error.code === 'AVATAR_RETIRED',
     );
-    const pendingStill = await pool.query<{ object_id: string }>(
-      `SELECT object_id::text FROM player_avatar_object WHERE player_id = $1 AND status = 'pending'`,
-      [otherId],
+    await assert.rejects(
+      () => resolveAvatarReview(pool, 'mod-1', objectB, 2, 'approve'),
+      (error: unknown) => error instanceof PublicProfileError && error.code === 'AVATAR_RETIRED',
     );
-    assert.equal(pendingStill.rows[0]?.object_id, objectB);
-    await resolveAvatarReview(pool, 'mod-1', objectB, 2, 'approve');
-    const published = await pool.query<{ avatar_kind: string }>(
-      `SELECT avatar_kind FROM player_public_profile WHERE player_id = $1`,
-      [otherId],
-    );
-    assert.equal(published.rows[0]?.avatar_kind, 'custom');
-    const audit = await pool.query<{ action: string; object_id: string }>(
-      `SELECT action, object_id::text FROM player_avatar_moderation_audit WHERE player_id = $1`,
-      [otherId],
-    );
-    assert.equal(audit.rows.length, 1);
-    assert.equal(audit.rows[0]?.action, 'approve');
-    assert.equal(audit.rows[0]?.object_id, objectB);
     if (profileBefore === undefined) delete process.env.PZD_PUBLIC_PROFILE_ENABLED;
     else process.env.PZD_PUBLIC_PROFILE_ENABLED = profileBefore;
     if (ugcBefore === undefined) delete process.env.PZD_AVATAR_UGC_ENABLED;

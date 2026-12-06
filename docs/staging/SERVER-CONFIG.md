@@ -180,15 +180,19 @@ See `puzzle-duel-client/docs/staging/SERVER-CONFIG.md` on `version/0.0.2`.
 - Provider routes **not mounted**: migrations `0005`/`0006`/`0007` not applied; `PZD_STAGING_GOOGLE_AUDIENCES` missing → challenge returns **404**.
 - Exact owner plan: `docs/staging/PZD-26-GOOGLE-STAGING-READINESS.md`. Do not apply migrations or edit `staging.env` without owner approval.
 
-## 8A. PZD-61 public profile (not deployed)
+## 8A. PZD-61 public profile / provider photo (2026-12-06 scope)
 
-Source only. Do not apply migration `0012_player_public_profile` or set a quarantine directory without owner approval.
+Binding product revision (Jira PZD-61, 2026-12-06): **no in-app avatar picker/upload**. Photo is **read-only Google OIDC `picture`** when consent + gates pass; Apple-only / missing / invalid → omit URL (client shows neutral person icon).
 
-- Routes, account-scoped, exact methods: `GET/PATCH /v1/profile/me/public-settings`, `PUT/DELETE /v1/profile/me/avatar`, `DELETE /v1/profile/me/public-data`, `GET /v1/profile/support`, `GET /v1/players/{publicId}/profile`, `GET .../avatar`, `POST .../reports`, `PUT/DELETE .../block`, `GET /v1/moderation/reports`, `POST /v1/moderation/reports/{reportId}/resolve`.
-- Inspector route labels stay `public_profile`, `public_profile_avatar`, `public_profile_report`, `public_profile_block`. No public id, nickname, photo or support address is logged.
+- Active account-scoped routes: `GET/PATCH /v1/profile/me/public-settings`, `DELETE /v1/profile/me/public-data`, `GET /v1/profile/support`, `GET /v1/players/{publicId}/profile`, `POST .../reports`, `PUT/DELETE .../block`, `GET /v1/moderation/reports`, `POST /v1/moderation/reports/{reportId}/resolve`.
+- **Retired fail-closed** (always `410 AVATAR_RETIRED`, even if obsolete UGC flags remain enabled): `PUT/DELETE /v1/profile/me/avatar`, `GET /v1/players/{publicId}/avatar`, `GET /v1/moderation/avatars`, pending/resolve avatar moderation routes.
+- PATCH never accepts `avatarKey`, `providerPhotoUrl`, `photoUrl`, or `avatarUrl`. Nickname, showcase, and visibility consent remain editable with optimistic `profileRevision`.
+- Additive nullable `provider_photo_url` is prepared as migration **`0013_provider_photo_url`**. **Do not apply without owner authorization.** Migration **`0012` must not be rewritten, reapplied, or dropped.**
+- Google picture sync runs after successful Google login/link/continue only (fail-soft; never breaks auth). Apple login never clears a linked Google photo URL.
+- Inspector route labels stay `public_profile`, `public_profile_avatar` (retired paths), `public_profile_report`, `public_profile_block`. No public id, nickname, photo URL, subject, or token is logged. `AVATAR_RETIRED` is allowlisted.
 - `PZD_PUBLIC_PROFILE_ENABLED` defaults off. Routes and leaderboard identity exist only when it is exactly `true`.
-- `PZD_AVATAR_UGC_ENABLED` defaults off. Uploads also require the profile flag and an absolute `PZD_AVATAR_QUARANTINE_DIR`. Re-encoded JPEG stays `pending` and is not served.
-- Nickname 3–20, 7-day cooldown, 12 bundled avatars, 3 uploads/day, 5 MiB / 4096 px input, 256/80 KiB and 64/16 KiB outputs, and a 24-hour manual review target are owner-approved. Reports store `review_due_at`. Nothing is published when that time passes.
+- `PZD_AVATAR_UGC_ENABLED` and `PZD_AVATAR_QUARANTINE_DIR` are **obsolete for product acceptance**. Leave unset. Upload routes stay retired regardless.
+- Nickname 3–20 and 7-day cooldown remain. Bundled avatar catalogue selection and gallery UGC caps are superseded.
 - Oracle storage evaluation, 2026-12-03, from this config only. No SSH and no new service. The host is one ARM A1.Flex VM at `84.13.66.211` with local disk and Caddy. No OCI Object Storage bucket, namespace, or PAR is documented. A private directory is usable only when `PZD_AVATAR_QUARANTINE_DIR` is an absolute path: mode `0700` directories and `0600` JPEG files, keys `sha256(player)/random`, no static route and no `bytea`. Hard cap is 96 KiB per custom avatar, so 10k / 100k / 1m custom avatars are about 0.9 / 9.2 / 92 GiB plus one replaced object. Boot-volume free space is not in this document, so remaining capacity was not measured. No directory backup or snapshot is documented. Orphan files are removable by `sweepUnreferencedAvatarFiles`; replace, reject, and purge delete their own keys. UGC stays disabled until the owner sets the path, confirms free space, and a backup.
 - `PZD_VISIBILITY_TERMS_VERSION` is unset. The provisional token is not accepted. Mutations return `TERMS_REQUIRED` until the owner sets the final wording.
 - `PZD_MODERATOR_PLAYER_IDS` and `PZD_SUPPORT_CONTACT` are unset. Resolution and support stay closed.

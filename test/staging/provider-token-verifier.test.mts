@@ -56,7 +56,7 @@ test('valid Google assertion with raw nonce', () =>
       provider: 'google',
       token: token({ iss: 'https://accounts.google.com', nonce: rawNonce }),
     }),
-    { provider: 'google', subject: 'subject' },
+    { provider: 'google', subject: 'subject', picture: null },
   ));
 
 test('valid Google assertion with hashed nonce', () =>
@@ -66,7 +66,7 @@ test('valid Google assertion with hashed nonce', () =>
       provider: 'google',
       token: token({ iss: 'https://accounts.google.com', nonce: appleNonce }),
     }),
-    { provider: 'google', subject: 'subject' },
+    { provider: 'google', subject: 'subject', picture: null },
   ));
 
 test('accept Google audience array containing configured client', () =>
@@ -80,7 +80,7 @@ test('accept Google audience array containing configured client', () =>
         nonce: rawNonce,
       }),
     }),
-    { provider: 'google', subject: 'subject' },
+    { provider: 'google', subject: 'subject', picture: null },
   ));
 
 for (const [name, overrides] of Object.entries({
