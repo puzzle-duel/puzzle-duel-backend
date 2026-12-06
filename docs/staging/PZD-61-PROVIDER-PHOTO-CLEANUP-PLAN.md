@@ -32,6 +32,12 @@ This document inventories obsolete UGC artifacts after the provider-photo scope 
 4. Remove obsolete sharp/avatar-image code paths once tables are gone and CI no longer imports them.
 5. Update privacy / Store Data Safety statements for provider-photo-only sharing.
 
+## Consent / activation note (non-destructive)
+
+Public provider photo requires `terms_version = pzd-61-provider-photo-visibility-v1`.
+Legacy avatar consent must not be treated as photo publication authority.
+Staging activation order is binding in `docs/staging/SERVER-CONFIG.md` §8A.
+
 ## Explicitly out of scope for this change
 
 - Applying `0013`

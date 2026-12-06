@@ -3,7 +3,10 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
 import {
   validateGooglePictureUrl,
+  softSyncGoogleProviderPhoto,
+  resetProviderPhotoColumnProbe,
   GOOGLE_PICTURE_HOSTS,
+  PROVIDER_PHOTO_SYNC_TIMEOUT_MS,
 } from '../../src/staging/provider-photo.mts';
 import {
   verifyProviderAssertion,
@@ -12,6 +15,8 @@ import {
 import {
   handlePublicProfileCall,
   publicConsentProjection,
+  PROVIDER_PHOTO_VISIBILITY_TERMS_VERSION,
+  providerPhotoPublicationAllowed,
 } from '../../src/tournament/profile/player-public-profile.mts';
 import { safeDiagnosticErrorCode } from '../../src/diagnostics/http-correlation.mts';
 
@@ -190,21 +195,186 @@ test('PATCH refuses avatarKey and client-supplied photo URLs', async () => {
   }
 });
 
-test('consent revocation hides provider photo in public projection', () => {
+test('provider-photo consent version required; legacy avatar consent never publishes photo', () => {
   const base = {
     nickname: 'Ada',
     publicId: '11111111-1111-4111-8111-111111111111',
     avatarKind: 'bundled',
     avatarKey: 'avatar_01',
     providerPhotoUrl: 'https://lh3.googleusercontent.com/a/ok',
-    termsVersion: 'terms-v1',
     showcase: [{ badgeId: 'loyalty' }],
   };
-  const shown = publicConsentProjection({ ...base, consented: true });
+  assert.equal(providerPhotoPublicationAllowed('legacy-avatar-terms-v1'), false);
+  assert.equal(providerPhotoPublicationAllowed(PROVIDER_PHOTO_VISIBILITY_TERMS_VERSION), true);
+  const legacy = publicConsentProjection({
+    ...base,
+    consented: true,
+    termsVersion: 'legacy-avatar-terms-v1',
+  });
+  assert.equal(legacy.providerPhotoUrl, null);
+  assert.equal(legacy.nickname, 'Ada');
+  const shown = publicConsentProjection({
+    ...base,
+    consented: true,
+    termsVersion: PROVIDER_PHOTO_VISIBILITY_TERMS_VERSION,
+  });
   assert.equal(shown.providerPhotoUrl, 'https://lh3.googleusercontent.com/a/ok');
-  assert.equal(shown.nickname, 'Ada');
-  const hidden = publicConsentProjection({ ...base, consented: false });
+  const hidden = publicConsentProjection({
+    ...base,
+    consented: false,
+    termsVersion: PROVIDER_PHOTO_VISIBILITY_TERMS_VERSION,
+  });
   assert.equal(hidden.providerPhotoUrl, null);
   assert.notEqual(hidden.nickname, 'Ada');
   assert.deepEqual(hidden.showcase, []);
+});
+
+test('softSyncGoogleProviderPhoto bounds latency and destroys hung clients', async () => {
+  resetProviderPhotoColumnProbe();
+  let released = 0;
+  let destroyed = 0;
+  const hangingPool = {
+    async query() {
+      return { rows: [{ ok: true }] };
+    },
+    async connect() {
+      return {
+        async query() {
+          await new Promise((resolve) => setTimeout(resolve, 800));
+          return { rowCount: 1, rows: [{ provider_photo_url: null, profile_revision: 1 }] };
+        },
+        release(destroy?: boolean) {
+          released += 1;
+          if (destroy) destroyed += 1;
+        },
+      };
+    },
+  };
+  const started = Date.now();
+  const result = await softSyncGoogleProviderPhoto(
+    hangingPool as never,
+    '11111111-1111-4111-8111-111111111111',
+    'https://lh3.googleusercontent.com/a/ok',
+    undefined,
+    150,
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(result, 'failed');
+  assert.ok(elapsed < 600, `expected bounded failure, took ${elapsed}ms`);
+  assert.equal(released, 1);
+  assert.equal(destroyed, 1);
+  assert.ok(PROVIDER_PHOTO_SYNC_TIMEOUT_MS >= 1_000);
+});
+
+test('auth-style checkout releases before optional photo sync under constrained pool', async () => {
+  resetProviderPhotoColumnProbe();
+  let inUse = 0;
+  let peak = 0;
+  const events: string[] = [];
+  const pool = {
+    async query() {
+      return { rows: [{ ok: true }] };
+    },
+    async connect() {
+      inUse += 1;
+      peak = Math.max(peak, inUse);
+      return {
+        async query(sql: string) {
+          if (typeof sql === 'string' && sql.includes('FOR UPDATE')) {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            return { rowCount: 1, rows: [{ provider_photo_url: null, profile_revision: 1 }] };
+          }
+          return { rowCount: 0, rows: [] };
+        },
+        release() {
+          inUse -= 1;
+        },
+      };
+    },
+  };
+
+  async function fakeLoginThenSoftSync(label: string, picture: string) {
+    const authClient = await pool.connect();
+    try {
+      events.push(`${label}:auth-begin`);
+      await authClient.query('BEGIN');
+      await authClient.query('COMMIT');
+      events.push(`${label}:auth-commit`);
+    } finally {
+      authClient.release();
+      events.push(`${label}:auth-release`);
+    }
+    events.push(`${label}:sync-start`);
+    const sync = await softSyncGoogleProviderPhoto(
+      pool as never,
+      '11111111-1111-4111-8111-111111111111',
+      picture,
+      undefined,
+      500,
+    );
+    events.push(`${label}:sync-${sync}`);
+    return sync;
+  }
+
+  const results = await Promise.all([
+    fakeLoginThenSoftSync('a', 'https://lh3.googleusercontent.com/a/a'),
+    fakeLoginThenSoftSync('b', 'https://lh3.googleusercontent.com/a/b'),
+  ]);
+  assert.ok(results.every((item) => item === 'updated' || item === 'failed'));
+  assert.ok(peak <= 2, `pool peak ${peak}`);
+  assert.equal(inUse, 0);
+  const firstSync = events.findIndex((item) => item.endsWith(':sync-start'));
+  const matchingRelease = events.slice(0, firstSync).filter((item) => item.endsWith(':auth-release'));
+  assert.ok(matchingRelease.length >= 1, 'auth must release before first soft-sync');
+});
+
+test('constrained pool: concurrent soft-sync does not starve a second checkout', async () => {
+  resetProviderPhotoColumnProbe();
+  let inUse = 0;
+  let peak = 0;
+  let connects = 0;
+  const pool = {
+    async query() {
+      return { rows: [{ ok: true }] };
+    },
+    async connect() {
+      connects += 1;
+      inUse += 1;
+      peak = Math.max(peak, inUse);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return {
+        async query(sql: string) {
+          if (typeof sql === 'string' && sql.includes('BEGIN')) return { rowCount: 0, rows: [] };
+          if (typeof sql === 'string' && sql.includes('FOR UPDATE')) {
+            return { rowCount: 1, rows: [{ provider_photo_url: null, profile_revision: 1 }] };
+          }
+          return { rowCount: 1, rows: [] };
+        },
+        release() {
+          inUse -= 1;
+        },
+      };
+    },
+  };
+  const playerA = '11111111-1111-4111-8111-111111111111';
+  const playerB = '22222222-2222-4222-8222-222222222222';
+  const results = await Promise.all([
+    softSyncGoogleProviderPhoto(pool as never, playerA, 'https://lh3.googleusercontent.com/a/a', undefined, 1_000),
+    softSyncGoogleProviderPhoto(pool as never, playerB, 'https://lh3.googleusercontent.com/a/b', undefined, 1_000),
+  ]);
+  assert.ok(results.every((item) => item === 'updated' || item === 'failed' || item === 'unchanged'));
+  assert.equal(connects, 2);
+  assert.ok(peak <= 2);
+  assert.equal(inUse, 0);
+});
+
+test('validateGooglePictureUrl rejects non-443 ports and redirect-shaped queries', () => {
+  assert.equal(
+    validateGooglePictureUrl('https://lh3.googleusercontent.com:8443/a/x'),
+    null,
+  );
+  assert.equal(
+    validateGooglePictureUrl('https://lh3.googleusercontent.com/a/x?redirect=https://evil'),
+    null,
+  );
 });

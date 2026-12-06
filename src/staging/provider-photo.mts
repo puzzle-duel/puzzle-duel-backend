@@ -14,6 +14,8 @@ export const GOOGLE_PICTURE_HOSTS = new Set([
 ]);
 
 export const PROVIDER_PHOTO_URL_MAX = 2048;
+/** Soft-sync must never starve the auth pool. */
+export const PROVIDER_PHOTO_SYNC_TIMEOUT_MS = 1_500;
 
 /**
  * Validate an optional Google OIDC picture claim.
@@ -42,7 +44,10 @@ export function validateGooglePictureUrl(raw: unknown): string | null {
       lower.includes('access') ||
       lower.includes('secret') ||
       lower.includes('password') ||
-      lower.includes('auth')
+      lower.includes('auth') ||
+      lower.includes('redirect') ||
+      lower.includes('continue') ||
+      lower.includes('url')
     ) {
       return null;
     }
@@ -52,6 +57,26 @@ export function validateGooglePictureUrl(raw: unknown): string | null {
   const normalized = url.toString();
   if (normalized.length > PROVIDER_PHOTO_URL_MAX) return null;
   return normalized;
+}
+
+async function withSoftSyncTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('PROVIDER_PHOTO_SYNC_TIMEOUT')),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 let providerPhotoColumnReady: boolean | null = null;
@@ -86,70 +111,86 @@ export async function providerPhotoColumnPresent(
  * Persist or clear Google picture metadata for a player.
  * Apple auth must not call this — callers only invoke after Google assertion
  * so a linked Google photo is never cleared by Apple login.
- * Never throws to the caller.
+ * Never throws to the caller. Timed-out work destroys the held client so the
+ * pool is not starved after the auth transaction has already released.
  */
 export async function softSyncGoogleProviderPhoto(
   pool: pg.Pool,
   playerId: string,
   pictureClaim: unknown,
   ensureProfile?: (pool: pg.Pool, playerId: string) => Promise<void>,
+  timeoutMs: number = PROVIDER_PHOTO_SYNC_TIMEOUT_MS,
 ): Promise<'updated' | 'unchanged' | 'skipped' | 'failed'> {
-  try {
-    if (!/^[0-9a-f-]{36}$/i.test(playerId)) return 'skipped';
-    if (!(await providerPhotoColumnPresent(pool))) return 'skipped';
-    const nextUrl = validateGooglePictureUrl(pictureClaim);
-    if (ensureProfile) {
-      try {
-        await ensureProfile(pool, playerId);
-      } catch {
-        // Profile ensure failure must not break auth; skip photo sync.
-        return 'failed';
-      }
-    }
-    const client = await pool.connect();
+  let client: pg.PoolClient | undefined;
+  let timedOut = false;
+  let released = false;
+  const release = (destroy: boolean) => {
+    if (!client || released) return;
+    released = true;
     try {
-      await client.query('BEGIN');
-      const locked = await client.query<{
-        provider_photo_url: string | null;
-        profile_revision: number;
-      }>(
-        `SELECT provider_photo_url, profile_revision
-         FROM player_public_profile
-         WHERE player_id = $1
-         FOR UPDATE`,
-        [playerId],
-      );
-      if (locked.rowCount !== 1) {
-        await client.query('ROLLBACK');
-        return 'skipped';
-      }
-      const current = locked.rows[0]!.provider_photo_url;
-      if (current === nextUrl) {
-        await client.query('ROLLBACK');
-        return 'unchanged';
-      }
-      await client.query(
-        `UPDATE player_public_profile
-         SET provider_photo_url = $2,
-             profile_revision = profile_revision + 1,
-             updated_at = clock_timestamp()
-         WHERE player_id = $1`,
-        [playerId, nextUrl],
-      );
-      await client.query('COMMIT');
-      return 'updated';
-    } catch (error) {
-      try {
-        await client.query('ROLLBACK');
-      } catch {
-        // ignore rollback failure during fail-soft path
-      }
-      void error;
-      return 'failed';
-    } finally {
-      client.release();
+      client.release(destroy);
+    } catch {
+      // ignore double-release / destroy races after timeout
     }
+  };
+  try {
+    return await withSoftSyncTimeout((async () => {
+      if (!/^[0-9a-f-]{36}$/i.test(playerId)) return 'skipped' as const;
+      if (!(await providerPhotoColumnPresent(pool))) return 'skipped' as const;
+      const nextUrl = validateGooglePictureUrl(pictureClaim);
+      if (ensureProfile) {
+        try {
+          await ensureProfile(pool, playerId);
+        } catch {
+          return 'failed' as const;
+        }
+      }
+      client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const locked = await client.query<{
+          provider_photo_url: string | null;
+          profile_revision: number;
+        }>(
+          `SELECT provider_photo_url, profile_revision
+           FROM player_public_profile
+           WHERE player_id = $1
+           FOR UPDATE`,
+          [playerId],
+        );
+        if (locked.rowCount !== 1) {
+          await client.query('ROLLBACK');
+          return 'skipped' as const;
+        }
+        const current = locked.rows[0]!.provider_photo_url;
+        if (current === nextUrl) {
+          await client.query('ROLLBACK');
+          return 'unchanged' as const;
+        }
+        await client.query(
+          `UPDATE player_public_profile
+           SET provider_photo_url = $2,
+               profile_revision = profile_revision + 1,
+               updated_at = clock_timestamp()
+           WHERE player_id = $1`,
+          [playerId, nextUrl],
+        );
+        await client.query('COMMIT');
+        return 'updated' as const;
+      } catch (error) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          // ignore rollback failure during fail-soft path
+        }
+        void error;
+        return 'failed' as const;
+      }
+    })(), timeoutMs);
   } catch {
+    timedOut = true;
     return 'failed';
+  } finally {
+    release(timedOut);
   }
 }

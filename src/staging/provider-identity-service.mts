@@ -147,6 +147,7 @@ export class PostgresProviderIdentityAuth {
     };
     const now = input.now ?? new Date();
     const client = await this.pool.connect();
+    let committed: { playerId: string; bundle: ProviderCredentialBundle } | null = null;
     try {
       await client.query('BEGIN');
       await consumeProviderChallenge(client, scope, input.nonce);
@@ -195,14 +196,17 @@ export class PostgresProviderIdentityAuth {
         now,
       });
       await client.query('COMMIT');
-      await this.#softSyncPhotoAfterAuth(identity, playerId);
-      return bundle;
+      committed = { playerId, bundle };
     } catch (error) {
       await client.query('ROLLBACK');
       throw mapError(error);
     } finally {
       client.release();
     }
+    if (!committed) throw new ProviderAuthError('AUTH_UNAVAILABLE');
+    // Photo metadata uses a separate pool checkout after auth release.
+    await this.#softSyncPhotoAfterAuth(identity, committed.playerId);
+    return committed.bundle;
   }
 
   /**
@@ -234,6 +238,7 @@ export class PostgresProviderIdentityAuth {
     };
     const now = input.now ?? new Date();
     const client = await this.pool.connect();
+    let committed: { playerId: string; bundle: ProviderCredentialBundle } | null = null;
     try {
       await client.query('BEGIN');
       await consumeProviderChallenge(client, scope, input.nonce);
@@ -258,14 +263,16 @@ export class PostgresProviderIdentityAuth {
       );
       const bundle = await this.#issueVerifiedFamily(client, playerId, now);
       await client.query('COMMIT');
-      await this.#softSyncPhotoAfterAuth(identity, playerId);
-      return bundle;
+      committed = { playerId, bundle };
     } catch (error) {
       await client.query('ROLLBACK');
       throw mapError(error);
     } finally {
       client.release();
     }
+    if (!committed) throw new ProviderAuthError('AUTH_UNAVAILABLE');
+    await this.#softSyncPhotoAfterAuth(identity, committed.playerId);
+    return committed.bundle;
   }
 
   async link(input: {
@@ -291,6 +298,8 @@ export class PostgresProviderIdentityAuth {
     };
     const now = input.now ?? new Date();
     const client = await this.pool.connect();
+    let committedGuestPlayerId: string | null = null;
+    let committedBundle: ProviderCredentialBundle | null = null;
     try {
       await client.query('BEGIN');
       // Exact authenticated guest family first — stale/revoked/upgraded/expired proof fails closed.
@@ -351,14 +360,19 @@ export class PostgresProviderIdentityAuth {
       );
       const bundle = await this.#issueVerifiedFamily(client, input.guestPlayerId, now);
       await client.query('COMMIT');
-      await this.#softSyncPhotoAfterAuth(identity, input.guestPlayerId);
-      return bundle;
+      committedGuestPlayerId = input.guestPlayerId;
+      committedBundle = bundle;
     } catch (error) {
       await client.query('ROLLBACK');
       throw mapError(error);
     } finally {
       client.release();
     }
+    if (!committedGuestPlayerId || !committedBundle) {
+      throw new ProviderAuthError('AUTH_UNAVAILABLE');
+    }
+    await this.#softSyncPhotoAfterAuth(identity, committedGuestPlayerId);
+    return committedBundle;
   }
 
   /**

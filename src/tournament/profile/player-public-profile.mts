@@ -34,6 +34,8 @@ export const BUNDLED_AVATAR_KEYS = [
 export const DEFAULT_AVATAR_KEY = 'avatar_01';
 /** Not an approved legal text. Mutations require PZD_VISIBILITY_TERMS_VERSION. */
 export const VISIBILITY_TERMS_VERSION_UNAPPROVED = 'pzd-61-provisional-visibility-v1';
+/** Explicit provider-photo publication consent. Legacy avatar-era terms never authorize photos. */
+export const PROVIDER_PHOTO_VISIBILITY_TERMS_VERSION = 'pzd-61-provider-photo-visibility-v1';
 export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 /** Owner-approved 2026-12-03: 3 gallery uploads per account per 24 hours. */
 const AVATAR_UPLOADS_PER_DAY = 3;
@@ -89,6 +91,15 @@ export function visibilityConsentAccepted(
 }
 
 /**
+ * Provider photo publication requires the explicit provider-photo consent version.
+ * A legacy avatar-era acceptance (or any other terms string) never authorizes photos,
+ * even when nickname/showcase consent is otherwise considered accepted.
+ */
+export function providerPhotoPublicationAllowed(termsVersion: string | null): boolean {
+  return termsVersion === PROVIDER_PHOTO_VISIBILITY_TERMS_VERSION;
+}
+
+/**
  * reviewDueAtMs is accepted so callers cannot treat the deadline as a publish
  * signal. A user report never publishes a photo. Publication is only
  * resolveAvatarReview for the exact object id and revision.
@@ -128,7 +139,9 @@ export function publicConsentProjection(input: {
   // UGC custom avatars are retired — never project customAvatarPublic.
   void input.avatarKind;
   void input.env;
-  const photo = input.consented && typeof input.providerPhotoUrl === 'string'
+  const photo = input.consented
+    && providerPhotoPublicationAllowed(input.termsVersion)
+    && typeof input.providerPhotoUrl === 'string'
     && input.providerPhotoUrl.startsWith('https://')
     ? input.providerPhotoUrl
     : null;
@@ -685,7 +698,9 @@ export async function patchOwnPublicSettings(
   }
   const wantsNick = body.nickname !== undefined;
   const wantsShowcase = body.showcaseBadgeIds !== undefined;
-  const wantsTerms = body.acceptVisibilityTerms === true;
+  const wantsTermsAccept = body.acceptVisibilityTerms === true;
+  const wantsTermsRevoke = body.acceptVisibilityTerms === false;
+  const wantsTerms = wantsTermsAccept || wantsTermsRevoke;
   if (!wantsNick && !wantsShowcase && !wantsTerms) {
     throw new PublicProfileError(400, 'MALFORMED_REQUEST');
   }
@@ -734,8 +749,10 @@ export async function patchOwnPublicSettings(
       throw new PublicProfileError(409, 'REVISION_CONFLICT');
     }
     const mutating = wantsNick || wantsShowcase;
-    if (wantsTerms && approvedTerms === null) throw new PublicProfileError(422, 'TERMS_REQUIRED');
-    if (mutating && !visibilityConsentAccepted(row.terms_version, approvedTerms, wantsTerms)) {
+    if (wantsTermsAccept && approvedTerms === null) {
+      throw new PublicProfileError(422, 'TERMS_REQUIRED');
+    }
+    if (mutating && !visibilityConsentAccepted(row.terms_version, approvedTerms, wantsTermsAccept)) {
       throw new PublicProfileError(422, 'TERMS_REQUIRED');
     }
 
@@ -769,6 +786,12 @@ export async function patchOwnPublicSettings(
         );
       }
     }
+    let nextTerms = row.terms_version;
+    if (wantsTermsAccept && approvedTerms !== null) {
+      nextTerms = approvedTerms;
+    } else if (wantsTermsRevoke) {
+      nextTerms = null;
+    }
     await client.query(
       `UPDATE player_public_profile
        SET nickname = $2,
@@ -779,9 +802,9 @@ export async function patchOwnPublicSettings(
            avatar_key = CASE WHEN $7 THEN $6 ELSE avatar_key END,
            avatar_revision = avatar_revision + CASE WHEN $7 THEN 1 ELSE 0 END,
            profile_revision = profile_revision + 1,
-           terms_version = CASE WHEN $8 THEN $9 ELSE terms_version END,
+           terms_version = $8,
            updated_at = clock_timestamp()
-       WHERE player_id = $1 AND profile_revision = $10`,
+       WHERE player_id = $1 AND profile_revision = $9`,
       [
         playerId,
         nextNickname,
@@ -790,8 +813,7 @@ export async function patchOwnPublicSettings(
         nextChanged,
         nextAvatar,
         avatarChanged,
-        wantsTerms && approvedTerms !== null,
-        approvedTerms,
+        nextTerms,
         revision,
       ],
     );
