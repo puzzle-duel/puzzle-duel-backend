@@ -62,14 +62,15 @@ export async function reconcileMissingOfficialSeriesAwards(
     completed_at_ms: string | number;
   }>;
   try {
+    // Join on global (source_type, source_id) only — a remapped player_id must
+    // not treat an already-awarded series as missing.
     missing = await pool.query(
     `SELECT c.series_id::text AS series_id,
             c.player_id,
             c.completed_at_ms
      FROM tournament_daily_series_completion AS c
      LEFT JOIN player_progression_award AS a
-       ON a.player_id = c.player_id
-      AND a.source_type = $1
+       ON a.source_type = $1
       AND a.source_id = c.series_id::text
      WHERE a.source_id IS NULL
        ${filter}

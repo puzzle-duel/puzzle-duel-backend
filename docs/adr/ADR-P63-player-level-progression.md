@@ -91,12 +91,17 @@ Preferred minimum-cost shape (see
 1. One progression projection row per `player_id` (`xp BIGINT`, `rule_version`,
    `revision`) — level/frame derived in pure math, not redundantly persisted as
    authority.
-2. Minimal exactly-once award ledger keyed by canonical series identity
-   (`player_id`, `source_type`, `source_id` — **not** `rule_version`) with atomic
-   insert+increment. `rule_version` is stored per award row for audit only.
-3. Staging migration **0014** (`0014_player_progression.sql` + verify twin) drafted
+2. Minimal exactly-once award ledger with **global** `PRIMARY KEY (source_type, source_id)`.
+   The same canonical official series cannot mint XP twice even if `player_id` or
+   `rule_version` changes (account link / identity remap / rule bump). `player_id`
+   and `rule_version` are stored columns for audit/recipient, not uniqueness keys.
+3. Official-series grants verify `tournament_daily_series_completion.player_id`
+   inside the same transaction as ledger insert + projection increment. Source
+   advisory lock serializes concurrent remaps.
+4. Staging migration **0014** (`0014_player_progression.sql` + verify twin) drafted
    after inventory **0013**. **Do not apply live** without owner apply/verify gate.
-4. Historical backfill is a separate plan/apply/verify gate.
+5. Historical backfill is a separate plan/apply/verify gate. XP failures never fail
+   committed F2-B publication.
 
 ## Consequences
 

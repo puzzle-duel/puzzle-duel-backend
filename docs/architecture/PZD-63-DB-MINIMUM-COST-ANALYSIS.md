@@ -36,9 +36,9 @@ client-reported events, token refresh.
 | Table | Role |
 | --- | --- |
 | `player_progression` | `player_id` PK TEXT, `xp BIGINT CHECK (xp >= 0)`, `rule_version TEXT`, `revision BIGINT`, timestamps |
-| `player_progression_award` | PK `(player_id, source_type, source_id)` — `rule_version` stored per row but **excluded** from uniqueness so economy upgrades cannot re-award the same official series |
+| `player_progression_award` | **Global** PK `(source_type, source_id)`; `player_id` + `rule_version` stored for recipient/audit only |
 
-**PK without `rule_version`:** duplicate prevention keys stable F2-B series identity only.
+**Global source uniqueness:** the same canonical official series cannot mint XP twice even if `player_id` remaps (account link) or `rule_version` changes. Official grants verify `tournament_daily_series_completion.player_id` in the award transaction.
 A future `progression-002` rule change must not mint a second +100 for the same
 `series_id`; reconciliation and backfill remain idempotent on source identity.
 

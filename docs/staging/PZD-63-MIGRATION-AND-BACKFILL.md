@@ -7,7 +7,9 @@ explicit owner approval on Jira PZD-63.
 
 - DDL: `migrations/staging/0014_player_progression.sql`
 - Verify: `migrations/staging/0014_player_progression.verify.sql`
+  (asserts PK is exactly `(source_type, source_id)`)
 - Runtime: `PZD_PLAYER_PROGRESSION_ENABLED` (default **OFF** — schema alone does not award)
+- Exactly-once: global source uniqueness + F2-B ownership check in the award TX
 - Backfill: `backfillOfficialSeriesXpBatch` in `progression-reconcile.mts` (callable; never auto-run on deploy)
 
 ## Preconditions

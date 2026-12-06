@@ -7,13 +7,36 @@ import {
   progressionAdvisoryKeys,
   progressionAwardWire,
   progressionAwardWireForOfficialSeries,
+  progressionSourceAdvisoryKeys,
   publicProgressionProjection,
   resetProgressionSchemaProbe,
+  type ProgressionAwardResult,
 } from '../../../src/tournament/progression/progression-awards.mts';
 import {
   snapshotForXp,
   XP_PER_OFFICIAL_SERIES,
 } from '../../../src/tournament/progression/progression-math.mts';
+
+function denied(
+  extras: Partial<ProgressionAwardResult> = {},
+): ProgressionAwardResult {
+  return {
+    granted: false,
+    duplicatePrevented: false,
+    ownershipRejected: false,
+    sourceMissing: false,
+    xpDelta: 0,
+    totalXp: 0,
+    previousLevel: 1,
+    level: 1,
+    frameTier: 'neutral',
+    levelsGained: 0,
+    snapshot: snapshotForXp(0),
+    revision: 0,
+    awardedPlayerId: null,
+    ...extras,
+  };
+}
 
 describe('PZD-63 progression awards (pure)', () => {
   it('feature flag defaults OFF', () => {
@@ -31,6 +54,12 @@ describe('PZD-63 progression awards (pure)', () => {
     assert.notEqual(b, 0);
     assert.ok(a >= -0x8000_0000 && a <= 0x7fff_ffff);
     assert.ok(b >= -0x8000_0000 && b <= 0x7fff_ffff);
+
+    const [s1, s2] = progressionSourceAdvisoryKeys('official_series', 'series-1');
+    const [s1b, s2b] = progressionSourceAdvisoryKeys('official_series', 'series-1');
+    assert.equal(s1, s1b);
+    assert.equal(s2, s2b);
+    assert.notDeepEqual([s1, s2], progressionSourceAdvisoryKeys('official_series', 'series-2'));
   });
 
   it('public and private projections agree on level and frame', () => {
@@ -49,26 +78,22 @@ describe('PZD-63 progression awards (pure)', () => {
     assert.equal(priv!.revision, 2);
   });
 
-  it('progressionAwardWire omits flag-off, duplicate, and ungranted', () => {
+  it('progressionAwardWire omits flag-off, duplicate, ownership reject, and ungranted', () => {
     assert.equal(progressionAwardWire(null), undefined);
     assert.equal(
-      progressionAwardWire({
-        granted: false,
-        duplicatePrevented: true,
-        xpDelta: 0,
-        totalXp: 0,
-        previousLevel: 1,
-        level: 1,
-        frameTier: 'neutral',
-        levelsGained: 0,
-        snapshot: snapshotForXp(0),
-        revision: 0,
-      }),
+      progressionAwardWire(denied({ duplicatePrevented: true, awardedPlayerId: 'other' })),
       undefined,
     );
+    assert.equal(
+      progressionAwardWire(denied({ ownershipRejected: true, awardedPlayerId: 'owner' })),
+      undefined,
+    );
+    assert.equal(progressionAwardWire(denied({ sourceMissing: true })), undefined);
     const wire = progressionAwardWire({
       granted: true,
       duplicatePrevented: false,
+      ownershipRejected: false,
+      sourceMissing: false,
       xpDelta: 100,
       totalXp: 100,
       previousLevel: 1,
@@ -77,6 +102,7 @@ describe('PZD-63 progression awards (pure)', () => {
       levelsGained: 1,
       snapshot: snapshotForXp(100),
       revision: 1,
+      awardedPlayerId: 'p',
     });
     assert.deepEqual(wire, {
       xpDelta: 100,
