@@ -325,6 +325,7 @@ describePg('PZD-63 progression awards PostgreSQL lifecycle', () => {
       seriesId,
       playerId,
       1_700_000_000_000,
+      envOn,
     );
     assert.equal(enq, 'enqueued');
 
@@ -341,7 +342,14 @@ describePg('PZD-63 progression awards PostgreSQL lifecycle', () => {
     assert.equal(await countXp(pool, playerId), 0);
 
     // Enqueue again and grant via already-trusted path (F2-B post-commit style).
-    await enqueueOfficialSeriesLiveRecovery(pool, seriesId, playerId, 1_700_000_000_000);
+    const enq2 = await enqueueOfficialSeriesLiveRecovery(
+      pool,
+      seriesId,
+      playerId,
+      1_700_000_000_000,
+      envOn,
+    );
+    assert.equal(enq2, 'enqueued');
     const granted = await awardOfficialSeriesXp(pool, playerId, seriesId, {
       env: envOn,
       ...trusted,
