@@ -1334,32 +1334,8 @@ export async function listPendingAvatars(
   moderatorId: string,
   env: NodeJS.ProcessEnv = process.env,
 ) {
+  void pool; void moderatorId; void env;
   throw new PublicProfileError(410, 'AVATAR_RETIRED');
-
-  if (!isModerator(moderatorId, env)) throw new PublicProfileError(403, 'MODERATION_FORBIDDEN');
-  requireReady(await schemaReady(pool));
-  const rows = await pool.query<{
-    object_id: string;
-    object_revision: number;
-    target_public_id: string;
-    created_at: Date;
-  }>(
-    `SELECT object.object_id::text, object.object_revision, profile.public_id::text AS target_public_id,
-            object.created_at
-     FROM player_avatar_object AS object
-     JOIN player_public_profile AS profile ON profile.player_id = object.player_id
-     WHERE object.status = 'pending'
-     ORDER BY object.created_at
-     LIMIT 50`,
-  );
-  return {
-    avatars: rows.rows.map((row) => ({
-      objectId: row.object_id,
-      objectRevision: row.object_revision,
-      targetPublicId: row.target_public_id,
-      submittedAt: row.created_at.toISOString(),
-    })),
-  };
 }
 
 export async function readPendingAvatar(
@@ -1368,25 +1344,8 @@ export async function readPendingAvatar(
   objectId: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<Buffer> {
+  void pool; void moderatorId; void objectId; void env;
   throw new PublicProfileError(410, 'AVATAR_RETIRED');
-
-  if (!isModerator(moderatorId, env)) throw new PublicProfileError(403, 'MODERATION_FORBIDDEN');
-  requireReady(await schemaReady(pool));
-  const row = await pool.query<{ object_key: string }>(
-    `SELECT object_key FROM player_avatar_object
-     WHERE object_id = $1 AND status = 'pending'`,
-    [objectId],
-  );
-  const key = row.rows[0]?.object_key;
-  const dir = env.PZD_AVATAR_QUARANTINE_DIR;
-  if (!key || !OBJECT_KEY_RE.test(key) || !dir || !isAbsolute(dir)) {
-    throw new PublicProfileError(404, 'NOT_FOUND');
-  }
-  try {
-    return await readFile(join(dir, key));
-  } catch {
-    throw new PublicProfileError(404, 'NOT_FOUND');
-  }
 }
 
 export async function resolveAvatarReview(
@@ -1397,113 +1356,10 @@ export async function resolveAvatarReview(
   action: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ) {
+  void pool; void moderatorId; void objectId; void objectRevision; void action; void env;
   throw new PublicProfileError(410, 'AVATAR_RETIRED');
-
-  if (!isModerator(moderatorId, env)) throw new PublicProfileError(403, 'MODERATION_FORBIDDEN');
-  if (action !== 'approve' && action !== 'reject') {
-    throw new PublicProfileError(400, 'MALFORMED_REQUEST');
-  }
-  if (typeof objectRevision !== 'number' || !Number.isInteger(objectRevision) || objectRevision < 1) {
-    throw new PublicProfileError(400, 'MALFORMED_REQUEST');
-  }
-  requireReady(await schemaReady(pool));
-  const located = await pool.query<{ player_id: string }>(
-    `SELECT player_id FROM player_avatar_object WHERE object_id = $1 AND status = 'pending'`,
-    [objectId],
-  );
-  const playerId = located.rows[0]?.player_id;
-  if (!playerId) throw new PublicProfileError(409, 'REVISION_CONFLICT');
-  return withAvatarLock(playerId, async () => {
-    const client = await pool.connect();
-    let removed: string | undefined;
-    try {
-      await client.query('BEGIN');
-      await client.query(
-        `SELECT player_id FROM player_public_profile WHERE player_id = $1 FOR UPDATE`,
-        [playerId],
-      );
-      const pending = await client.query<{
-        object_key: string;
-        object_revision: number;
-        terms_version: string | null;
-      }>(
-        `SELECT object.object_key, object.object_revision, profile.terms_version
-         FROM player_avatar_object AS object
-         JOIN player_public_profile AS profile ON profile.player_id = object.player_id
-         WHERE object.player_id = $1 AND object.status = 'pending'
-         FOR UPDATE`,
-        [playerId],
-      );
-      const row = pending.rows[0];
-      if (!row || row.object_revision !== objectRevision) {
-        throw new PublicProfileError(409, 'REVISION_CONFLICT');
-      }
-      const current = await client.query<{ object_id: string }>(
-        `SELECT object_id::text FROM player_avatar_object
-         WHERE player_id = $1 AND status = 'pending' AND object_id = $2`,
-        [playerId, objectId],
-      );
-      if (!current.rows[0]) throw new PublicProfileError(409, 'REVISION_CONFLICT');
-      if (action === 'approve' && !visibilityConsentAccepted(
-        row.terms_version,
-        approvedVisibilityTermsVersion(env),
-        false,
-      )) {
-        throw new PublicProfileError(422, 'TERMS_REQUIRED');
-      }
-      if (action === 'approve' && !avatarUgcEnabled(env)) {
-        throw new PublicProfileError(403, 'AVATAR_UGC_DISABLED');
-      }
-      if (action === 'approve') {
-        const previous = await client.query<{ object_key: string }>(
-          `DELETE FROM player_avatar_object
-           WHERE player_id = $1 AND status = 'approved'
-           RETURNING object_key`,
-          [playerId],
-        );
-        removed = previous.rows[0]?.object_key;
-        await client.query(
-          `UPDATE player_avatar_object SET status = 'approved'
-           WHERE player_id = $1 AND status = 'pending' AND object_id = $2
-             AND object_revision = $3`,
-          [playerId, objectId, objectRevision],
-        );
-        await client.query(
-          `UPDATE player_public_profile
-           SET avatar_kind = 'custom',
-               avatar_revision = avatar_revision + 1,
-               profile_revision = profile_revision + 1,
-               updated_at = clock_timestamp()
-           WHERE player_id = $1`,
-          [playerId],
-        );
-      } else {
-        const rejected = await client.query<{ object_key: string }>(
-          `DELETE FROM player_avatar_object
-           WHERE player_id = $1 AND status = 'pending' AND object_id = $2
-             AND object_revision = $3
-           RETURNING object_key`,
-          [playerId, objectId, objectRevision],
-        );
-        removed = rejected.rows[0]?.object_key;
-      }
-      await client.query(
-        `INSERT INTO player_avatar_moderation_audit (
-           audit_id, object_id, player_id, object_revision, moderator_player_id, action
-         ) VALUES ($1, $2, $3, $4, $5, $6)`,
-        [randomUUID(), objectId, playerId, objectRevision, moderatorId, action],
-      );
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
-    if (removed && removed !== undefined) await removeObjectFiles(env.PZD_AVATAR_QUARANTINE_DIR, removed);
-    return { action, objectId, objectRevision };
-  });
 }
+
 const PLAYER_PATH =
   /^\/v1\/players\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(profile|reports|block|avatar)$/;
 const AVATAR_REVIEW_PATH =
