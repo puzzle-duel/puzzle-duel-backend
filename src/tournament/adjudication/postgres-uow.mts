@@ -27,6 +27,11 @@ import type {
 } from '../results/f2b-publication.mts';
 import { onTournamentSeriesCompleted } from '../badges/badge-evaluators.mts';
 import {
+  awardOfficialSeriesXp,
+  progressionAwardWire,
+  type ProgressionAwardWire,
+} from '../progression/progression-awards.mts';
+import {
   isTimely,
   playWindowAllows,
   refreshIdleDeadlineForResume,
@@ -83,6 +88,7 @@ export type AdjudicateMoveResult =
       result: ImmutableAdmissionResult;
       fence: SeriesFenceState;
       duplicateReplay?: boolean;
+      progressionAward?: ProgressionAwardWire;
     }
   | {
       decision: 'reject';
@@ -434,6 +440,7 @@ export class PostgresTrustedUnitOfWork {
 
       let badgeCompletion: {
         playerId: string;
+        seriesId: string;
         originalUtcDate: string;
         completedAtMs: number;
       } | null = null;
@@ -454,6 +461,7 @@ export class PostgresTrustedUnitOfWork {
         if (published.outcome === 'published') {
           badgeCompletion = {
             playerId: published.playerId,
+            seriesId: published.seriesId,
             originalUtcDate: published.originalUtcDate,
             completedAtMs: published.completedAtMs,
           };
@@ -498,6 +506,7 @@ export class PostgresTrustedUnitOfWork {
         await this.#faults.afterCommitBeforeResponse();
       }
 
+      let progressionAward: ProgressionAwardWire | undefined;
       if (badgeCompletion) {
         try {
           await onTournamentSeriesCompleted(this.#pool, badgeCompletion.playerId, {
@@ -507,9 +516,25 @@ export class PostgresTrustedUnitOfWork {
         } catch {
           // Badge reconciliation must not fail committed gameplay.
         }
+        try {
+          const xp = await awardOfficialSeriesXp(
+            this.#pool,
+            badgeCompletion.playerId,
+            badgeCompletion.seriesId,
+            { awardedAtMs: badgeCompletion.completedAtMs },
+          );
+          progressionAward = progressionAwardWire(xp);
+        } catch {
+          // XP award must not fail committed gameplay; reconcile recovers.
+        }
       }
 
-      return { decision: 'apply', result, fence: nextFence };
+      return {
+        decision: 'apply',
+        result,
+        fence: nextFence,
+        ...(progressionAward === undefined ? {} : { progressionAward }),
+      };
     } catch (err) {
       try {
         await client.query('ROLLBACK');

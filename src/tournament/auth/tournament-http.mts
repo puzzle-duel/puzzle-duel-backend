@@ -64,6 +64,7 @@ import {
   handlePublicProfileCall,
   isPublicProfilePath,
 } from '../profile/player-public-profile.mts';
+import { progressionAwardWireForOfficialSeries } from '../progression/progression-awards.mts';
 
 const MAX_BODY = 16_384;
 export const RANKED_AUTH_REQUIRED_ERROR = 'RANKED_AUTH_REQUIRED' as const;
@@ -842,6 +843,9 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           awaitAdvance: decision.awaitAdvance,
           duplicateReplay: decision.duplicateReplay ?? false,
           admissionResult: decision.admissionResult ?? null,
+          ...(decision.progressionAward === undefined
+            ? {}
+            : { progressionAward: decision.progressionAward }),
           ...(authoritativeBoard == null ? {} : { authoritativeBoard }),
         });
         return;
@@ -1169,6 +1173,16 @@ async function sendOwnedResults(
      ORDER BY subgame_ordinal`,
     [seriesId],
   );
+  let progressionAward: Awaited<ReturnType<typeof progressionAwardWireForOfficialSeries>>;
+  try {
+    progressionAward = await progressionAwardWireForOfficialSeries(
+      deps.pool,
+      playerId,
+      seriesId,
+    );
+  } catch {
+    progressionAward = undefined;
+  }
   send(res, 200, {
     seriesId,
     originalUtcDate: eligibility.originalUtcDate,
@@ -1182,6 +1196,7 @@ async function sendOwnedResults(
       label: ORDINAL_LABEL[Number(row.subgame_ordinal)] ?? String(row.subgame_ordinal),
       score: Number(row.score),
     })),
+    ...(progressionAward === undefined ? {} : { progressionAward }),
   });
 }
 

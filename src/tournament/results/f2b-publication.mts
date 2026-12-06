@@ -47,6 +47,7 @@ import {
   TOURNAMENT_RULES_VERSION,
 } from './player-personal-records.mts';
 import { onTournamentSeriesCompleted } from '../badges/badge-evaluators.mts';
+import { awardOfficialSeriesXp } from '../progression/progression-awards.mts';
 
 export const F2B_PROVENANCE_KEY_MIN_LENGTH = 32;
 
@@ -937,6 +938,16 @@ export class F2BPublicationService {
         } catch {
           // Badge evaluation must not fail an already-committed publication.
           // Observability: callers can reconcile via practice/tournament sync.
+        }
+        try {
+          await awardOfficialSeriesXp(
+            this.#pool,
+            result.playerId,
+            result.seriesId,
+            { awardedAtMs: result.completedAtMs },
+          );
+        } catch {
+          // XP award must not fail an already-committed publication.
         }
       }
       return result;

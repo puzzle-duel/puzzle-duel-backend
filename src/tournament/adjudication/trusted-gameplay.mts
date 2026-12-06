@@ -51,6 +51,7 @@ import type {
 } from './move-ledger.mts';
 import type { AtomicDeviceHandoffUnitOfWork } from './atomic-device-handoff.mts';
 import type { PostgresTrustedUnitOfWork } from './postgres-uow.mts';
+import type { ProgressionAwardWire } from '../progression/progression-awards.mts';
 import type { TrustedChallengeStore } from './trusted-challenge.mts';
 
 export type TrustedGameplayDecision =
@@ -67,6 +68,7 @@ export type TrustedGameplayDecision =
       duplicateReplay?: boolean;
       fence: SeriesFenceState;
       admissionResult?: ImmutableAdmissionResult;
+      progressionAward?: ProgressionAwardWire;
     }
   | {
       decision: 'reject';
@@ -150,6 +152,7 @@ function decisionFromResult(
   result: ImmutableAdmissionResult,
   fence: SeriesFenceState,
   duplicateReplay?: boolean,
+  progressionAward?: ProgressionAwardWire,
 ): TrustedGameplayDecision {
   if (result.decision === 'reject') {
     return {
@@ -175,6 +178,7 @@ function decisionFromResult(
     duplicateReplay,
     fence,
     admissionResult: result,
+    ...(progressionAward === undefined ? {} : { progressionAward }),
   };
 }
 
@@ -433,7 +437,12 @@ export class TrustedGameplayService {
           },
         });
         if (out.decision === 'apply') {
-          return decisionFromResult(out.result, out.fence, out.duplicateReplay);
+          return decisionFromResult(
+            out.result,
+            out.fence,
+            out.duplicateReplay,
+            out.progressionAward,
+          );
         }
         return {
           decision: 'reject',
