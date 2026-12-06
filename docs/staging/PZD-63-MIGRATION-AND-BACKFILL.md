@@ -54,11 +54,15 @@ DROP TABLE IF EXISTS public.player_progression;
 
 ## Live recovery (distinct from backfill)
 
-- F2-B post-commit enqueues `player_progression_live_recovery` then attempts award.
+- F2-B inserts publication-linked outbox **inside the publication TX** (savepoint-fenced).
+  Flag OFF → no progression write/queue insert. Enqueue failure does not abort F2-B.
+- Post-commit award is best-effort; crash after COMMIT leaves durable outbox.
 - Staging runtime `startOfficialSeriesLiveRecoveryLoop` drains due rows with backoff
-  (failed items cannot starve newer work).
+  and optionally activation-fenced missing-award enqueue
+  (`PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS` only — never unpaid historical backfill).
 - Each drain reuses trusted `authorizePublishedSeries` eligibility.
-- XP failures never fail F2-B publication.
+- XP failures never fail F2-B publication. Privacy-safe recovery diagnostics use
+  hashed series tokens only.
 
 ## Reconcile (operator helper — not automatic recovery)
 

@@ -36,21 +36,21 @@ BEGIN
     RAISE EXCEPTION 'VERIFY_FAIL: player_progression_award PK must be (source_type, source_id), got %', pk_cols;
   END IF;
 
-  -- Immutable receipt columns required.
+  -- Immutable receipt columns required (BIGINT SafeInteger-aligned).
   IF NOT EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'player_progression_award'
-      AND column_name = 'previous_level'
+      AND column_name = 'previous_level' AND data_type = 'bigint'
   ) OR NOT EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'player_progression_award'
-      AND column_name = 'awarded_total_xp'
+      AND column_name = 'awarded_total_xp' AND data_type = 'bigint'
   ) OR NOT EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'player_progression_award'
-      AND column_name = 'awarded_revision'
+      AND column_name = 'awarded_revision' AND data_type = 'bigint'
   ) THEN
-    RAISE EXCEPTION 'VERIFY_FAIL: immutable receipt columns missing';
+    RAISE EXCEPTION 'VERIFY_FAIL: immutable receipt BIGINT columns missing';
   END IF;
 
   IF NOT has_table_privilege('pzd_app_runtime', 'public.player_progression', 'SELECT')

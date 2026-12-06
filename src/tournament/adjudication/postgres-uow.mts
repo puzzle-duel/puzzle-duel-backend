@@ -31,7 +31,6 @@ import {
   progressionAwardWire,
   type ProgressionAwardWire,
 } from '../progression/progression-awards.mts';
-import { enqueueOfficialSeriesLiveRecovery } from '../progression/progression-live-recovery.mts';
 import {
   isTimely,
   playWindowAllows,
@@ -518,12 +517,7 @@ export class PostgresTrustedUnitOfWork {
           // Badge reconciliation must not fail committed gameplay.
         }
         try {
-          await enqueueOfficialSeriesLiveRecovery(
-            this.#pool,
-            badgeCompletion.seriesId,
-            badgeCompletion.playerId,
-            badgeCompletion.completedAtMs,
-          );
+          // Outbox is inserted inside F2-B publication TX when publisher is attached.
           const xp = await awardOfficialSeriesXp(
             this.#pool,
             badgeCompletion.playerId,
@@ -535,7 +529,7 @@ export class PostgresTrustedUnitOfWork {
           );
           progressionAward = progressionAwardWire(xp);
         } catch {
-          // XP award must not fail committed gameplay; live recovery drains queue.
+          // XP award must not fail committed gameplay; live recovery drains outbox.
         }
       }
 

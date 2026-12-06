@@ -23,9 +23,12 @@ $guard$;
 
 CREATE TABLE IF NOT EXISTS public.player_progression (
   player_id TEXT PRIMARY KEY,
-  xp BIGINT NOT NULL DEFAULT 0 CHECK (xp >= 0),
+  -- SafeInteger-aligned upper bound (Number.MAX_SAFE_INTEGER).
+  xp BIGINT NOT NULL DEFAULT 0
+    CHECK (xp >= 0 AND xp <= 9007199254740991),
   rule_version TEXT NOT NULL,
-  revision BIGINT NOT NULL DEFAULT 1 CHECK (revision >= 1),
+  revision BIGINT NOT NULL DEFAULT 1
+    CHECK (revision >= 1 AND revision <= 9007199254740991),
   created_at_ms BIGINT NOT NULL,
   updated_at_ms BIGINT NOT NULL,
   CONSTRAINT player_progression_rule_version_nonempty
@@ -41,12 +44,18 @@ CREATE TABLE IF NOT EXISTS public.player_progression_award (
   player_id TEXT NOT NULL,
   rule_version TEXT NOT NULL,
   xp_delta INTEGER NOT NULL CHECK (xp_delta > 0 AND xp_delta <= 100000),
-  -- Immutable historical receipt (never recomputed from later cumulative XP).
-  previous_level INTEGER NOT NULL CHECK (previous_level >= 1),
-  awarded_level INTEGER NOT NULL CHECK (awarded_level >= 1),
-  levels_gained INTEGER NOT NULL CHECK (levels_gained >= 0),
-  awarded_total_xp BIGINT NOT NULL CHECK (awarded_total_xp >= 0),
-  awarded_revision BIGINT NOT NULL CHECK (awarded_revision >= 1),
+  -- Immutable historical receipt. Levels use BIGINT to stay consistent with
+  -- uncapped progression + SafeInteger transport bounds (not INT4-limited).
+  previous_level BIGINT NOT NULL
+    CHECK (previous_level >= 1 AND previous_level <= 9007199254740991),
+  awarded_level BIGINT NOT NULL
+    CHECK (awarded_level >= 1 AND awarded_level <= 9007199254740991),
+  levels_gained BIGINT NOT NULL
+    CHECK (levels_gained >= 0 AND levels_gained <= 9007199254740991),
+  awarded_total_xp BIGINT NOT NULL
+    CHECK (awarded_total_xp >= 0 AND awarded_total_xp <= 9007199254740991),
+  awarded_revision BIGINT NOT NULL
+    CHECK (awarded_revision >= 1 AND awarded_revision <= 9007199254740991),
   frame_tier TEXT NOT NULL,
   awarded_at_ms BIGINT NOT NULL,
   provenance TEXT NOT NULL

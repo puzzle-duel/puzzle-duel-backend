@@ -1,18 +1,19 @@
 /**
  * PZD-63 durable live XP recovery (distinct from historical backfill).
  *
- * After F2-B commit, process crash or award failure may leave a series without
- * an award ledger row. This module:
- * 1) Enqueues a privacy-safe recovery work item (best-effort, never fails F2-B).
- * 2) Drains due items in bounded batches with attempt backoff (no starvation).
- * 3) Reuses the same trusted award path as live grants.
- *
- * Prefer embedding the tick in existing staging/UAT runtime — no new microservice.
+ * Publication-linked outbox is inserted INSIDE the F2-B publication transaction
+ * (savepoint-fenced) so COMMIT→enqueue crashes cannot lose work. Post-commit
+ * award clears the outbox on success. A separate activation-fenced reconcile
+ * covers enqueue-savepoint failure for completions at/after LIVE_SINCE only.
  */
 import type pg from 'pg';
 
 import { awardOfficialSeriesXp } from './progression-awards.mts';
-import { playerProgressionEnabled } from './progression-flag.mts';
+import {
+  OFFICIAL_SERIES_SOURCE_TYPE,
+  playerProgressionEnabled,
+  progressionLiveSinceMs,
+} from './progression-flag.mts';
 import { canonicalizeSeriesUuid } from './progression-uuid.mts';
 
 export type LiveRecoveryOutcomeCode =
@@ -25,7 +26,8 @@ export type LiveRecoveryOutcomeCode =
   | 'flag_off'
   | 'schema_missing'
   | 'award_error'
-  | 'invalid_series';
+  | 'invalid_series'
+  | 'skipped_pre_activation';
 
 export interface LiveRecoveryBatchResult {
   readonly scanned: number;
@@ -33,11 +35,18 @@ export interface LiveRecoveryBatchResult {
   readonly duplicates: number;
   readonly deferred: number;
   readonly cleared: number;
+  readonly enqueuedFromFence: number;
   readonly outcomes: ReadonlyArray<{
     readonly seriesId: string;
     readonly outcome: LiveRecoveryOutcomeCode;
   }>;
 }
+
+export type LiveRecoveryDiagnostic = {
+  readonly code: string;
+  readonly outcome: LiveRecoveryOutcomeCode;
+  readonly seriesIdHash?: string;
+};
 
 const DEFAULT_LIMIT = 25;
 const MAX_LIMIT = 100;
@@ -56,18 +65,34 @@ function backoffMs(attempts: number): number {
   return ms > MAX_BACKOFF_MS ? MAX_BACKOFF_MS : ms;
 }
 
-/** Best-effort enqueue after F2-B commit. Never throws to callers. */
-export async function enqueueOfficialSeriesLiveRecovery(
-  pool: pg.Pool,
+/** Privacy-safe series token (never log raw UUID in diagnostics). */
+export function hashSeriesIdForDiagnostic(seriesId: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < seriesId.length; i += 1) {
+    h = Math.imul(h ^ seriesId.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+/**
+ * Insert outbox row on an open publication transaction.
+ * Flag OFF / missing schema → no-op (no progression write).
+ * Uses SAVEPOINT so failure never aborts competitive publication.
+ */
+export async function enqueueOfficialSeriesLiveRecoveryInTx(
+  client: pg.PoolClient,
   seriesId: string,
   playerId: string,
   completedAtMs: number,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<LiveRecoveryOutcomeCode> {
+  if (!playerProgressionEnabled(env)) return 'flag_off';
   const canonical = canonicalizeSeriesUuid(seriesId);
   if (!canonical || !playerId) return 'invalid_series';
   const now = Date.now();
   try {
-    await pool.query(
+    await client.query('SAVEPOINT pzd63_xp_outbox');
+    await client.query(
       `INSERT INTO player_progression_live_recovery
          (series_id, player_id, completed_at_ms, attempts, next_attempt_at_ms,
           last_outcome, created_at_ms, updated_at_ms)
@@ -75,16 +100,117 @@ export async function enqueueOfficialSeriesLiveRecovery(
        ON CONFLICT (series_id) DO NOTHING`,
       [canonical, playerId, completedAtMs, now],
     );
+    await client.query('RELEASE SAVEPOINT pzd63_xp_outbox');
     return 'enqueued';
   } catch (error) {
+    try {
+      await client.query('ROLLBACK TO SAVEPOINT pzd63_xp_outbox');
+    } catch {
+      // ignore
+    }
     if (isMissingRelation(error)) return 'schema_missing';
     return 'award_error';
   }
 }
 
+/** Best-effort post-commit enqueue (legacy/tests). Prefer InTx. Flag OFF = no-op. */
+export async function enqueueOfficialSeriesLiveRecovery(
+  pool: pg.Pool,
+  seriesId: string,
+  playerId: string,
+  completedAtMs: number,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<LiveRecoveryOutcomeCode> {
+  if (!playerProgressionEnabled(env)) return 'flag_off';
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const outcome = await enqueueOfficialSeriesLiveRecoveryInTx(
+      client,
+      seriesId,
+      playerId,
+      completedAtMs,
+      env,
+    );
+    await client.query('COMMIT');
+    return outcome;
+  } catch {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    return 'award_error';
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Activation-fenced: enqueue missing awards only for completions at/after
+ * PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS. Never historical backfill.
+ */
+export async function enqueueActivationFencedMissingAwards(
+  pool: pg.Pool,
+  options: {
+    readonly limit?: number;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly onDiagnostic?: (d: LiveRecoveryDiagnostic) => void;
+  } = {},
+): Promise<{ scanned: number; enqueued: number }> {
+  const env = options.env ?? process.env;
+  if (!playerProgressionEnabled(env)) return { scanned: 0, enqueued: 0 };
+  const since = progressionLiveSinceMs(env);
+  if (since == null) return { scanned: 0, enqueued: 0 };
+
+  const limit = clampLimit(options.limit);
+  let missing: pg.QueryResult<{
+    series_id: string;
+    player_id: string;
+    completed_at_ms: string | number;
+  }>;
+  try {
+    missing = await pool.query(
+      `SELECT c.series_id::text AS series_id, c.player_id, c.completed_at_ms
+       FROM tournament_daily_series_completion AS c
+       LEFT JOIN player_progression_award AS a
+         ON a.source_type = $1 AND a.source_id = c.series_id::text
+       LEFT JOIN player_progression_live_recovery AS r
+         ON r.series_id = c.series_id
+       WHERE a.source_id IS NULL
+         AND r.series_id IS NULL
+         AND c.completed_at_ms >= $2
+       ORDER BY c.completed_at_ms ASC
+       LIMIT $3`,
+      [OFFICIAL_SERIES_SOURCE_TYPE, since, limit],
+    );
+  } catch (error) {
+    if (isMissingRelation(error)) return { scanned: 0, enqueued: 0 };
+    throw error;
+  }
+
+  let enqueued = 0;
+  for (const row of missing.rows) {
+    const outcome = await enqueueOfficialSeriesLiveRecovery(
+      pool,
+      row.series_id,
+      row.player_id,
+      Number(row.completed_at_ms),
+      env,
+    );
+    options.onDiagnostic?.({
+      code: 'progression_live_fence_enqueue',
+      outcome,
+      seriesIdHash: hashSeriesIdForDiagnostic(row.series_id),
+    });
+    if (outcome === 'enqueued') enqueued += 1;
+  }
+  return { scanned: missing.rows.length, enqueued };
+}
+
 /**
  * Drain due live-recovery rows. Uses trusted award path.
- * Failed items are deferred with exponential backoff so they cannot starve others.
+ * Failed items deferred with backoff (no starvation of newer work).
  */
 export async function runOfficialSeriesLiveRecoveryBatch(
   pool: pg.Pool,
@@ -93,6 +219,7 @@ export async function runOfficialSeriesLiveRecoveryBatch(
     readonly nowMs?: number;
     readonly provenanceKey: string;
     readonly env?: NodeJS.ProcessEnv;
+    readonly onDiagnostic?: (d: LiveRecoveryDiagnostic) => void;
   },
 ): Promise<LiveRecoveryBatchResult> {
   const empty: LiveRecoveryBatchResult = {
@@ -101,14 +228,20 @@ export async function runOfficialSeriesLiveRecoveryBatch(
     duplicates: 0,
     deferred: 0,
     cleared: 0,
+    enqueuedFromFence: 0,
     outcomes: [],
   };
-  if (!playerProgressionEnabled(options.env ?? process.env)) {
-    return empty;
-  }
+  const env = options.env ?? process.env;
+  if (!playerProgressionEnabled(env)) return empty;
   if (typeof options.provenanceKey !== 'string' || options.provenanceKey.length < 32) {
     return empty;
   }
+
+  const fenced = await enqueueActivationFencedMissingAwards(pool, {
+    limit: options.limit,
+    env,
+    onDiagnostic: options.onDiagnostic,
+  });
 
   const limit = clampLimit(options.limit);
   const now = options.nowMs ?? Date.now();
@@ -136,7 +269,6 @@ export async function runOfficialSeriesLiveRecoveryBatch(
       [now, limit],
     );
     dueRows = due.rows;
-    // Bump next_attempt immediately so concurrent workers skip these rows.
     for (const row of dueRows) {
       const attempts = Number(row.attempts);
       await claimClient.query(
@@ -155,7 +287,9 @@ export async function runOfficialSeriesLiveRecoveryBatch(
     } catch {
       // ignore
     }
-    if (isMissingRelation(error)) return empty;
+    if (isMissingRelation(error)) {
+      return { ...empty, enqueuedFromFence: fenced.enqueued };
+    }
     throw error;
   } finally {
     claimClient.release();
@@ -170,12 +304,25 @@ export async function runOfficialSeriesLiveRecoveryBatch(
   for (const row of dueRows) {
     const seriesId = row.series_id;
     const attempts = Number(row.attempts);
+    const since = progressionLiveSinceMs(env);
+    if (since != null && Number(row.completed_at_ms) < since) {
+      // Pre-activation work must not be auto-granted (historical backfill only).
+      await clearRecovery(pool, seriesId);
+      cleared += 1;
+      outcomes.push({ seriesId, outcome: 'skipped_pre_activation' });
+      options.onDiagnostic?.({
+        code: 'progression_live_recovery',
+        outcome: 'skipped_pre_activation',
+        seriesIdHash: hashSeriesIdForDiagnostic(seriesId),
+      });
+      continue;
+    }
     try {
       const result = await awardOfficialSeriesXp(pool, row.player_id, seriesId, {
         provenance: 'live_recovery',
         awardedAtMs: Number(row.completed_at_ms),
         provenanceKey: options.provenanceKey,
-        env: options.env ?? process.env,
+        env,
       });
       if (!result) {
         await markDeferred(pool, seriesId, attempts, 'flag_off', now);
@@ -188,6 +335,11 @@ export async function runOfficialSeriesLiveRecoveryBatch(
         granted += 1;
         cleared += 1;
         outcomes.push({ seriesId, outcome: 'granted' });
+        options.onDiagnostic?.({
+          code: 'progression_live_recovery',
+          outcome: 'granted',
+          seriesIdHash: hashSeriesIdForDiagnostic(seriesId),
+        });
         continue;
       }
       if (result.duplicatePrevented) {
@@ -204,12 +356,19 @@ export async function runOfficialSeriesLiveRecoveryBatch(
           : result.trustRejected
             ? 'trust_rejected'
             : 'award_error';
-      // Terminal trust/ownership failures: clear so they do not starve forever
-      // when the series will never become awardable for this claimant.
-      if (code === 'ownership_rejected' || code === 'source_missing' || code === 'trust_rejected') {
+      if (
+        code === 'ownership_rejected'
+        || code === 'source_missing'
+        || code === 'trust_rejected'
+      ) {
         await clearRecovery(pool, seriesId);
         cleared += 1;
         outcomes.push({ seriesId, outcome: code });
+        options.onDiagnostic?.({
+          code: 'progression_live_recovery',
+          outcome: code,
+          seriesIdHash: hashSeriesIdForDiagnostic(seriesId),
+        });
         continue;
       }
       await markDeferred(pool, seriesId, attempts, code, now);
@@ -219,6 +378,11 @@ export async function runOfficialSeriesLiveRecoveryBatch(
       await markDeferred(pool, seriesId, attempts, 'award_error', now);
       deferred += 1;
       outcomes.push({ seriesId, outcome: 'award_error' });
+      options.onDiagnostic?.({
+        code: 'progression_live_recovery',
+        outcome: 'award_error',
+        seriesIdHash: hashSeriesIdForDiagnostic(seriesId),
+      });
     }
   }
 
@@ -228,6 +392,7 @@ export async function runOfficialSeriesLiveRecoveryBatch(
     duplicates,
     deferred,
     cleared,
+    enqueuedFromFence: fenced.enqueued,
     outcomes,
   };
 }
@@ -252,7 +417,7 @@ async function markDeferred(
       [seriesId, nextAttempts, nextAt, outcome, now],
     );
   } catch {
-    // Best-effort diagnostics only.
+    // Best-effort.
   }
 }
 
@@ -267,10 +432,6 @@ async function clearRecovery(pool: pg.Pool, seriesId: string): Promise<void> {
   }
 }
 
-/**
- * Embeddable runtime loop for staging/UAT processes.
- * Returns a stop handle. No-op when flag OFF.
- */
 export function startOfficialSeriesLiveRecoveryLoop(
   pool: pg.Pool,
   options: {
@@ -279,6 +440,7 @@ export function startOfficialSeriesLiveRecoveryLoop(
     readonly limit?: number;
     readonly env?: NodeJS.ProcessEnv;
     readonly onBatch?: (result: LiveRecoveryBatchResult) => void;
+    readonly onDiagnostic?: (d: LiveRecoveryDiagnostic) => void;
   },
 ): { stop: () => void } {
   const intervalMs = options.intervalMs ?? 15_000;
@@ -294,6 +456,7 @@ export function startOfficialSeriesLiveRecoveryLoop(
         limit: options.limit,
         provenanceKey: options.provenanceKey,
         env: options.env ?? process.env,
+        onDiagnostic: options.onDiagnostic,
       });
       options.onBatch?.(result);
     } catch {
@@ -306,7 +469,6 @@ export function startOfficialSeriesLiveRecoveryLoop(
   const handle = setInterval(() => {
     void tick();
   }, intervalMs);
-  // Unref so the loop does not keep Node alive alone in tests.
   if (typeof handle.unref === 'function') handle.unref();
   void tick();
 

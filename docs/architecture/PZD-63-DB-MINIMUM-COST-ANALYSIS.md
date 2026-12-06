@@ -43,7 +43,9 @@ client-reported events, token refresh.
 A future `progression-002` rule change must not mint a second +100 for the same
 `series_id`; reconciliation and backfill remain idempotent on source identity.
 
-**Immutable receipt cost (minimum persistence for P1-02):** +5 integers + frame_tier TEXT per award (~40 B/row). Avoids history scan / cumulative recompute on GET /results. Chosen over recomputing `totalXp - xpDelta` which drifts after later awards.
+**Immutable receipt cost (minimum persistence for P1-02):** level/XP/revision columns as BIGINT with SafeInteger CHECKs (`<= 9007199254740991`) + `frame_tier` TEXT (~48–64 B/row vs INT4). Avoids history scan / cumulative recompute on GET /results.
+
+**Live recovery outbox cost:** one UUID row per in-flight unfinished award (`player_progression_live_recovery`). Steady-state near-zero when drain keeps up; bounded by recent crash/failure volume, not historical completion count. Activation fence (`PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS`) prevents outbox/reconcile from becoming unpaid historical backfill.
 
 | Aspect | Assessment |
 | --- | --- |
