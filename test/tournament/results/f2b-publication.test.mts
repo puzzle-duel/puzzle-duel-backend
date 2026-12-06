@@ -1667,6 +1667,21 @@ describe('PZD-63 XP on trusted F2-B publication', () => {
     return Number(r.rows[0]?.xp ?? 0);
   }
 
+  async function liveEnvForSeries(seriesId: string): Promise<NodeJS.ProcessEnv> {
+    const completed = await pool.query<{ completed_at_ms: string | number }>(
+      `SELECT completed_at_ms FROM tournament_daily_series_completion WHERE series_id=$1::uuid`,
+      [seriesId],
+    );
+    const completedAtMs = Number(completed.rows[0]?.completed_at_ms);
+    assert.ok(Number.isSafeInteger(completedAtMs) && completedAtMs > 0);
+    // Fence at this completion only — never LIVE_SINCE=0 (that sweeps sibling F2 fixtures).
+    return {
+      ...process.env,
+      PZD_PLAYER_PROGRESSION_ENABLED: 'true',
+      PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: String(completedAtMs),
+    };
+  }
+
   it('commits publication-linked outbox in TX; post-commit crash recovers exactly-once +100', async () => {
     const { progressionAwardWireForOfficialSeries } = await import(
       '../../../src/tournament/progression/progression-awards.mts'
@@ -1675,13 +1690,7 @@ describe('PZD-63 XP on trusted F2-B publication', () => {
       '../../../src/tournament/progression/progression-live-recovery.mts'
     );
     await ensureProgressionSchema();
-    const envOn = {
-      ...process.env,
-      PZD_PLAYER_PROGRESSION_ENABLED: 'true',
-      PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '0',
-    };
     process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
-    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS = '0';
 
     const row = await seed({ completesSeries: true });
     let outboxInTx = false;
@@ -1711,7 +1720,10 @@ describe('PZD-63 XP on trusted F2-B publication', () => {
     assert.equal(await outboxCount(row.seriesId), 1);
     assert.equal(await xpOf(row.playerId), 0);
 
-    // Runtime restart → automatic recovery drain.
+    const envOn = await liveEnvForSeries(row.seriesId);
+    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS = envOn.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS;
+
+    // Runtime restart → automatic recovery drain (outbox already durable; no manual insert).
     const recovered = await runOfficialSeriesLiveRecoveryBatch(pool, {
       provenanceKey: KEY,
       env: envOn,
@@ -1742,16 +1754,7 @@ describe('PZD-63 XP on trusted F2-B publication', () => {
       '../../../src/tournament/progression/progression-live-recovery.mts'
     );
     await ensureProgressionSchema();
-    // Seeded F2-B fixtures use historical claim dates; fence at 0 so this
-    // completion is live-eligible without becoming unpaid full-history backfill
-    // (flag-OFF historical case is covered separately with a future LIVE_SINCE).
-    const envOn = {
-      ...process.env,
-      PZD_PLAYER_PROGRESSION_ENABLED: 'true',
-      PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '0',
-    };
     process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
-    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS = '0';
 
     // Force outbox insert failure inside publication TX (savepoint) by renaming table.
     await pool.query(
@@ -1777,18 +1780,25 @@ describe('PZD-63 XP on trusted F2-B publication', () => {
       `ALTER TABLE player_progression_live_recovery_hidden RENAME TO player_progression_live_recovery`,
     );
 
-    // Activation-fenced reconcile enqueues missing post-activation completions
-    // (no manual queue insert of the series_id).
-    const first = await runOfficialSeriesLiveRecoveryBatch(pool, {
+    // Fence at this series' completed_at_ms so sibling F2 fixtures are not swept.
+    const envOn = await liveEnvForSeries(row.seriesId);
+    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS = envOn.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS;
+
+    // Activation-fenced reconcile enqueues + drains in one batch (no manual queue insert).
+    const recovered = await runOfficialSeriesLiveRecoveryBatch(pool, {
       provenanceKey: KEY,
       env: envOn,
     });
-    assert.ok(first.enqueuedFromFence >= 1, JSON.stringify(first));
-    const second = await runOfficialSeriesLiveRecoveryBatch(pool, {
+    assert.ok(recovered.enqueuedFromFence >= 1, JSON.stringify(recovered));
+    assert.ok(recovered.granted + recovered.duplicates >= 1, JSON.stringify(recovered));
+    assert.equal(await xpOf(row.playerId), 100);
+    assert.equal(await outboxCount(row.seriesId), 0);
+
+    const again = await runOfficialSeriesLiveRecoveryBatch(pool, {
       provenanceKey: KEY,
       env: envOn,
     });
-    assert.ok(second.granted + second.duplicates >= 1, JSON.stringify(second));
+    assert.equal(again.granted, 0);
     assert.equal(await xpOf(row.playerId), 100);
   });
 
