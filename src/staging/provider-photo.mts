@@ -62,16 +62,19 @@ export function validateGooglePictureUrl(raw: unknown): string | null {
 async function withSoftSyncTimeout<T>(
   work: Promise<T>,
   timeoutMs: number,
+  onTimeout?: () => void,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       work,
       new Promise<T>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('PROVIDER_PHOTO_SYNC_TIMEOUT')),
-          timeoutMs,
-        );
+        timer = setTimeout(() => {
+          // Mark abandoned synchronously before the race settles so a late
+          // pool.connect() cannot start a mutation after timeout.
+          onTimeout?.();
+          reject(new Error('PROVIDER_PHOTO_SYNC_TIMEOUT'));
+        }, timeoutMs);
       }),
     ]);
   } finally {
@@ -111,8 +114,8 @@ export async function providerPhotoColumnPresent(
  * Persist or clear Google picture metadata for a player.
  * Apple auth must not call this — callers only invoke after Google assertion
  * so a linked Google photo is never cleared by Apple login.
- * Never throws to the caller. Timed-out work destroys the held client so the
- * pool is not starved after the auth transaction has already released.
+ * Never throws to the caller. Timed-out work destroys any held client and
+ * abandons late pool.connect() completions so they cannot mutate or leak.
  */
 export async function softSyncGoogleProviderPhoto(
   pool: pg.Pool,
@@ -122,7 +125,7 @@ export async function softSyncGoogleProviderPhoto(
   timeoutMs: number = PROVIDER_PHOTO_SYNC_TIMEOUT_MS,
 ): Promise<'updated' | 'unchanged' | 'skipped' | 'failed'> {
   let client: pg.PoolClient | undefined;
-  let timedOut = false;
+  let abandoned = false;
   let released = false;
   const release = (destroy: boolean) => {
     if (!client || released) return;
@@ -133,64 +136,112 @@ export async function softSyncGoogleProviderPhoto(
       // ignore double-release / destroy races after timeout
     }
   };
+  const destroyLate = (acquired: pg.PoolClient) => {
+    try {
+      acquired.release(true);
+    } catch {
+      // ignore
+    }
+  };
+
   try {
-    return await withSoftSyncTimeout((async () => {
-      if (!/^[0-9a-f-]{36}$/i.test(playerId)) return 'skipped' as const;
-      if (!(await providerPhotoColumnPresent(pool))) return 'skipped' as const;
-      const nextUrl = validateGooglePictureUrl(pictureClaim);
-      if (ensureProfile) {
-        try {
-          await ensureProfile(pool, playerId);
-        } catch {
+    return await withSoftSyncTimeout(
+      (async () => {
+        if (!/^[0-9a-f-]{36}$/i.test(playerId)) return 'skipped' as const;
+        if (!(await providerPhotoColumnPresent(pool))) return 'skipped' as const;
+        const nextUrl = validateGooglePictureUrl(pictureClaim);
+        if (ensureProfile) {
+          try {
+            await ensureProfile(pool, playerId);
+          } catch {
+            return 'failed' as const;
+          }
+        }
+        // Checkout may complete after the outer timeout. Never mutate then.
+        const acquired = await pool.connect();
+        if (abandoned) {
+          destroyLate(acquired);
           return 'failed' as const;
         }
-      }
-      client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        const locked = await client.query<{
-          provider_photo_url: string | null;
-          profile_revision: number;
-        }>(
-          `SELECT provider_photo_url, profile_revision
-           FROM player_public_profile
-           WHERE player_id = $1
-           FOR UPDATE`,
-          [playerId],
-        );
-        if (locked.rowCount !== 1) {
-          await client.query('ROLLBACK');
-          return 'skipped' as const;
+        client = acquired;
+        if (abandoned) {
+          release(true);
+          return 'failed' as const;
         }
-        const current = locked.rows[0]!.provider_photo_url;
-        if (current === nextUrl) {
-          await client.query('ROLLBACK');
-          return 'unchanged' as const;
-        }
-        await client.query(
-          `UPDATE player_public_profile
-           SET provider_photo_url = $2,
-               profile_revision = profile_revision + 1,
-               updated_at = clock_timestamp()
-           WHERE player_id = $1`,
-          [playerId, nextUrl],
-        );
-        await client.query('COMMIT');
-        return 'updated' as const;
-      } catch (error) {
         try {
-          await client.query('ROLLBACK');
-        } catch {
-          // ignore rollback failure during fail-soft path
+          await client.query('BEGIN');
+          if (abandoned) {
+            try {
+              await client.query('ROLLBACK');
+            } catch {
+              // ignore
+            }
+            return 'failed' as const;
+          }
+          const locked = await client.query<{
+            provider_photo_url: string | null;
+            profile_revision: number;
+          }>(
+            `SELECT provider_photo_url, profile_revision
+             FROM player_public_profile
+             WHERE player_id = $1
+             FOR UPDATE`,
+            [playerId],
+          );
+          if (abandoned) {
+            try {
+              await client.query('ROLLBACK');
+            } catch {
+              // ignore
+            }
+            return 'failed' as const;
+          }
+          if (locked.rowCount !== 1) {
+            await client.query('ROLLBACK');
+            return 'skipped' as const;
+          }
+          const current = locked.rows[0]!.provider_photo_url;
+          if (current === nextUrl) {
+            await client.query('ROLLBACK');
+            return 'unchanged' as const;
+          }
+          await client.query(
+            `UPDATE player_public_profile
+             SET provider_photo_url = $2,
+                 profile_revision = profile_revision + 1,
+                 updated_at = clock_timestamp()
+             WHERE player_id = $1`,
+            [playerId, nextUrl],
+          );
+          if (abandoned) {
+            try {
+              await client.query('ROLLBACK');
+            } catch {
+              // ignore
+            }
+            return 'failed' as const;
+          }
+          await client.query('COMMIT');
+          return 'updated' as const;
+        } catch (error) {
+          try {
+            await client.query('ROLLBACK');
+          } catch {
+            // ignore rollback failure during fail-soft path
+          }
+          void error;
+          return 'failed' as const;
         }
-        void error;
-        return 'failed' as const;
-      }
-    })(), timeoutMs);
+      })(),
+      timeoutMs,
+      () => {
+        abandoned = true;
+      },
+    );
   } catch {
-    timedOut = true;
+    abandoned = true;
     return 'failed';
   } finally {
-    release(timedOut);
+    release(abandoned);
   }
 }

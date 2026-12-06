@@ -266,6 +266,63 @@ test('softSyncGoogleProviderPhoto bounds latency and destroys hung clients', asy
   assert.ok(PROVIDER_PHOTO_SYNC_TIMEOUT_MS >= 1_000);
 });
 
+test('softSync late pool.connect after timeout destroys client and skips mutation', async () => {
+  resetProviderPhotoColumnProbe();
+  let connectStarted = 0;
+  let released = 0;
+  let destroyed = 0;
+  let mutations = 0;
+  type FakeClient = {
+    query: (sql: string) => Promise<{ rowCount: number; rows: unknown[] }>;
+    release: (destroy?: boolean) => void;
+  };
+  let resolveConnect!: (client: FakeClient) => void;
+  const connectGate = new Promise<FakeClient>((resolve) => {
+    resolveConnect = resolve;
+  });
+
+  const pool = {
+    async query() {
+      return { rows: [{ ok: true }] };
+    },
+    async connect() {
+      connectStarted += 1;
+      return connectGate;
+    },
+  };
+
+  const syncPromise = softSyncGoogleProviderPhoto(
+    pool as never,
+    '11111111-1111-4111-8111-111111111111',
+    'https://lh3.googleusercontent.com/a/late',
+    undefined,
+    80,
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(connectStarted, 1);
+
+  resolveConnect({
+    async query(sql: string) {
+      mutations += 1;
+      void sql;
+      return { rowCount: 1, rows: [{ provider_photo_url: null, profile_revision: 1 }] };
+    },
+    release(destroy?: boolean) {
+      released += 1;
+      if (destroy) destroyed += 1;
+    },
+  });
+
+  const result = await syncPromise;
+  // Allow the abandoned connect continuation to settle.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(result, 'failed');
+  assert.equal(mutations, 0, 'late checkout must not run SQL mutation');
+  assert.equal(released, 1);
+  assert.equal(destroyed, 1);
+});
+
 test('auth-style checkout releases before optional photo sync under constrained pool', async () => {
   resetProviderPhotoColumnProbe();
   let inUse = 0;
