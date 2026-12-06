@@ -86,10 +86,12 @@ describePg('provider photo consent revoke and publication (PG + endpoint)', asyn
     const accepted = await patchOwnPublicSettings(pool, playerId, true, {
       profileRevision: afterSync.profileRevision,
       acceptVisibilityTerms: true,
+      nickname: 'ConsentAda',
     });
     assert.equal(accepted.visibilityTermsAccepted, true);
     assert.equal(accepted.visibilityTermsVersion, PROVIDER_PHOTO_VISIBILITY_TERMS_VERSION);
     assert.equal(accepted.providerPhotoUrl, 'https://lh3.googleusercontent.com/a/consent-pg');
+    assert.equal(accepted.nickname, 'ConsentAda');
 
     const publicBefore = await readPublicPlayer(
       pool,
@@ -98,7 +100,7 @@ describePg('provider photo consent revoke and publication (PG + endpoint)', asyn
       true,
     );
     assert.equal(publicBefore.providerPhotoUrl, 'https://lh3.googleusercontent.com/a/consent-pg');
-    assert.equal(publicBefore.nickname, accepted.nickname);
+    assert.equal(publicBefore.nickname, 'ConsentAda');
 
     const revoked = await patchOwnPublicSettings(pool, playerId, true, {
       profileRevision: accepted.profileRevision,
@@ -128,7 +130,8 @@ describePg('provider photo consent revoke and publication (PG + endpoint)', asyn
       true,
     );
     assert.equal(publicAfter.providerPhotoUrl, null);
-    assert.notEqual(publicAfter.nickname, accepted.nickname);
+    assert.notEqual(publicAfter.nickname, 'ConsentAda');
+    assert.equal(publicAfter.nickname.startsWith('P-'), true);
 
     // Legacy avatar-era consent must not republish provider photo.
     await pool.query(
