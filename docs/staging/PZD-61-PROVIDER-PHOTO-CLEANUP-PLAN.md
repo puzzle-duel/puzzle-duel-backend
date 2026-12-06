@@ -1,6 +1,6 @@
 # PZD-61 provider-photo cleanup plan (NOT EXECUTED)
 
-Prepared 2026-12-06. Owner authorization required before any destructive step.
+Prepared 2026-12-06 (updated with PR #95 body). Owner authorization required before any destructive step.
 This document inventories obsolete UGC artifacts after the provider-photo scope change.
 
 ## Must preserve
