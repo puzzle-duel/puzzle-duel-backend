@@ -3,6 +3,10 @@
 **Status:** Plan only. **Do not execute** against `pzd_staging` or production until
 explicit owner approval on Jira PZD-63.
 
+**Staging readiness (inventory, roles, backup, branch policy, plan/apply/verify,
+flag/LIVE_SINCE, measurements, UAT):** see
+[`PZD-63-STAGING-MIGRATION-READINESS.md`](./PZD-63-STAGING-MIGRATION-READINESS.md).
+
 ## Scope
 
 - DDL: `migrations/staging/0014_player_progression.sql`
@@ -60,9 +64,11 @@ DROP TABLE IF EXISTS public.player_progression;
 - Staging runtime `startOfficialSeriesLiveRecoveryLoop` drains due rows with backoff
   and optionally activation-fenced missing-award enqueue
   (`PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS` only — never unpaid historical backfill).
+- LIVE_SINCE gates **sweep enqueue only**. Already-queued outbox is preserved and
+  drained across disable/re-enable even if LIVE_SINCE later advances.
 - Each drain reuses trusted `authorizePublishedSeries` eligibility.
 - XP failures never fail F2-B publication. Privacy-safe recovery diagnostics use
-  hashed series tokens only.
+  aggregate batch counts (no raw series/player ids in staging sink).
 
 ## Reconcile (operator helper — not automatic recovery)
 

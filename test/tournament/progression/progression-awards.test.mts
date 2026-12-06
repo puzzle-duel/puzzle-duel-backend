@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  assertProgressionLiveActivationReady,
   playerProgressionEnabled,
   progressionLiveSinceMs,
 } from '../../../src/tournament/progression/progression-flag.mts';
@@ -89,6 +90,29 @@ describe('PZD-63 progression awards (pure)', () => {
     assert.equal(progressionLiveSinceMs({ PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '-1' }), null);
     assert.equal(progressionLiveSinceMs({ PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '1.5' }), null);
     assert.equal(progressionLiveSinceMs({ PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '1700000000000' }), 1_700_000_000_000);
+  });
+
+  it('activation preflight requires flag ON and positive LIVE_SINCE', () => {
+    assert.equal(assertProgressionLiveActivationReady({}).ok, false);
+    assert.equal(
+      assertProgressionLiveActivationReady({
+        PZD_PLAYER_PROGRESSION_ENABLED: 'true',
+      }).ok,
+      false,
+    );
+    assert.equal(
+      assertProgressionLiveActivationReady({
+        PZD_PLAYER_PROGRESSION_ENABLED: 'true',
+        PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '0',
+      }).ok,
+      false,
+    );
+    const ready = assertProgressionLiveActivationReady({
+      PZD_PLAYER_PROGRESSION_ENABLED: 'true',
+      PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '1700000000000',
+    });
+    assert.equal(ready.ok, true);
+    if (ready.ok) assert.equal(ready.liveSinceMs, 1_700_000_000_000);
   });
 
   it('batch diagnostic summary omits raw series identifiers', () => {

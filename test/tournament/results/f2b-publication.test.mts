@@ -1839,6 +1839,53 @@ describe('PZD-63 XP on trusted F2-B publication', () => {
     assert.equal(await xpOf(row.playerId), 0);
   });
 
+  it('preserves already-queued outbox across OFF→ON with advanced LIVE_SINCE', async () => {
+    const { runOfficialSeriesLiveRecoveryBatch } = await import(
+      '../../../src/tournament/progression/progression-live-recovery.mts'
+    );
+    await ensureProgressionSchema();
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
+
+    const row = await seed({ completesSeries: true });
+    const published = publishedScores(
+      await service({
+        suppressPostCommitXp: true,
+      }).publish({
+        seriesId: row.seriesId,
+        playerId: row.playerId,
+        writerGeneration: row.writerGeneration,
+        commandIdempotencyKey: `cmd-xp-pending-${row.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(published.outcome, 'published');
+    assert.equal(await outboxCount(row.seriesId), 1);
+    assert.equal(await xpOf(row.playerId), 0);
+
+    // Disable runtime (outbox must remain).
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'false';
+    assert.equal(await outboxCount(row.seriesId), 1);
+
+    // Re-enable with LIVE_SINCE after this completion: sweep must not grant
+    // OFF-window history, but the already-qualified pending outbox must drain.
+    const envOn = {
+      ...process.env,
+      PZD_PLAYER_PROGRESSION_ENABLED: 'true',
+      PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: String(Date.now() + 60_000),
+    };
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
+    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS = envOn.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS;
+
+    const recovered = await runOfficialSeriesLiveRecoveryBatch(pool, {
+      provenanceKey: KEY,
+      env: envOn,
+    });
+    assert.equal(recovered.enqueuedFromFence, 0);
+    assert.ok(recovered.granted >= 1, JSON.stringify(recovered));
+    assert.equal(await xpOf(row.playerId), 100);
+    assert.equal(await outboxCount(row.seriesId), 0);
+  });
+
   it('does not fail F2-B publication when XP path errors', async () => {
     await ensureProgressionSchema();
     process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';

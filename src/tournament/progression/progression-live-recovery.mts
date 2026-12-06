@@ -349,19 +349,10 @@ export async function runOfficialSeriesLiveRecoveryBatch(
   for (const row of dueRows) {
     const seriesId = row.series_id;
     const attempts = Number(row.attempts);
-    const since = progressionLiveSinceMs(env);
-    if (since != null && Number(row.completed_at_ms) < since) {
-      // Pre-activation work must not be auto-granted (historical backfill only).
-      await clearRecovery(pool, seriesId);
-      cleared += 1;
-      outcomes.push({ seriesId, outcome: 'skipped_pre_activation' });
-      options.onDiagnostic?.({
-        code: 'progression_live_recovery',
-        outcome: 'skipped_pre_activation',
-        seriesIdHash: hashSeriesIdForDiagnostic(seriesId),
-      });
-      continue;
-    }
+    // LIVE_SINCE gates only the missing-award *sweep* (enqueueActivationFenced…).
+    // Already-queued outbox rows are previously qualified work (publication-linked
+    // or prior live fence). Preserve and drain them across disable/re-enable even
+    // when LIVE_SINCE later advances past completed_at_ms — never delete them here.
     try {
       const result = await awardOfficialSeriesXp(pool, row.player_id, seriesId, {
         provenance: 'live_recovery',
