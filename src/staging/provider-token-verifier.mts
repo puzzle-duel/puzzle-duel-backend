@@ -1,7 +1,12 @@
 import { createHash, createPublicKey, timingSafeEqual, verify } from 'node:crypto';
 
 export type Provider = 'apple' | 'google';
-export interface ProviderIdentity { provider: Provider; subject: string }
+export interface ProviderIdentity {
+  provider: Provider;
+  subject: string;
+  /** Google OIDC picture claim only; Apple always null. Unvalidated raw claim. */
+  picture?: string | null;
+}
 export interface ProviderKey { kid: string; kty: string; n: string; e: string; alg?: string; use?: string }
 export class ProviderAssertionError extends Error {
   constructor() { super('INVALID_PROVIDER_ASSERTION'); }
@@ -86,6 +91,11 @@ export function verifyProviderAssertion(input: {
     if (!input.expectedNonce) reject();
     if (typeof claims.nonce !== 'string' ||
         !providerNonceMatches(input.provider, input.expectedNonce, claims.nonce)) reject();
+    // Picture is optional Google metadata only. Never fails assertion validation.
+    if (input.provider === 'google') {
+      const picture = typeof claims.picture === 'string' ? claims.picture : null;
+      return { provider: input.provider, subject: claims.sub, picture };
+    }
     return { provider: input.provider, subject: claims.sub };
   } catch { return reject(); }
 }

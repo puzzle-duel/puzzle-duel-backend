@@ -87,8 +87,8 @@ test('leaderboard identity is additive and does not change rank or score', () =>
       },
     ],
     new Map([
-      ['a', { publicId: '11111111-1111-4111-8111-111111111111', nickname: 'Ada', avatarKey: 'avatar_02', avatarRevision: 1, customAvatar: false, hidden: false }],
-      ['b', { publicId: '22222222-2222-4222-8222-222222222222', nickname: 'Bea', avatarKey: 'avatar_03', avatarRevision: 0, customAvatar: false, hidden: true }],
+      ['a', { publicId: '11111111-1111-4111-8111-111111111111', nickname: 'Ada', avatarKey: 'avatar_02', avatarRevision: 1, customAvatar: false, providerPhotoUrl: null, hidden: false }],
+      ['b', { publicId: '22222222-2222-4222-8222-222222222222', nickname: 'Bea', avatarKey: 'avatar_03', avatarRevision: 0, customAvatar: false, providerPhotoUrl: 'https://lh3.googleusercontent.com/a/ok', hidden: true }],
     ]),
     new Set(['a']),
   );
@@ -213,6 +213,7 @@ test('public profile and avatar uploads stay disabled until explicitly enabled',
     assert.equal(hidden.avatarKey, 'avatar_01');
     assert.equal(hidden.avatarKind, 'bundled');
     assert.equal(hidden.customAvatarPublic, false);
+    assert.equal(hidden.providerPhotoUrl, null);
     assert.deepEqual(hidden.showcase, []);
     assert.equal(publicProfileEnabled(), false);
     assert.equal(avatarUgcEnabled(), false);

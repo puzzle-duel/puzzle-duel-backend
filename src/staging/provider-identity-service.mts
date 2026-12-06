@@ -19,8 +19,11 @@ import {
 import {
   verifyProviderAssertion,
   type Provider,
+  type ProviderIdentity,
   type ProviderKey,
 } from './provider-token-verifier.mts';
+import { softSyncGoogleProviderPhoto } from './provider-photo.mts';
+import { ensurePublicIdentity } from '../tournament/profile/player-public-profile.mts';
 
 const ACCESS_SECONDS = 15 * 60;
 const REFRESH_DAYS = 30;
@@ -144,6 +147,7 @@ export class PostgresProviderIdentityAuth {
     };
     const now = input.now ?? new Date();
     const client = await this.pool.connect();
+    let committed: { playerId: string; bundle: ProviderCredentialBundle } | null = null;
     try {
       await client.query('BEGIN');
       await consumeProviderChallenge(client, scope, input.nonce);
@@ -192,13 +196,17 @@ export class PostgresProviderIdentityAuth {
         now,
       });
       await client.query('COMMIT');
-      return bundle;
+      committed = { playerId, bundle };
     } catch (error) {
       await client.query('ROLLBACK');
       throw mapError(error);
     } finally {
       client.release();
     }
+    if (!committed) throw new ProviderAuthError('AUTH_UNAVAILABLE');
+    // Photo metadata uses a separate pool checkout after auth release.
+    await this.#softSyncPhotoAfterAuth(identity, committed.playerId);
+    return committed.bundle;
   }
 
   /**
@@ -230,6 +238,7 @@ export class PostgresProviderIdentityAuth {
     };
     const now = input.now ?? new Date();
     const client = await this.pool.connect();
+    let committed: { playerId: string; bundle: ProviderCredentialBundle } | null = null;
     try {
       await client.query('BEGIN');
       await consumeProviderChallenge(client, scope, input.nonce);
@@ -254,13 +263,16 @@ export class PostgresProviderIdentityAuth {
       );
       const bundle = await this.#issueVerifiedFamily(client, playerId, now);
       await client.query('COMMIT');
-      return bundle;
+      committed = { playerId, bundle };
     } catch (error) {
       await client.query('ROLLBACK');
       throw mapError(error);
     } finally {
       client.release();
     }
+    if (!committed) throw new ProviderAuthError('AUTH_UNAVAILABLE');
+    await this.#softSyncPhotoAfterAuth(identity, committed.playerId);
+    return committed.bundle;
   }
 
   async link(input: {
@@ -286,6 +298,8 @@ export class PostgresProviderIdentityAuth {
     };
     const now = input.now ?? new Date();
     const client = await this.pool.connect();
+    let committedGuestPlayerId: string | null = null;
+    let committedBundle: ProviderCredentialBundle | null = null;
     try {
       await client.query('BEGIN');
       // Exact authenticated guest family first — stale/revoked/upgraded/expired proof fails closed.
@@ -346,13 +360,19 @@ export class PostgresProviderIdentityAuth {
       );
       const bundle = await this.#issueVerifiedFamily(client, input.guestPlayerId, now);
       await client.query('COMMIT');
-      return bundle;
+      committedGuestPlayerId = input.guestPlayerId;
+      committedBundle = bundle;
     } catch (error) {
       await client.query('ROLLBACK');
       throw mapError(error);
     } finally {
       client.release();
     }
+    if (!committedGuestPlayerId || !committedBundle) {
+      throw new ProviderAuthError('AUTH_UNAVAILABLE');
+    }
+    await this.#softSyncPhotoAfterAuth(identity, committedGuestPlayerId);
+    return committedBundle;
   }
 
   /**
@@ -577,7 +597,10 @@ export class PostgresProviderIdentityAuth {
     } finally {
       client.release();
     }
-    if (success) return success;
+    if (success) {
+      await this.#softSyncPhotoAfterAuth(identity, success.playerId);
+      return success;
+    }
     throw new ProviderAuthError('AUTH_UNAVAILABLE');
   }
 
@@ -948,7 +971,7 @@ export class PostgresProviderIdentityAuth {
     audiences: readonly string[];
     keys: readonly ProviderKey[];
     nowSeconds: number;
-  }) {
+  }): ProviderIdentity {
     try {
       return verifyProviderAssertion({
         provider: input.provider,
@@ -960,6 +983,27 @@ export class PostgresProviderIdentityAuth {
       });
     } catch {
       throw new ProviderAuthError('INVALID_PROVIDER_ASSERTION');
+    }
+  }
+
+  /**
+   * Google picture metadata only. Apple never clears a linked Google photo.
+   * Failures are swallowed — auth already committed.
+   */
+  async #softSyncPhotoAfterAuth(
+    identity: ProviderIdentity,
+    playerId: string,
+  ): Promise<void> {
+    if (identity.provider !== 'google') return;
+    try {
+      await softSyncGoogleProviderPhoto(
+        this.pool,
+        playerId,
+        identity.picture ?? null,
+        ensurePublicIdentity,
+      );
+    } catch {
+      // Auth must succeed even when photo metadata persistence fails.
     }
   }
 
