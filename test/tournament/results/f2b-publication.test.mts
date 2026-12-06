@@ -1742,14 +1742,16 @@ describe('PZD-63 XP on trusted F2-B publication', () => {
       '../../../src/tournament/progression/progression-live-recovery.mts'
     );
     await ensureProgressionSchema();
-    const liveSince = Date.now() - 60_000;
+    // Seeded F2-B fixtures use historical claim dates; fence at 0 so this
+    // completion is live-eligible without becoming unpaid full-history backfill
+    // (flag-OFF historical case is covered separately with a future LIVE_SINCE).
     const envOn = {
       ...process.env,
       PZD_PLAYER_PROGRESSION_ENABLED: 'true',
-      PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: String(liveSince),
+      PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: '0',
     };
     process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
-    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS = String(liveSince);
+    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS = '0';
 
     // Force outbox insert failure inside publication TX (savepoint) by renaming table.
     await pool.query(
