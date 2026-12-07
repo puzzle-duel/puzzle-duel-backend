@@ -49,6 +49,9 @@ export async function createDisposableProgressionDatabase(
   const url = new URL(adminUrl);
   url.pathname = `/${isolatedName}`;
   const pool = new pg.Pool({ connectionString: url.toString(), max: 8 });
+  // Terminating backends during suite teardown must not surface as
+  // uncaughtException attributed to an earlier concurrency test.
+  pool.on('error', () => undefined);
   return { admin, pool, dbName: isolatedName };
 }
 
@@ -57,13 +60,28 @@ export async function destroyDisposableProgressionDatabase(
   pool: pg.Pool,
   isolatedName: string,
 ): Promise<void> {
-  await pool.end();
-  await admin.query(
-    `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-     WHERE datname = $1 AND pid <> pg_backend_pid()`,
-    [isolatedName],
-  );
-  await admin.query(`DROP DATABASE IF EXISTS ${isolatedName}`);
+  pool.on('error', () => undefined);
+  try {
+    await pool.end();
+  } catch {
+    // Pool may already be closing.
+  }
+  await new Promise((r) => setTimeout(r, 75));
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await admin.query(`DROP DATABASE IF EXISTS ${isolatedName}`);
+      break;
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code !== '55006' && attempt === 2) throw err;
+      await admin.query(
+        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+         WHERE datname = $1 AND pid <> pg_backend_pid()`,
+        [isolatedName],
+      );
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
   await admin.end();
 }
 

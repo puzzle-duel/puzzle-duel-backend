@@ -44,7 +44,7 @@ const PZD64_NOISE = {
   bonusMovesGranted: 3,
 } as const;
 
-describePg('PZD-63/PZD-64 award helper smoke (disposable DB)', () => {
+describePg('PZD-63/PZD-64 award helper smoke (disposable DB)', { concurrency: 1 }, () => {
   const envOn = { ...process.env, PZD_PLAYER_PROGRESSION_ENABLED: 'true' };
   const trusted = { alreadyTrustedPublication: true as const };
 
@@ -55,6 +55,7 @@ describePg('PZD-63/PZD-64 award helper smoke (disposable DB)', () => {
     const created = await createDisposableProgressionDatabase(databaseUrl!, ISOLATED_DB);
     suiteAdmin = created.admin;
     suitePool = created.pool;
+    suitePool.on('error', () => undefined);
   });
 
   after(async () => {

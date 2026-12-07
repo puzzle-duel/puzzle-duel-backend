@@ -82,7 +82,7 @@ async function countAwardsForSource(pool: pg.Pool, seriesId: string): Promise<nu
 
 const trusted = { alreadyTrustedPublication: true as const };
 
-describePg('PZD-63 progression awards PostgreSQL lifecycle', () => {
+describePg('PZD-63 progression awards PostgreSQL lifecycle', { concurrency: 1 }, () => {
   const envOn = { ...process.env, PZD_PLAYER_PROGRESSION_ENABLED: 'true' };
   const envOff = { ...process.env, PZD_PLAYER_PROGRESSION_ENABLED: 'false' };
 
@@ -93,6 +93,7 @@ describePg('PZD-63 progression awards PostgreSQL lifecycle', () => {
     const created = await createDisposableProgressionDatabase(databaseUrl!, ISOLATED_DB);
     suiteAdmin = created.admin;
     suitePool = created.pool;
+    suitePool.on('error', () => undefined);
   });
 
   after(async () => {
@@ -164,6 +165,8 @@ describePg('PZD-63 progression awards PostgreSQL lifecycle', () => {
     ]);
     assert.ok(concurrent.every((r) => r?.duplicatePrevented === true));
     assert.equal(await countXp(pool, playerId), 100);
+    // Drain pool so suite teardown cannot attribute late terminate errors here.
+    await pool.query('SELECT 1');
 
     const flagOff = await awardOfficialSeriesXp(pool, playerId, randomUUID(), { env: envOff });
     assert.equal(flagOff, null);
