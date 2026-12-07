@@ -1904,4 +1904,105 @@ describe('PZD-63 XP on trusted F2-B publication', () => {
     assert.equal((await counts(row.seriesId)).completion, 1);
     await ensureProgressionSchema();
   });
+
+  it('PZD-64: trusted publish +100 once for mixed and zero scores; replay immutable', async () => {
+    const { progressionAwardWireForOfficialSeries } = await import(
+      '../../../src/tournament/progression/progression-awards.mts'
+    );
+    await ensureProgressionSchema();
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
+    delete process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS;
+
+    // Real trusted F2-B path (no alreadyTrustedPublication bypass).
+    // LIVE_SINCE is set after publish (completion row exists then) for receipt reads only;
+    // post-commit award itself is gated by the feature flag, not LIVE_SINCE.
+    const mixed = await seed({ completesSeries: true });
+    const mixedPublished = publishedScores(
+      await service().publish({
+        seriesId: mixed.seriesId,
+        playerId: mixed.playerId,
+        writerGeneration: mixed.writerGeneration,
+        commandIdempotencyKey: `cmd-pzd64-mixed-${mixed.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(mixedPublished.outcome, 'published');
+    assert.ok(mixedPublished.all > 0, 'mixed fixture must produce nonzero all-score');
+    assert.equal(await xpOf(mixed.playerId), 100);
+    const mixedScores = (
+      await pool.query<{ score: string }>(
+        `SELECT score::text FROM tournament_verified_subgame_score
+         WHERE series_id=$1 ORDER BY subgame_ordinal`,
+        [mixed.seriesId],
+      )
+    ).rows.map((r) => Number(r.score));
+    assert.equal(mixedScores.length, 6);
+    assert.ok(mixedScores.some((s) => s > 0), 'mixed scores must vary / be nonzero');
+
+    const mixedLive = await liveEnvForSeries(mixed.seriesId);
+    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS =
+      mixedLive.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS;
+    const receipt1 = await progressionAwardWireForOfficialSeries(
+      pool,
+      mixed.playerId,
+      mixed.seriesId,
+      mixedLive,
+    );
+    assert.equal(receipt1?.xpDelta, 100);
+    assert.equal(receipt1?.awardedTotalXP, 100);
+    assert.ok((receipt1?.revision ?? 0) >= 1);
+    const revision1 = receipt1!.revision;
+
+    // Replay publication — scores and XP must not mutate.
+    const replay = await service().publish({
+      seriesId: mixed.seriesId,
+      playerId: mixed.playerId,
+      writerGeneration: mixed.writerGeneration,
+      commandIdempotencyKey: `cmd-pzd64-mixed-replay-${mixed.seriesId}`,
+      event: 'h1_terminal_move',
+    });
+    assert.notEqual(replay.outcome, 'rejected');
+    assert.equal(await xpOf(mixed.playerId), 100);
+    const mixedScoresAfter = (
+      await pool.query<{ score: string }>(
+        `SELECT score::text FROM tournament_verified_subgame_score
+         WHERE series_id=$1 ORDER BY subgame_ordinal`,
+        [mixed.seriesId],
+      )
+    ).rows.map((r) => Number(r.score));
+    assert.deepEqual(mixedScoresAfter, mixedScores);
+    const receiptReplay = await progressionAwardWireForOfficialSeries(
+      pool,
+      mixed.playerId,
+      mixed.seriesId,
+      mixedLive,
+    );
+    assert.equal(receiptReplay?.revision, revision1);
+    assert.equal(receiptReplay?.awardedTotalXP, 100);
+    assert.equal(receiptReplay?.xpDelta, 100);
+
+    // Zero-scoring eligible series still awards exactly +100 (score-independent).
+    const zero = await seed({ completesSeries: true, manifest: zeroManifest });
+    const zeroPublished = publishedScores(
+      await service().publish({
+        seriesId: zero.seriesId,
+        playerId: zero.playerId,
+        writerGeneration: zero.writerGeneration,
+        commandIdempotencyKey: `cmd-pzd64-zero-${zero.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(zeroPublished.outcome, 'published');
+    assert.equal(zeroPublished.all, 0);
+    assert.equal(await xpOf(zero.playerId), 100);
+    const zeroLive = await liveEnvForSeries(zero.seriesId);
+    const zeroReceipt = await progressionAwardWireForOfficialSeries(
+      pool,
+      zero.playerId,
+      zero.seriesId,
+      zeroLive,
+    );
+    assert.equal(zeroReceipt?.xpDelta, 100);
+    assert.equal(zeroReceipt?.awardedTotalXP, 100);
+  });
 });
