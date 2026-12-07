@@ -1,12 +1,9 @@
 /**
- * PZD-63 ↔ PZD-64 forward-compatibility contract.
+ * PZD-63 ↔ PZD-64 forward-compatibility contract (pure).
  *
- * PZD-64 may change boards, special stones, combo/wave scoring, generator and
- * game-feel. Progression MUST continue to award XP only from canonical trusted
- * completed official F2-B series events under progression-001.v1.
- *
- * This suite does not implement PZD-64. It locks the integration boundary so
- * Level/XP work is not reopened when gameplay 2.0 lands.
+ * PostgreSQL/trusted publication coverage lives in
+ * `progression-pzd64-compat-pg.test.mts`. Integration requirements are also
+ * documented in `docs/staging/PZD-63-MIGRATION-AND-BACKFILL.md`.
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -26,18 +23,6 @@ import {
 
 const SERIES = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
-/** Hypothetical PZD-64 score / combo payload fields — must never mint XP. */
-const PZD64_SCORE_NOISE = {
-  boardSize: '7x7',
-  specialStoneTypes: ['joker', 'bomb', 'lightning', 'multiplier'],
-  comboWaveCount: 5,
-  waveMultiplier: 2,
-  clientReportedScore: 999_999,
-  rulesetVersion: 'gameplay-2.0.v4',
-  generatorId: 'gen-v2',
-  bonusMovesGranted: 3,
-} as const;
-
 describe('PZD-63/PZD-64 progression compatibility contract', () => {
   it('locks economy identity: rule + official series +100 only', () => {
     assert.equal(PROGRESSION_RULE_VERSION, 'progression-001.v1');
@@ -46,7 +31,6 @@ describe('PZD-63/PZD-64 progression compatibility contract', () => {
   });
 
   it('level math is score/combo independent (boundary fixtures)', () => {
-    // Binding milestones must not drift when PZD-64 changes score epochs.
     assert.equal(thresholdXp(50), 7252);
     assert.equal(thresholdXp(51), 7450);
     assert.equal(thresholdXp(52), 7650);
@@ -63,11 +47,9 @@ describe('PZD-63/PZD-64 progression compatibility contract', () => {
     assert.equal(levelForXp(197249), 999);
     assert.equal(levelForXp(197250), 1000);
 
-    // Noise from a future score system must not alter pure XP→level.
     const snap = snapshotForXp(17250);
     assert.equal(snap.level, 100);
     assert.equal(snap.frameTier, 'legendary');
-    void PZD64_SCORE_NOISE;
   });
 
   it('rejects non-series sources that PZD-64 might invent', async () => {
@@ -87,17 +69,12 @@ describe('PZD-63/PZD-64 progression compatibility contract', () => {
     for (const sourceType of forbidden) {
       await assert.rejects(
         () =>
-          awardProgressionXp(
-            // Pure path throws before pool use on forbidden source type.
-            null as never,
-            'player',
-            {
-              sourceType,
-              sourceId: SERIES,
-              xpDelta: 100,
-              provenance: 'server_award',
-            },
-          ),
+          awardProgressionXp(null as never, 'player', {
+            sourceType,
+            sourceId: SERIES,
+            xpDelta: 100,
+            provenance: 'server_award',
+          }),
         /SOURCE_TYPE_FORBIDDEN|PROGRESSION_AWARD/,
       );
     }
@@ -159,18 +136,6 @@ describe('PZD-63/PZD-64 progression compatibility contract', () => {
     assert.equal(wire!.sourceType, OFFICIAL_SERIES_SOURCE_TYPE);
     assert.equal(wire!.sourceId, SERIES);
     assert.equal(wire!.revision, 1);
-  });
-
-  it('documents explicit PZD-64 integration requirements', () => {
-    const requirements = [
-      'XP grants only after trusted F2-B official series publication eligibility',
-      'Canonical source identity is (official_series, series_uuid) with global idempotency',
-      'XP delta is fixed +100 under progression-001.v1 regardless of score/combo/stones',
-      'New gameplay ruleset versions must not invent parallel progression rule_version awards',
-      'Client-reported scores, combos, or special-stone counts never mint XP',
-      'Historical score epoch / leaderboard rebalance must not rewrite progression ledger',
-    ] as const;
-    assert.equal(requirements.length, 6);
-    assert.ok(requirements.every((r) => r.length > 20));
+    assert.equal(wire!.ruleVersion, PROGRESSION_RULE_VERSION);
   });
 });

@@ -96,4 +96,14 @@ Device end-to-end with flag ON: **NOT_RUN** until owner enables staging flag.
 
 ## PZD-64 forward-compat
 
-Contract suite `test/tournament/progression/progression-pzd64-compat.contract.test.mts` locks XP to trusted `official_series` +100 under `progression-001.v1`. Gameplay 2.0 score/combo/stone changes must not reopen Level awards.
+- Pure contract: `test/tournament/progression/progression-pzd64-compat.contract.test.mts`
+- PostgreSQL / trusted publication: `test/tournament/progression/progression-pzd64-compat-pg.test.mts`
+- F2-B publication-linked XP: `test/tournament/results/f2b-publication.test.mts` (`PZD-63 XP on trusted F2-B publication`)
+
+**Integration requirements (binding):**
+1. XP grants only after trusted F2-B official series publication eligibility.
+2. Canonical source identity is `(official_series, series_uuid)` with global idempotency.
+3. XP delta is fixed +100 under `progression-001.v1` regardless of score/combo/stones.
+4. New gameplay ruleset versions must not invent parallel progression `rule_version` awards.
+5. Client-reported scores, combos, or special-stone counts never mint XP.
+6. Historical score epoch / leaderboard rebalance must not rewrite the progression ledger.

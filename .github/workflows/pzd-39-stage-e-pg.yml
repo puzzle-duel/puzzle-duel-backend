@@ -220,6 +220,7 @@ jobs:
             test/tournament/progression/progression-awards.test.mts \
             test/tournament/progression/progression-read-paths.test.mts \
             test/tournament/progression/progression-pzd64-compat.contract.test.mts \
+            test/tournament/progression/progression-pzd64-compat-pg.test.mts \
             test/tournament/progression/progression-awards-pg.test.mts \
             test/tournament/progression/progression-read-paths-pg.test.mts \
             | tee /tmp/pzd63-progression.log
