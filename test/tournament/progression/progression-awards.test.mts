@@ -167,11 +167,51 @@ describe('PZD-63 progression awards (pure)', () => {
       ruleVersion: 'progression-001.v1',
       revision: 2,
     });
-    assert.ok(priv);
-    assert.equal(pub.level, priv!.level);
-    assert.equal(pub.frameTier, priv!.frameTier);
-    assert.equal(priv!.totalXP, xp);
-    assert.equal(priv!.revision, 2);
+    assert.equal(pub.level, priv.level);
+    assert.equal(pub.frameTier, priv.frameTier);
+    assert.equal(priv.totalXP, xp);
+    assert.equal(priv.revision, 2);
+    assert.ok(priv.revision >= 1);
+  });
+
+  it('successful no-row projects Level 1 / 0 XP / revision 0 without inventing awards', () => {
+    const initial = privateProgressionProjection(null);
+    assert.equal(initial.level, 1);
+    assert.equal(initial.totalXP, 0);
+    assert.equal(initial.xpIntoLevel, 0);
+    assert.equal(initial.xpRequiredForNextLevel, 100);
+    assert.equal(initial.frameTier, 'neutral');
+    assert.equal(initial.revision, 0);
+    assert.equal(initial.ruleVersion, 'progression-001.v1');
+    const pub = publicProgressionProjection(0);
+    assert.equal(pub.level, 1);
+    assert.equal(pub.frameTier, 'neutral');
+  });
+
+  it('initial fixture matches private/public no-row projection (client parity)', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const { fileURLToPath } = await import('node:url');
+    const { dirname, join } = await import('node:path');
+    const here = dirname(fileURLToPath(import.meta.url));
+    const raw = await readFile(
+      join(here, 'fixtures/progression_initial_no_row.v1.json'),
+      'utf8',
+    );
+    const fixture = JSON.parse(raw) as {
+      privateProgression: ReturnType<typeof privateProgressionProjection>;
+      publicProgression: ReturnType<typeof publicProgressionProjection>;
+    };
+    assert.deepEqual(privateProgressionProjection(null), fixture.privateProgression);
+    assert.deepEqual(publicProgressionProjection(0), fixture.publicProgression);
+  });
+
+  it('flag default OFF is distinct from no-row projection path', () => {
+    assert.equal(playerProgressionEnabled({}), false);
+    assert.equal(
+      playerProgressionEnabled({ PZD_PLAYER_PROGRESSION_ENABLED: 'true' }),
+      true,
+    );
+    assert.equal(privateProgressionProjection(null).revision, 0);
   });
 
   it('progressionAwardWire emits canonical receipt only when granted', () => {

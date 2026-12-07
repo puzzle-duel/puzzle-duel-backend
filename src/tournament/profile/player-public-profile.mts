@@ -607,7 +607,7 @@ function selfDocument(
   extras: {
     pending: boolean;
     blockedPublicIds: string[];
-    progression?: ReturnType<typeof privateProgressionProjection> | null;
+    progression?: ReturnType<typeof privateProgressionProjection>;
   } = { pending: false, blockedPublicIds: [] },
 ) {
   const until = cooldownUntil(
@@ -672,7 +672,8 @@ export async function readOwnPublicSettings(
      LIMIT 50`,
     [playerId],
   );
-  let progression: ReturnType<typeof privateProgressionProjection> | null | undefined;
+  // Flag OFF / schema missing → omit. Successful no-row → revision=0 initial (no GET write).
+  let progression: ReturnType<typeof privateProgressionProjection> | undefined;
   if (playerProgressionEnabled() && (await progressionSchemaPresent(pool))) {
     progression = privateProgressionProjection(await readPlayerProgression(pool, playerId));
   }
@@ -892,10 +893,11 @@ export async function readPublicPlayer(
     termsVersion: row.terms_version,
     showcase,
   });
-  let progression: { level: number; frameTier: ProfileFrameTier } | null | undefined;
+  let progression: { level: number; frameTier: ProfileFrameTier } | undefined;
   if (playerProgressionEnabled() && consented && (await progressionSchemaPresent(pool))) {
+    // Successful no-row → Level 1 / neutral (read-only). Flag OFF / schema missing omit.
     const prog = await readPlayerProgression(pool, row.player_id);
-    progression = prog ? publicProgressionProjection(prog.xp) : null;
+    progression = publicProgressionProjection(prog?.xp ?? 0);
   }
   return {
     publicId: row.public_id,
@@ -1190,15 +1192,14 @@ export async function enrichLeaderboardRows(
     const enriched = applyPublicIdentity(rows, identities, blocked);
     if (!playerProgressionEnabled() || !(await progressionSchemaPresent(pool))) return enriched;
     const progressionRows = await readPlayerProgressionBatch(pool, ids);
-    if (progressionRows.size === 0) return enriched;
     return enriched.map((row, index) => {
       const source = rows[index]!;
       if (blocked.has(source.playerId)) return row;
       const identity = identities.get(source.playerId);
       if (!identity?.consented || (identity.hidden && !source.self)) return row;
+      // Successful no-row → Level 1 / neutral; never invent XP without consent gates.
       const prog = progressionRows.get(source.playerId);
-      if (!prog) return row;
-      const pub = publicProgressionProjection(prog.xp);
+      const pub = publicProgressionProjection(prog?.xp ?? 0);
       return { ...row, level: pub.level, frameTier: pub.frameTier };
     });
   } catch {
