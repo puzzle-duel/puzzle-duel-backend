@@ -201,6 +201,41 @@ jobs:
             node --experimental-strip-types --test test/tournament/badges/badge-awards-pg.test.mts
           PZD_TEST_DATABASE_URL=postgresql://pzd:pzd@127.0.0.1:55432/pzd_badge_ingress_test \
             node --experimental-strip-types --test test/staging/badge-sync-ingress.test.mts
+      - name: PZD-63 player progression PostgreSQL (mandatory, no SKIP)
+        env:
+          CI: 'true'
+          PZD_TEST_DATABASE_URL: postgresql://pzd:pzd@127.0.0.1:55432/pzd_progression_test
+        run: |
+          node --input-type=module -e "
+            import pg from 'pg';
+            const admin = new pg.Pool({connectionString:'postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress'});
+            try {
+              const r = await admin.query(\"SELECT 1 FROM pg_database WHERE datname='pzd_progression_test'\");
+              if (r.rowCount === 0) await admin.query('CREATE DATABASE pzd_progression_test');
+            } finally { await admin.end(); }
+          "
+          set -o pipefail
+          node --experimental-strip-types --test \
+            test/tournament/progression/progression-math.test.mts \
+            test/tournament/progression/progression-awards.test.mts \
+            test/tournament/progression/progression-awards-pg.test.mts \
+            | tee /tmp/pzd63-progression.log
+          python3 - <<'PY'
+          import pathlib, re, sys
+          log = pathlib.Path('/tmp/pzd63-progression.log').read_text()
+          for field in ('pass', 'fail', 'skipped'):
+              match = re.search(r'(?m)^[#ℹ]\s*'+field+r'\s+(\d+)\s*$', log)
+              if not match:
+                  sys.exit('Missing Node test count for '+field)
+              count = int(match.group(1))
+              if field == 'pass' and count == 0:
+                  sys.exit('No progression tests passed')
+              if field != 'pass' and count != 0:
+                  sys.exit(f'progression {field}={count} is unacceptable')
+          print('PZD-63 progression PASS, FAIL=0, SKIP=0')
+          PY
+          # Trusted F2-B + XP integration lives in test:stage-f2
+          # (describe PZD-63 XP on trusted F2-B publication).
 
   # Job 135081089978 and 135115620690 were cancelled by the annotation
   # "maximum execution time of 20m0s" while this step was still open.

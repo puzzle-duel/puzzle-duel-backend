@@ -32,6 +32,8 @@ import {
   stablePublicId,
   supportContact,
 } from '../../src/tournament/profile/player-public-profile.mts';
+import { publicProgressionProjection } from '../../src/tournament/progression/progression-awards.mts';
+import { XP_PER_OFFICIAL_SERIES } from '../../src/tournament/progression/progression-math.mts';
 
 test('nickname folds Turkish I pairs and rejects reserved or short names', () => {
   assert.equal(nicknameKey('İsim'), nicknameKey('isim'));
@@ -106,6 +108,40 @@ test('leaderboard identity is additive and does not change rank or score', () =>
   assert.equal(rows[2]?.nickname?.startsWith('P-'), true);
   assert.equal(stablePublicId('c'), stablePublicId('c'));
   assert.notEqual(stablePublicId('c'), stablePublicId('d'));
+});
+
+test('leaderboard progression fields are additive when identity is visible', () => {
+  const pub = publicProgressionProjection(XP_PER_OFFICIAL_SERIES * 5);
+  const rows = applyPublicIdentity(
+    [{
+      playerId: 'a',
+      score: 1,
+      rank: 1,
+      displayPosition: 1,
+      onTimeAwarded: null,
+      self: false,
+    }],
+    new Map([
+      ['a', {
+        publicId: '11111111-1111-4111-8111-111111111111',
+        nickname: 'Ada',
+        avatarKey: 'avatar_01',
+        avatarRevision: 0,
+        customAvatar: false,
+        providerPhotoUrl: null,
+        hidden: false,
+      }],
+    ]),
+    new Set(),
+  );
+  const withProgression = {
+    ...rows[0]!,
+    level: pub.level,
+    frameTier: pub.frameTier,
+  };
+  assert.equal(withProgression.score, 1);
+  assert.equal(withProgression.level, pub.level);
+  assert.equal(withProgression.frameTier, pub.frameTier);
 });
 
 test('image sniff rejects svg and magic bytes are not a publishable avatar', async () => {

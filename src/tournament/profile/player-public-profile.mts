@@ -22,6 +22,15 @@ import {
   NICKNAME_POLICY_PROVISIONAL,
   validateNickname,
 } from './nickname-policy.mts';
+import { playerProgressionEnabled } from '../progression/progression-flag.mts';
+import {
+  privateProgressionProjection,
+  publicProgressionProjection,
+  progressionSchemaPresent,
+  readPlayerProgression,
+  readPlayerProgressionBatch,
+} from '../progression/progression-awards.mts';
+import type { ProfileFrameTier } from '../progression/progression-math.mts';
 
 export { stablePublicId };
 
@@ -235,6 +244,8 @@ export type LeaderboardIdentityRow = {
   customAvatar?: boolean;
   providerPhotoUrl?: string;
   identityHidden?: boolean;
+  level?: number;
+  frameTier?: ProfileFrameTier;
 };
 
 type PlainRow = {
@@ -593,7 +604,11 @@ function selfDocument(
   records: unknown[],
   verified: boolean,
   nowMs: number,
-  extras: { pending: boolean; blockedPublicIds: string[] } = { pending: false, blockedPublicIds: [] },
+  extras: {
+    pending: boolean;
+    blockedPublicIds: string[];
+    progression?: ReturnType<typeof privateProgressionProjection> | null;
+  } = { pending: false, blockedPublicIds: [] },
 ) {
   const until = cooldownUntil(
     row.nickname_change_count,
@@ -632,6 +647,7 @@ function selfDocument(
       cooldownMs: NICKNAME_COOLDOWN_MS,
       provisional: NICKNAME_POLICY_PROVISIONAL,
     },
+    ...(extras.progression === undefined ? {} : { progression: extras.progression }),
   };
 }
 
@@ -656,9 +672,14 @@ export async function readOwnPublicSettings(
      LIMIT 50`,
     [playerId],
   );
+  let progression: ReturnType<typeof privateProgressionProjection> | null | undefined;
+  if (playerProgressionEnabled() && (await progressionSchemaPresent(pool))) {
+    progression = privateProgressionProjection(await readPlayerProgression(pool, playerId));
+  }
   return selfDocument(row, showcase, records, verified, nowMs, {
     pending: false,
     blockedPublicIds: blocks.rows.map((item) => item.public_id),
+    ...(progression === undefined ? {} : { progression }),
   });
 }
 
@@ -871,6 +892,11 @@ export async function readPublicPlayer(
     termsVersion: row.terms_version,
     showcase,
   });
+  let progression: { level: number; frameTier: ProfileFrameTier } | null | undefined;
+  if (playerProgressionEnabled() && consented && (await progressionSchemaPresent(pool))) {
+    const prog = await readPlayerProgression(pool, row.player_id);
+    progression = prog ? publicProgressionProjection(prog.xp) : null;
+  }
   return {
     publicId: row.public_id,
     nickname: visible.nickname,
@@ -882,6 +908,7 @@ export async function readPublicPlayer(
     profileRevision: row.profile_revision,
     showcase: visible.showcase,
     tournamentRecords: records,
+    ...(progression === undefined ? {} : { progression }),
   };
 }
 
@@ -1130,6 +1157,7 @@ export async function enrichLeaderboardRows(
       customAvatar: boolean;
       providerPhotoUrl: string | null;
       hidden: boolean;
+      consented: boolean;
     }>();
     for (const row of profiles.rows) {
       const consented = visibilityConsentAccepted(
@@ -1155,9 +1183,24 @@ export async function enrichLeaderboardRows(
         customAvatar: false,
         providerPhotoUrl: visible.providerPhotoUrl,
         hidden: row.moderation_status !== 'clear',
+        consented,
       });
     }
-    return applyPublicIdentity(rows, identities, new Set(blocks.rows.map((row) => row.other_id)));
+    const blocked = new Set(blocks.rows.map((row) => row.other_id));
+    const enriched = applyPublicIdentity(rows, identities, blocked);
+    if (!playerProgressionEnabled() || !(await progressionSchemaPresent(pool))) return enriched;
+    const progressionRows = await readPlayerProgressionBatch(pool, ids);
+    if (progressionRows.size === 0) return enriched;
+    return enriched.map((row, index) => {
+      const source = rows[index]!;
+      if (blocked.has(source.playerId)) return row;
+      const identity = identities.get(source.playerId);
+      if (!identity?.consented || (identity.hidden && !source.self)) return row;
+      const prog = progressionRows.get(source.playerId);
+      if (!prog) return row;
+      const pub = publicProgressionProjection(prog.xp);
+      return { ...row, level: pub.level, frameTier: pub.frameTier };
+    });
   } catch {
     return plain;
   }
