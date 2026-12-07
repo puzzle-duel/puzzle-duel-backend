@@ -93,3 +93,7 @@ DROP TABLE IF EXISTS public.player_progression;
 ## UAT
 
 Device end-to-end with flag ON: **NOT_RUN** until owner enables staging flag.
+
+## PZD-64 forward-compat
+
+Contract suite `test/tournament/progression/progression-pzd64-compat.contract.test.mts` locks XP to trusted `official_series` +100 under `progression-001.v1`. Gameplay 2.0 score/combo/stone changes must not reopen Level awards.
