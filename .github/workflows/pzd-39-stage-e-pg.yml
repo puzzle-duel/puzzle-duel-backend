@@ -132,7 +132,7 @@ jobs:
           path: puzzle-duel-client
           persist-credentials: false
       - name: Setup Dart SDK (mandatory for v4 binary parity)
-        uses: dart-lang/setup-dart@e51d8e987b048fb603c5ea074715c7c4fe65a5e0 # v1.7.1
+        uses: dart-lang/setup-dart@v1.8.2
         with:
           sdk: stable
       - name: Stage F1 signed JWT + session + HTTP auth

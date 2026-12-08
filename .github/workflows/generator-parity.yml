@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
-      - uses: dart-lang/setup-dart@e51d8e987b048fb603c5ea074715c7c4fe65a5e0 # v1.7.1
+      - uses: dart-lang/setup-dart@v1.8.2
         with:
           sdk: stable
       - name: Verify Accepted GEN-01 vectors and all 15 cross-runtime fixtures
