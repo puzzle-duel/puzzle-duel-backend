@@ -47,11 +47,12 @@ jobs:
       - name: gen-001.v2 Dart↔TS canonical parity + fixture drift
         working-directory: backend
         env:
-          PZD_CLIENT_V4: ../client/docs/contracts/gameplay/v4
-          PZD_CLIENT_RULES: ../client/packages/puzzle_duel_rules
+          PZD_CLIENT_V4: ${{ github.workspace }}/client/docs/contracts/gameplay/v4
+          PZD_CLIENT_RULES: ${{ github.workspace }}/client/packages/puzzle_duel_rules
           PZD_REQUIRE_DART_PARITY: '1'
         run: |
           set -euo pipefail
+          test -f "$PZD_CLIENT_RULES/tool/gen_v2_parity_dump.dart"
           npm ci
           npm run test:gen001v2
           npm run test:gen001v2-parity

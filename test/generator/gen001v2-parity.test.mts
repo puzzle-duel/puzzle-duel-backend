@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { canonicalJsonV4, stateHashV4 } from '../../src/engine/core001v4/canonical.mts';
@@ -19,8 +19,9 @@ const clientRootGuess = join(
   here,
   '../../../../../../puzzle-duel-client/.worktrees/feature-PZD-64-gameplay-2',
 );
-const dartPackage =
-  process.env['PZD_CLIENT_RULES'] ?? join(clientRootGuess, 'packages/puzzle_duel_rules');
+const dartPackage = resolve(
+  process.env['PZD_CLIENT_RULES'] ?? join(clientRootGuess, 'packages/puzzle_duel_rules'),
+);
 const seeds = [1, 7, 42, 99, 12345] as const;
 const profiles: V4DifficultyWire[] = ['easy', 'medium', 'hard'];
 
