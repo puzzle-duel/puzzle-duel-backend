@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
 const workflow = readFileSync('.github/workflows/staging-db-migrations.yml', 'utf8');
@@ -85,4 +85,41 @@ test('0014 verify twin ends with runner PASS stdout contract', () => {
   assert.match(verify0014, /SELECT 'PASS';\s*$/);
   assert.match(verify0014, /player_progression_award_pkey/);
   assert.match(verify0014, /must be append-only for runtime/);
+});
+
+test('every staging verify twin emits PASS for the runner stdout contract', () => {
+  const files = readdirSync('migrations/staging').filter((name) => name.endsWith('.verify.sql'));
+  assert.ok(files.length >= 14, `expected >=14 verify twins, got ${files.length}`);
+  for (const name of files) {
+    const body = readFileSync(`migrations/staging/${name}`, 'utf8');
+    const emitsPass =
+      /SELECT 'PASS'\s*;/.test(body) ||
+      /THEN 'PASS'[\s\S]{0,40}ELSE '(?:BLOCKED|FAIL)'/.test(body);
+    assert.equal(emitsPass, true, `${name} must emit PASS for run.sh stdout contract`);
+  }
+});
+
+test('0014 regression: DO-only verify without SELECT PASS fails the runner contract', () => {
+  // Historical apply 47775088142 failed because the twin raised no exception but
+  // printed empty stdout. Guard against regressing to that shape.
+  const doOnly = verify0014.replace(/\n-- Runner contract:[\s\S]*$/, '\n').trimEnd();
+  assert.match(doOnly, /\$verify\$;\s*$/);
+  assert.doesNotMatch(doOnly, /SELECT 'PASS'/);
+  assert.match(verify0014, /SELECT 'PASS';\s*$/);
+});
+
+test('progression preflight workflow is manual read-only', () => {
+  const preflight = readFileSync(
+    '.github/workflows/staging-progression-preflight.yml',
+    'utf8',
+  );
+  assert.match(preflight, /workflow_dispatch:/);
+  assert.doesNotMatch(preflight, /^\s+push:/m);
+  assert.match(preflight, /environment: pzd-staging/);
+  assert.match(preflight, /READ-ONLY/);
+  assert.match(preflight, /player_progression_award/);
+  assert.match(preflight, /award_append_only/);
+  assert.match(preflight, /progression_flag_enabled/);
+  assert.match(preflight, /live_since_positive/);
+  assert.doesNotMatch(preflight, /APPLY pzd_staging|pg_dump|INSERT INTO|UPDATE |DELETE FROM/);
 });
