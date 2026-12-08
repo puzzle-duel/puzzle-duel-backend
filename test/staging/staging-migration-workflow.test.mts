@@ -71,3 +71,18 @@ test('migration runner accepts only exact PASS from verify output', () => {
   assert.equal(accept('pass'), false);
   assert.equal(accept(' PASS '), false);
 });
+
+const verify0014 = readFileSync(
+  'migrations/staging/0014_player_progression.verify.sql',
+  'utf8',
+);
+
+test('0014 verify twin ends with runner PASS stdout contract', () => {
+  assert.match(runner, /"\$mode" == plan \|\| "\$mode" == apply \|\| "\$mode" == verify/);
+  assert.match(runner, /VERIFY ONLY — no backup, SQL execution, or schema mutation/);
+  assert.match(runner, /migration not applied; verify refused/);
+  assert.match(workflow, /- verify\n/);
+  assert.match(verify0014, /SELECT 'PASS';\s*$/);
+  assert.match(verify0014, /player_progression_award_pkey/);
+  assert.match(verify0014, /must be append-only for runtime/);
+});

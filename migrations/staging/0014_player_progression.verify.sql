@@ -82,3 +82,6 @@ BEGIN
   END IF;
 END;
 $verify$;
+
+-- Runner contract: stdout must be exactly PASS (see ops/staging/migrations/run.sh).
+SELECT 'PASS';
