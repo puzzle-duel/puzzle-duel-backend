@@ -94,13 +94,42 @@ jobs:
                   sys.exit(f'{field}={count} is unacceptable')
           print('Stage E PASS, FAIL=0, SKIP=0')
           PY
-      - name: Fetch public pinned client generator fixtures (historical contract)
+      - name: Resolve companion client pin (fail closed)
+        id: companion
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=docs/contracts/gameplay/v4/COMPANION_PIN.json
+          test -f "$pin"
+          client_sha=$(python3 -c 'import json;print(json.load(open("'"$pin"'"))["clientSha"])')
+          backend_sha=$(python3 -c 'import json;print(json.load(open("'"$pin"'"))["backendSha"])')
+          if [[ "$client_sha" == PENDING* || -z "$client_sha" ]]; then
+            echo "COMPANION_PIN clientSha is unset/pending: $client_sha" >&2
+            exit 1
+          fi
+          if [[ ! "$client_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "COMPANION_PIN clientSha must be full 40-hex, got: $client_sha" >&2
+            exit 1
+          fi
+          head_sha="${{ github.event.pull_request.head.sha }}"
+          if [[ -z "$head_sha" ]]; then head_sha="${{ github.sha }}"; fi
+          if [[ "$backend_sha" != PENDING* && "$backend_sha" =~ ^[0-9a-f]{40}$ && "$backend_sha" != "$head_sha" && "$backend_sha" != "${{ github.sha }}" ]]; then
+            echo "COMPANION_PIN backendSha=$backend_sha does not match workflow head $head_sha / ${{ github.sha }}" >&2
+            exit 1
+          fi
+          echo "client_sha=$client_sha" >> "$GITHUB_OUTPUT"
+          echo "Pinned companion clientSha=$client_sha backendSha=$backend_sha head=$head_sha"
+      - name: Fetch pinned companion client (v4 fixtures + Dart rules)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: puzzle-duel/puzzle-duel-client
-          ref: 946f015a5124d1a9dfd6f3440cc916b9eb1789f8
+          ref: ${{ steps.companion.outputs.client_sha }}
           path: puzzle-duel-client
           persist-credentials: false
+      - name: Setup Dart SDK (mandatory for v4 binary parity)
+        uses: dart-lang/setup-dart@e51d8e987b048fb603c5ea074715c7c4fe65a5e0 # v1.7.1
+        with:
+          sdk: stable
       - name: Stage F1 signed JWT + session + HTTP auth
         shell: bash
         run: |
@@ -174,21 +203,23 @@ jobs:
         env:
           PZD_GENERATOR_FIXTURES: ${{ github.workspace }}/puzzle-duel-client/docs/contracts/generator/gen-001.v1/fixtures
         run: npm run test:core001v3
-      - name: Core-001.v4 engine + gen-001.v2 + fixture drift (flag OFF)
+      - name: Core-001.v4 engine + Dart↔TS parity + gen-001.v2 + fixture drift (fail closed)
         env:
           PZD_V4_FIXTURES: ${{ github.workspace }}/docs/contracts/gameplay/v4/fixtures
           PZD_V4_INVALID: ${{ github.workspace }}/docs/contracts/gameplay/v4/invalid
           PZD_CLIENT_V4: ${{ github.workspace }}/puzzle-duel-client/docs/contracts/gameplay/v4
+          PZD_CLIENT_RULES: ${{ github.workspace }}/puzzle-duel-client/packages/puzzle_duel_rules
+          PZD_REQUIRE_DART_PARITY: '1'
         run: |
+          set -euo pipefail
+          test -d "$PZD_CLIENT_V4/fixtures"
+          test -f "$PZD_CLIENT_RULES/tool/v4_parity_dump.dart"
+          test -f "$PZD_CLIENT_RULES/tool/gen_v2_parity_dump.dart"
+          dart --version
           npm run test:core001v4
           npm run test:gen001v2
-          # Drift check is best-effort when client checkout provides matching tree;
-          # mirrored backend fixtures remain the CI oracle for engine tests.
-          if [ -d "$PZD_CLIENT_V4/fixtures" ]; then
-            npm run test:v4-fixture-drift
-          else
-            echo "client v4 fixtures not checked out; drift check deferred to paired client PR"
-          fi
+          npm run test:gen001v2-parity
+          npm run test:v4-fixture-drift
       - name: PZD-48 deterministic UTC daily manifest and A/B tournament UAT
         run: |
           node --experimental-strip-types --test test/tournament/uat/utc-daily-manifest.test.mts

@@ -1,0 +1,67 @@
+{
+  "id": "ENG-09-multi-wave-cascade",
+  "rulesVersion": "core-001.v4",
+  "status": "review",
+  "description": "Two-wave cascade adapted from V3-03 / historical 10-two-wave-cascade; real wave count, per-wave score, moved descriptors.",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [],
+    "cells": [
+      [
+        { "kind": "normal", "shape": "circle", "direction": "left" },
+        { "kind": "normal", "shape": "circle", "direction": "left" },
+        null,
+        null,
+        null
+      ],
+      [null, null, null, null, null],
+      [null, null, null, null, null],
+      [null, null, null, null, null],
+      [
+        { "kind": "normal", "shape": "diamond", "direction": "down" },
+        { "kind": "normal", "shape": "diamond", "direction": "down" },
+        null,
+        { "kind": "normal", "shape": "diamond", "direction": "left" },
+        null
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": { "kind": "normal", "shape": "circle", "direction": "up" }
+      },
+      {
+        "kind": "piece",
+        "piece": { "kind": "normal", "shape": "diamond", "direction": "down" }
+      },
+      {
+        "kind": "piece",
+        "piece": { "kind": "normal", "shape": "triangle", "direction": "left" }
+      }
+    ],
+    "futurePieces": [
+      { "kind": "normal", "shape": "circle", "direction": "left" },
+      { "kind": "normal", "shape": "diamond", "direction": "up" }
+    ],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "moves": [{ "offerIndex": 0, "row": 0, "col": 2 }],
+  "expectations": {
+    "outcome": "applied",
+    "finalScore": 900,
+    "waveCount": 2,
+    "status": "in_progress",
+    "terminalReason": null,
+    "bonusGranted": 0,
+    "waveScoreDeltas": [300, 600],
+    "notes": "Wave1 clears top circles (300) and shifts diamond left into run; wave2 clears bottom diamonds (×2 → 600). Total 900."
+  }
+}

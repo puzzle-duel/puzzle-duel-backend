@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -21,15 +21,18 @@ import {
 } from '../../../src/engine/core001v4/index.mts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const fixturesDir =
+const fixturesDir = resolve(
   process.env['PZD_V4_FIXTURES'] ??
-  join(here, '../../../docs/contracts/gameplay/v4/fixtures');
+    join(here, '../../../docs/contracts/gameplay/v4/fixtures'),
+);
 const clientRootGuess = join(
   here,
   '../../../../../../puzzle-duel-client/.worktrees/feature-PZD-64-gameplay-2',
 );
-const dartPackage = process.env['PZD_CLIENT_RULES'] ??
-  join(clientRootGuess, 'packages/puzzle_duel_rules');
+const dartPackage = resolve(
+  process.env['PZD_CLIENT_RULES'] ??
+    join(clientRootGuess, 'packages/puzzle_duel_rules'),
+);
 
 function load(name: string): Record<string, unknown> {
   return JSON.parse(readFileSync(join(fixturesDir, name), 'utf8')) as Record<
@@ -167,6 +170,18 @@ test('ENG fixture matrix — TypeScript oracle expectations', () => {
         const waves = ts['waves'] as Array<{ hasMultiplier: boolean }>;
         assert.equal(waves[0]?.hasMultiplier, true, file);
       }
+      if (Array.isArray(expectations['activationKinds'])) {
+        const waves = ts['waves'] as Array<{ activations: string[] }>;
+        assert.deepEqual(waves[0]?.activations, expectations['activationKinds'], file);
+      }
+      if (Array.isArray(expectations['waveScoreDeltas'])) {
+        const waves = ts['waves'] as Array<{ scoreDelta: number }>;
+        assert.deepEqual(
+          waves.map((w) => w.scoreDelta),
+          expectations['waveScoreDeltas'],
+          file,
+        );
+      }
     } else if (outcome === 'rejected') {
       assert.equal(ts['outcome'], 'rejected', file);
       assert.equal(ts['rejection'], expectations['rejection'], file);
@@ -178,15 +193,32 @@ test('ENG fixture matrix — TypeScript oracle expectations', () => {
   }
 });
 
-test('Dart↔TS binary parity dump (when Dart package available)', () => {
+test('Dart↔TS binary parity dump (mandatory when required)', () => {
+  const requireDart =
+    process.env['PZD_REQUIRE_DART_PARITY'] === '1' ||
+    process.env['PZD_REQUIRE_DART_PARITY'] === 'true';
   const dump = join(dartPackage, 'tool/v4_parity_dump.dart');
   if (!existsSync(dump)) {
-    // Still assert TS self-consistency; Dart path optional in pure-backend CI.
+    assert.equal(
+      requireDart,
+      false,
+      `Dart parity dump missing at ${dump}; set PZD_CLIENT_RULES or checkout companion client`,
+    );
     assert.ok(existsSync(fixturesDir));
     return;
   }
+  const dartBin = process.env['PZD_DART_BIN'] ?? 'dart';
+  const which = spawnSync(dartBin, ['--version'], { encoding: 'utf8' });
+  if (which.error || which.status !== 0) {
+    assert.equal(
+      requireDart,
+      false,
+      `Dart SDK missing (${dartBin}); cannot claim Dart↔TS parity PASS`,
+    );
+    return;
+  }
   const proc = spawnSync(
-    'dart',
+    dartBin,
     ['run', dump, fixturesDir],
     { cwd: dartPackage, encoding: 'utf8', timeout: 60_000 },
   );

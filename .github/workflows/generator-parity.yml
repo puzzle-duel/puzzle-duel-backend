@@ -11,16 +11,48 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: backend
+      - name: Resolve companion client pin
+        id: companion
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=docs/contracts/gameplay/v4/COMPANION_PIN.json
+          if [[ -f "$pin" ]]; then
+            client_sha=$(python3 -c 'import json;print(json.load(open("'"$pin"'"))["clientSha"])')
+          else
+            client_sha=236caf50564a03c1cf82b8a52b36a693509b7b08
+          fi
+          if [[ "$client_sha" == PENDING* ]]; then
+            echo "COMPANION_PIN clientSha pending" >&2
+            exit 1
+          fi
+          echo "client_sha=$client_sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: puzzle-duel/puzzle-duel-client
-          ref: 236caf50564a03c1cf82b8a52b36a693509b7b08
+          ref: ${{ steps.companion.outputs.client_sha }}
           path: client
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.23.0'
+          node-version: '26'
+      - uses: dart-lang/setup-dart@e51d8e987b048fb603c5ea074715c7c4fe65a5e0 # v1.7.1
+        with:
+          sdk: stable
       - name: Verify Accepted GEN-01 vectors and all 15 cross-runtime fixtures
         working-directory: backend
         env:
           PZD_GENERATOR_FIXTURES: ../client/docs/contracts/generator/gen-001.v1/fixtures
         run: node --experimental-strip-types --test test/generator.test.mts
+      - name: gen-001.v2 Dart↔TS canonical parity + fixture drift
+        working-directory: backend
+        env:
+          PZD_CLIENT_V4: ../client/docs/contracts/gameplay/v4
+          PZD_CLIENT_RULES: ../client/packages/puzzle_duel_rules
+          PZD_REQUIRE_DART_PARITY: '1'
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run test:gen001v2
+          npm run test:gen001v2-parity
+          npm run test:v4-fixture-drift

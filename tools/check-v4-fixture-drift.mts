@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Fail if backend mirrored ENG fixtures diverge from client canonical corpus.
+ * Fail closed if backend mirrored ENG fixtures diverge from client canonical corpus,
+ * or if the companion client checkout / fixture tree is missing.
  *
  * Usage:
  *   PZD_CLIENT_V4=<client>/docs/contracts/gameplay/v4 \
@@ -34,12 +35,25 @@ function compareDir(rel: string): string[] {
   const errors: string[] = [];
   const aDir = join(clientV4, rel);
   const bDir = join(backendV4, rel);
+  if (!existsSync(aDir)) {
+    errors.push(`client ${rel}/ missing at ${aDir}`);
+    return errors;
+  }
+  if (!existsSync(bDir)) {
+    errors.push(`backend ${rel}/ missing at ${bDir}`);
+    return errors;
+  }
   const aFiles = new Set(listJson(aDir));
   const bFiles = new Set(listJson(bDir));
+  if (aFiles.size === 0) {
+    errors.push(`client ${rel}/ has zero JSON fixtures`);
+  }
+  if (bFiles.size === 0) {
+    errors.push(`backend ${rel}/ has zero JSON fixtures`);
+  }
   for (const name of aFiles) {
     if (!bFiles.has(name)) {
-      // Client-only fixtures are allowed for in-progress drafts, but mirrored
-      // names that exist on both must match. Backend-only extras are errors.
+      errors.push(`${rel}/${name} exists on client only (backend mirror required)`);
       continue;
     }
     const aHash = shaFile(join(aDir, name));
@@ -51,15 +65,13 @@ function compareDir(rel: string): string[] {
   for (const name of bFiles) {
     if (!aFiles.has(name)) {
       errors.push(`${rel}/${name} exists on backend only`);
-    } else {
-      // already compared
     }
   }
   return errors;
 }
 
 if (!existsSync(clientV4)) {
-  console.error(`PZD_CLIENT_V4 missing: ${clientV4}`);
+  console.error(`PZD_CLIENT_V4 missing (fail closed): ${clientV4}`);
   process.exit(2);
 }
 
