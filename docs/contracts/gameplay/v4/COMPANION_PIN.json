@@ -5,7 +5,7 @@
   "clientBranch": "feature/PZD-64-gameplay-2",
   "backendBranch": "feature/PZD-64-gameplay-2",
   "clientSha": "a42716d80a74b61d58ba59135909a4cdd405d4c9",
-  "backendSha": "PENDING_BACKEND_PUSH",
+  "backendSha": "6bbc3931a6cb3c63faf3d5ea454ff1e2a1aec1b7",
   "updated": "2026-12-08T19:25:00Z",
   "notes": "Exact companion SHAs are rewritten on each paired push. CI must checkout clientSha and fail closed if Dart/parity/drift cannot run."
 }
