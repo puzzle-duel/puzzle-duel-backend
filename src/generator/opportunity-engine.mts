@@ -56,10 +56,13 @@ function compareRank(a: CoeCandidateMetrics, b: CoeCandidateMetrics): number {
 function legalMoves(state: V4GameState): V4Move[] {
   const moves: V4Move[] = [];
   if (state.status !== 'in_progress') return moves;
+  const blocked = new Set(state.blocked.map((b) => `${b.row},${b.column}`));
   for (let offer = 0; offer < 3; offer += 1) {
     if (state.offers[offer]?.kind !== 'piece') continue;
     for (let row = 0; row < state.boardSize; row += 1) {
       for (let col = 0; col < state.boardSize; col += 1) {
+        if (blocked.has(`${row},${col}`)) continue;
+        if (state.cells[row]![col] != null) continue;
         const result = applyMoveV4(state, v4Move(offer, row, col));
         if (result.kind === 'applied') moves.push(v4Move(offer, row, col));
       }

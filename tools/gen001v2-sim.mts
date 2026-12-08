@@ -27,13 +27,17 @@ type BotName = 'greedy_immediate_match' | 'random_legal';
 function parseArgs(argv: string[]): { seeds: number; out: string; coeSample: number } {
   let seeds = 10_000;
   let out = 'docs/engine/PZD-64-GEN-V2-SIM-REPORT.md';
-  let coeSample = 200;
+  let coeSample = 50;
+  let coeCandidates = 4;
+  let coeBudget = 120;
   for (const arg of argv) {
     if (arg.startsWith('--seeds=')) seeds = Number(arg.slice(8));
     if (arg.startsWith('--out=')) out = arg.slice(6);
     if (arg.startsWith('--coe-sample=')) coeSample = Number(arg.slice(13));
+    if (arg.startsWith('--coe-candidates=')) coeCandidates = Number(arg.slice(17));
+    if (arg.startsWith('--coe-budget=')) coeBudget = Number(arg.slice(13));
   }
-  return { seeds, out, coeSample };
+  return { seeds, out, coeSample, coeCandidates, coeBudget };
 }
 
 function emptyCells(state: V4GameState): Array<{ row: number; col: number }> {
@@ -157,7 +161,7 @@ function summarize(rows: Array<ReturnType<typeof playSeries>>): Record<string, n
   };
 }
 
-const { seeds, out, coeSample } = parseArgs(process.argv.slice(2));
+const { seeds, out, coeSample, coeCandidates, coeBudget } = parseArgs(process.argv.slice(2));
 const profiles: V4DifficultyWire[] = ['easy', 'medium', 'hard'];
 const bots: BotName[] = ['greedy_immediate_match', 'random_legal'];
 const started = new Date().toISOString();
@@ -177,7 +181,7 @@ lines.push('');
 lines.push('- Play corpus uses `generateChallengeV2Raw` (S0-gated, special budgets 5/4/3).');
 lines.push('- Bots: `greedy_immediate_match` (immediate scoring maximize waves/score) and `random_legal` (deterministic PCG32).');
 lines.push(
-  `- COE probe sample: ${coeSample} seeds/profile with maxCandidates=8, nodeBudget=500 (honest partial probe; not full 16×10000×30000 CPU envelope).`,
+  `- COE probe sample: ${coeSample} seeds/profile with maxCandidates=${coeCandidates}, nodeBudget=${coeBudget} (honest partial probe; not full 16×10000×30000 CPU envelope).`,
 );
 lines.push('- Ranked activation / flag / migration: **not** performed.');
 lines.push('');
@@ -224,19 +228,20 @@ for (const profile of profiles) {
   let coeOk = 0;
   let coeFail = 0;
   let coeTwoPlus = 0;
+  process.stderr.write(`[sim] ${profile}/coe probe n=${coeSample}\n`);
   for (let seed = 0; seed < coeSample; seed += 1) {
     const selected = generateChallengeV2WithOpportunity({
       profile,
       seed,
-      maxCandidates: 8,
-      nodeBudget: 500,
+      maxCandidates: coeCandidates,
+      nodeBudget: coeBudget,
     });
     if (!selected.ok) {
       coeFail += 1;
       continue;
     }
     coeOk += 1;
-    if (selected.metrics.firstMoveTwoPlusOptions > 0) coeTwoPlus += 1;
+    if ((selected.metrics?.firstMoveTwoPlusOptions ?? 0) > 0) coeTwoPlus += 1;
   }
   lines.push(`### COE probe (n=${coeSample})`);
   lines.push('');
