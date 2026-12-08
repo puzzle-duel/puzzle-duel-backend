@@ -124,14 +124,26 @@ test('progression preflight workflow is manual read-only', () => {
   assert.doesNotMatch(preflight, /APPLY pzd_staging|pg_dump|INSERT INTO|UPDATE |DELETE FROM/);
 });
 
-test('provider-continue preflight includes progression read-only checks', () => {
+test('provider-continue preflight keeps original step and fail-closed progression verification', () => {
   const preflight = readFileSync(
     '.github/workflows/staging-provider-continue-preflight.yml',
     'utf8',
   );
-  assert.match(preflight, /Check progression schema\/flags as runtime \(read-only\)/);
-  assert.match(preflight, /progression_flag_enabled/);
-  assert.match(preflight, /live_since_positive/);
-  assert.match(preflight, /award_append_only/);
-  assert.doesNotMatch(preflight, /APPLY pzd_staging|pg_dump/);
+  // Original provider-continue step title and probes remain.
+  assert.match(preflight, /Check progression\/receipt privileges as pzd_app_runtime \(read-only\)/);
+  assert.match(preflight, /claim_player_id_probe/);
+  assert.match(preflight, /badge_join_probe/);
+  // Independent fail-closed progression step.
+  assert.match(
+    preflight,
+    /Verify progression schema\/checksum\/flags \(read-only, fail-closed\)/,
+  );
+  assert.match(preflight, /EXPECTED_0014_SHA/);
+  assert.match(preflight, /history_0014_checksum_match/);
+  assert.match(preflight, /runtime_award_append_only/);
+  assert.match(preflight, /schema_verification/);
+  assert.match(preflight, /already_applied_alone_accepted/);
+  assert.match(preflight, /PROGRESSION_PREFLIGHT_BLOCKED/);
+  assert.match(preflight, /has_table_privilege\('pzd_app_runtime'/);
+  assert.doesNotMatch(preflight, /APPLY pzd_staging|pg_dump -w -Fc|INSERT INTO|DELETE FROM/);
 });
