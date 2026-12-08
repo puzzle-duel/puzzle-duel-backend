@@ -47,6 +47,8 @@ import {
   TOURNAMENT_RULES_VERSION,
 } from './player-personal-records.mts';
 import { onTournamentSeriesCompleted } from '../badges/badge-evaluators.mts';
+import { awardOfficialSeriesXp } from '../progression/progression-awards.mts';
+import { enqueueOfficialSeriesLiveRecoveryInTx } from '../progression/progression-live-recovery.mts';
 
 export const F2B_PROVENANCE_KEY_MIN_LENGTH = 32;
 
@@ -103,6 +105,11 @@ export interface F2BHooks {
   inject?: (point: F2BFaultPoint) => Promise<void> | void;
   observe?: (point: F2BFaultPoint, client: pg.PoolClient) => Promise<void> | void;
   afterCommit?: () => Promise<void> | void;
+  /**
+   * Test/fault seam: skip post-commit XP award while leaving the in-TX outbox
+   * durable — models process crash after COMMIT before award.
+   */
+  suppressPostCommitXp?: boolean;
 }
 
 export interface F2BPublishInput {
@@ -938,6 +945,24 @@ export class F2BPublicationService {
           // Badge evaluation must not fail an already-committed publication.
           // Observability: callers can reconcile via practice/tournament sync.
         }
+        // Outbox was committed with publication. Post-commit award is best-effort;
+        // crash here leaves durable outbox for the live recovery loop.
+        if (this.#hooks.suppressPostCommitXp !== true) {
+          try {
+            await awardOfficialSeriesXp(
+              this.#pool,
+              result.playerId,
+              result.seriesId,
+              {
+                awardedAtMs: result.completedAtMs,
+                alreadyTrustedPublication: true,
+                provenanceKey: this.#key,
+              },
+            );
+          } catch {
+            // XP award must not fail an already-committed publication.
+          }
+        }
       }
       return result;
     } catch (err) {
@@ -1180,6 +1205,15 @@ export class F2BPublicationService {
     );
     if ((claimWrite.rowCount ?? 0) !== 1) fail('FORFEITED_SERIES');
     await this.#step('after_claim', client);
+
+    // Publication-linked XP outbox INSIDE the same TX (savepoint-fenced).
+    // Flag OFF / schema missing → no progression write. Failure never aborts F2-B.
+    await enqueueOfficialSeriesLiveRecoveryInTx(
+      client,
+      proof.seriesId,
+      proof.playerId,
+      proof.completedAtMs,
+    );
 
     return { outcome: 'published', ...bodyFromProof(proof, input.commandIdempotencyKey, seal) };
   }

@@ -1,8 +1,9 @@
 name: PZD Reusable Staging Database Migration
 
 # Manual only. Never run in a PR, on push, from main, or in production.
-# The dedicated pzd-staging-migrations environment MUST have required reviewers
-# and be restricted to version/0.0.2. Never use the deployment environment here.
+# The dedicated pzd-staging-migrations environment stays the approval gate.
+# Its custom branch policy must name each exact release branch. Never use
+# the deployment environment and never allow every branch.
 on:
   workflow_dispatch:
     inputs:
@@ -11,12 +12,13 @@ on:
         required: true
         type: string
       mode:
-        description: "Plan is read-only; apply requires separate explicit confirmation"
+        description: "Plan/verify are read-only; apply requires separate explicit confirmation"
         required: true
         default: plan
         type: choice
         options:
           - plan
+          - verify
           - apply
       confirmation:
         description: "For apply only: APPLY pzd_staging <migration-id>"
@@ -32,12 +34,31 @@ concurrency:
 
 jobs:
   migrate:
-    name: Safely plan or apply approved staging migration
-    if: github.ref == 'refs/heads/version/0.0.2' && github.event_name == 'workflow_dispatch'
+    name: Safely plan, verify, or apply approved staging migration
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/version/')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: pzd-staging-migrations
     steps:
+      - name: Refuse every ref except an exact release branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || {
+            echo "::error::Manual dispatch only"
+            exit 2
+          }
+          [[ "$GITHUB_REF" =~ ^refs/heads/version/[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::Only refs/heads/version/MAJOR.MINOR.PATCH may migrate"
+            exit 2
+          }
+          case "$GITHUB_REF_NAME" in
+            *main*|*master*|*prod*|*production*)
+              echo "::error::Production and main refs are refused"
+              exit 2
+              ;;
+          esac
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -52,13 +73,13 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$MIGRATION" =~ ^[0-9]{4}_[a-z0-9_]+$ ]] || { echo "::error::Invalid migration ID"; exit 2; }
-          [[ "$MODE" == plan || "$MODE" == apply ]] || { echo "::error::Invalid mode"; exit 2; }
+          [[ "$MODE" == plan || "$MODE" == apply || "$MODE" == verify ]] || { echo "::error::Invalid mode"; exit 2; }
           [[ "$MODE" != apply || "$CONFIRMATION" == "APPLY pzd_staging $MIGRATION" ]] || {
             echo "::error::Apply requires exact confirmation and environment approval"
             exit 2
           }
-          [[ "$MODE" != plan || -z "$CONFIRMATION" ]] || {
-            echo "::error::Plan requires empty confirmation"
+          [[ "$MODE" != plan && "$MODE" != verify || -z "$CONFIRMATION" ]] || {
+            echo "::error::Plan/verify require empty confirmation"
             exit 2
           }
           SQL="migrations/staging/$MIGRATION.sql"

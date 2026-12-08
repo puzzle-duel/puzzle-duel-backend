@@ -6,13 +6,14 @@ This is a **manual, reusable migration workflow**, not an automatic deployment h
 - Runner: `ops/staging/migrations/run.sh`
 - SQL: `migrations/staging/NNNN_description.sql` with paired `NNNN_description.verify.sql`
 - Environment: **pzd-staging-migrations** (separate from `pzd-staging`)
-- Branch: **version/0.0.2** only. Production and `main` are refused.
+- Branch: an exact `version/MAJOR.MINOR.PATCH` ref. `main`, production names, tags, and feature branches are refused. The GitHub environment's custom branch list is a second gate and is not changed by this file.
 - Target: **local PostgreSQL 18 database `pzd_staging` only**.
 
 ## Initial protected-environment provisioning — operator/admin action
 
-The GitHub environment **pzd-staging-migrations** MUST be created and restricted to
-`version/0.0.2`, with required reviewers / no self-approval where available.
+The GitHub environment **pzd-staging-migrations** MUST use custom branch policies
+for exact `version/MAJOR.MINOR.PATCH` names, with required reviewers / no
+self-approval where available. A wildcard or all-branch policy is not acceptable.
 Do not use `pzd-staging` (which may deploy without individual review), and do
 not grant pull requests access. The following **new** environment secrets are
 required: `PZD_MIGRATION_HOST`, `PZD_MIGRATION_USER`,
@@ -67,7 +68,7 @@ staging deployment SSH environment is **not** an authorization substitute.
    This Action creates a complete archive and validates that the archive
    **can be listed**; it cannot claim it was restore-tested.
 3. Open the [Staging DB Migration Action](https://github.com/puzzle-duel/puzzle-duel-backend/actions/workflows/staging-db-migrations.yml)
-   and select `version/0.0.2`, the reviewed migration ID, `plan`,
+   and select the exact release branch that contains the reviewed file, the migration ID, `plan`,
    and leave the confirmation empty. A plan performs **no DB mutation**.
 4. Check the plan and approve a separate run with `apply`, confirmation
    exactly `APPLY pzd_staging NNNN_description`, and required GitHub
@@ -80,7 +81,13 @@ staging deployment SSH environment is **not** an authorization substitute.
    It then executes DDL and the checksum ledger in **one DB transaction**.
    A migration failure aborts the transaction; post-commit verification failure
    is explicitly reported and **does not attempt a destructive rollback**.
-6. Independently run the [read-only Recovery Preflight](https://github.com/puzzle-duel/puzzle-duel-backend/actions/workflows/staging-recovery-preflight.yml)
+6. Every `.verify.sql` twin must print exactly `PASS` on success (typically a
+   final `SELECT 'PASS';`). After a committed apply whose Action failed only on
+   that stdout contract, do **not** reapply or rewrite the applied `.sql`
+   checksum. Dispatch mode `verify` on the same release branch (empty
+   confirmation) to re-run the twin against an already-applied matching
+   checksum without backup or DDL.
+7. Independently run the [read-only Recovery Preflight](https://github.com/puzzle-duel/puzzle-duel-backend/actions/workflows/staging-recovery-preflight.yml)
    for migration 0001, check client/server parity, and only then consider
    separately enabling recovery in `staging.env` with operator approval.
    This migration workflow never restarts the app or turns a feature flag on.
@@ -104,3 +111,4 @@ staging deployment SSH environment is **not** an authorization substitute.
 - If the isolated migration environment/service entries or role grants do not
   yet exist, **no migration has been performed**. First run a safe plan to
   demonstrate readiness. Do not silently fall back to runtime credentials.
+

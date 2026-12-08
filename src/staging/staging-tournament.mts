@@ -97,6 +97,24 @@ export async function createStagingTournamentHandler(
   uow.setSixGamePublisher(new F2BPublicationService(pool, {
     provenanceKey, manifests, enableUtcDailyManifests: true,
   }));
+  // Bounded live XP recovery tick (flag-gated inside the loop; no new microservice).
+  const { startOfficialSeriesLiveRecoveryLoop } = await import(
+    '../tournament/progression/progression-live-recovery.mts'
+  );
+  startOfficialSeriesLiveRecoveryLoop(pool, {
+    provenanceKey,
+    intervalMs: 15_000,
+    limit: 25,
+    onBatchDiagnostic: (summary) => {
+      // Aggregate typed counts only — never raw series/player identifiers.
+      options?.diagnosticSink?.(
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          ...summary,
+        }),
+      );
+    },
+  });
   const diagnosticFiles = new StagingDiagnosticReportFiles();
   return createTournamentHttpHandler({
     diagnosticReportPersist: (reportId, events) => diagnosticFiles.save(reportId, events),

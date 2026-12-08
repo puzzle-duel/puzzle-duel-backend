@@ -8,7 +8,7 @@ mode="${1:-}"
 migration="${2:-}"
 expected_sha="${3:-}"
 run_id="${4:-}"
-[[ "$mode" == plan || "$mode" == apply ]] || { echo "BLOCKED: invalid mode"; exit 2; }
+[[ "$mode" == plan || "$mode" == apply || "$mode" == verify ]] || { echo "BLOCKED: invalid mode"; exit 2; }
 [[ "$migration" =~ ^[0-9]{4}_[a-z0-9_]+$ ]] || { echo "BLOCKED: invalid migration ID"; exit 2; }
 [[ "$expected_sha" =~ ^[a-f0-9]{64}$ ]] || { echo "BLOCKED: invalid checksum"; exit 2; }
 [[ "$run_id" =~ ^[0-9]+-[0-9]+$ ]] || { echo "BLOCKED: invalid run ID"; exit 2; }
@@ -84,11 +84,33 @@ previous=""
 if [[ "$history_exists" == t ]]; then
   previous="$(db_read_owner     "SELECT sha256 FROM public.pzd_staging_migration_history WHERE migration_id='$migration'"     2>>"$private_log")" || fail "unable to read migration history"
 fi
+run_verify() {
+  local verify_result
+  verify_result="$(PGSERVICE=pzd_staging_migrate psql -X -w -qAt -v ON_ERROR_STOP=1 \
+    -c 'SET ROLE pzd_migration_owner' -f "$verify_file" 2>>"$private_log")" ||
+    fail "post-migration verification execution failed; migration may be committed"
+  [[ "$verify_result" == PASS ]] ||
+    fail "post-migration verification failed; migration may be committed"
+  echo "Post-migration verification: PASS"
+}
+
 if [[ -n "$previous" ]]; then
   [[ "$previous" == "$expected_sha" ]] ||
     fail "migration ID already applied with a different checksum"
   echo "Migration $migration: ALREADY APPLIED (checksum matches)"
-  [[ "$mode" == plan ]] || fail "repeat apply not permitted"
+  if [[ "$mode" == plan ]]; then
+    exit 0
+  fi
+  if [[ "$mode" == apply ]]; then
+    fail "repeat apply not permitted"
+  fi
+  # mode == verify: re-run twin against already-applied matching checksum only.
+  echo "Staging PostgreSQL 18 and separate migration/backup roles: PASS"
+  echo "Migration: $migration"
+  echo "Source SHA-256: ${expected_sha:0:12}..."
+  echo "VERIFY ONLY — no backup, SQL execution, or schema mutation"
+  run_verify
+  echo "Recovery feature activation: NOT PERFORMED"
   exit 0
 fi
 
@@ -99,6 +121,9 @@ echo "History: NOT APPLIED"
 if [[ "$mode" == plan ]]; then
   echo "PLAN ONLY — no backup, SQL execution, or schema mutation"
   exit 0
+fi
+if [[ "$mode" == verify ]]; then
+  fail "migration not applied; verify refused"
 fi
 
 # Full, consistent custom-format backup; stays on Oracle, never Actions artifacts.
@@ -148,10 +173,5 @@ if ! PGSERVICE=pzd_staging_migrate psql -X -w -q -v ON_ERROR_STOP=1   -f "$trans
   fail "transaction failed; no automatic retry or destructive rollback"
 fi
 echo "Migration transaction: COMMITTED"
-verify_result="$(PGSERVICE=pzd_staging_migrate psql -X -w -qAt -v ON_ERROR_STOP=1 \
-  -c 'SET ROLE pzd_migration_owner' -f "$verify_file" 2>>"$private_log")" ||
-  fail "post-migration verification execution failed; migration may be committed"
-[[ "$verify_result" == PASS ]] ||
-  fail "post-migration verification failed; migration may be committed"
-echo "Post-migration verification: PASS"
+run_verify
 echo "Recovery feature activation: NOT PERFORMED"

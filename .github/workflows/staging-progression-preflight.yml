@@ -1,0 +1,189 @@
+name: PZD Staging Progression Schema Preflight (read-only)
+
+# Public repository: only boolean / allowlisted identifiers leave Oracle.
+# READ-ONLY — no schema, grant, data, flag, or LIVE_SINCE mutation.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-progression-readonly
+  cancel-in-progress: true
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: pzd-staging
+    steps:
+      - name: Configure pinned SSH identity
+        env:
+          SSH_KEY: ${{ secrets.PZD_STAGING_SSH_PRIVATE_KEY }}
+          KNOWN_HOSTS: ${{ secrets.PZD_STAGING_SSH_KNOWN_HOSTS }}
+          HOST: ${{ secrets.PZD_STAGING_HOST }}
+          USER: ${{ secrets.PZD_STAGING_USER }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SSH_KEY" && test -n "$KNOWN_HOSTS" && test -n "$HOST" && test -n "$USER"
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+
+      - name: Check progression schema, grants, history, and flag presence (read-only)
+        env:
+          HOST: ${{ secrets.PZD_STAGING_HOST }}
+          USER: ${{ secrets.PZD_STAGING_USER }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+            -o ConnectTimeout=10 "$USER@$HOST" \
+            'cd /home/pzd-staging/pzd-staging/current && /opt/pzd-node26/bin/node --input-type=module -' <<'JS' | tee -a "$GITHUB_STEP_SUMMARY"
+          import { readFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          import pg from 'pg';
+
+          const yn = (v) => (v === true ? 'yes' : v === false ? 'no' : 'unknown');
+          const config = readFileSync('/home/pzd-staging/pzd-staging/staging.env', 'utf8');
+          const lines = config.split(/\r?\n/);
+          const envVal = (key) => {
+            const line = lines.find((x) => x.startsWith(`${key}=`));
+            if (!line) return null;
+            let value = line.slice(key.length + 1).trim();
+            if ((value.startsWith('"') && value.endsWith('"')) ||
+                (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+            return value;
+          };
+
+          const flagRaw = envVal('PZD_PLAYER_PROGRESSION_ENABLED');
+          const liveSinceRaw = envVal('PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS');
+          const flagPresent = flagRaw !== null;
+          const flagEnabled = flagRaw === 'true';
+          const liveSincePresent = liveSinceRaw !== null && liveSinceRaw !== '';
+          const liveSincePositive = liveSincePresent && /^\d+$/.test(liveSinceRaw) && BigInt(liveSinceRaw) > 0n;
+
+          let deploySha = 'unavailable';
+          try {
+            deploySha = execFileSync('readlink', ['-f', '/home/pzd-staging/pzd-staging/current'], {
+              encoding: 'utf8',
+            }).trim().split('/').pop() || 'unavailable';
+            if (!/^[a-f0-9]{7,64}$/.test(deploySha)) deploySha = 'unavailable';
+          } catch {
+            deploySha = 'unavailable';
+          }
+
+          const dbUrl = envVal('PZD_STAGING_DATABASE_URL');
+          if (!dbUrl) throw new Error('Staging DB configuration unavailable');
+          const url = new URL(dbUrl);
+          if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') {
+            throw new Error('Refusing non-loopback database');
+          }
+          if (url.pathname !== '/pzd_staging') throw new Error('Refusing non-staging database');
+
+          const db = new pg.Client({ connectionString: dbUrl, connectionTimeoutMillis: 3000 });
+          try {
+            await db.connect();
+            await db.query('BEGIN READ ONLY');
+            const role = await db.query('SELECT current_user AS u, current_database() AS d');
+            const u = role.rows[0]?.u;
+            const d = role.rows[0]?.d;
+            if (d !== 'pzd_staging') throw new Error('Refusing non-staging database session');
+
+            console.log('## Staging progression preflight (read-only)');
+            console.log('- database: pzd_staging');
+            console.log('- session_user_is_runtime_role:', yn(u === 'pzd_app_runtime'));
+            console.log('- deploy_sha_present:', yn(deploySha !== 'unavailable'));
+            if (deploySha !== 'unavailable') console.log('- deploy_sha:', deploySha.slice(0, 12));
+            console.log('- progression_flag_present:', yn(flagPresent));
+            console.log('- progression_flag_enabled:', yn(flagEnabled));
+            console.log('- live_since_present:', yn(liveSincePresent));
+            console.log('- live_since_positive:', yn(liveSincePositive));
+
+            const objects = await db.query(`
+              SELECT
+                to_regclass('public.player_progression') IS NOT NULL AS progression,
+                to_regclass('public.player_progression_award') IS NOT NULL AS award,
+                to_regclass('public.player_progression_live_recovery') IS NOT NULL AS live_recovery,
+                to_regclass('public.pzd_staging_migration_history') IS NOT NULL AS history
+            `);
+            const o = objects.rows[0];
+            console.log('- player_progression_table:', yn(o.progression));
+            console.log('- player_progression_award_table:', yn(o.award));
+            console.log('- player_progression_live_recovery_table:', yn(o.live_recovery));
+            console.log('- migration_history_table:', yn(o.history));
+
+            let history0014 = 'not_checked';
+            let checksumPrefix = 'n/a';
+            if (o.history) {
+              try {
+                const h = await db.query(`
+                  SELECT sha256
+                  FROM public.pzd_staging_migration_history
+                  WHERE migration_id = '0014_player_progression'
+                `);
+                if (h.rowCount === 0) {
+                  history0014 = 'missing';
+                } else {
+                  const sha = String(h.rows[0].sha256 || '');
+                  const expected =
+                    'afa98618a360f62a71ee34688b056cbeec82d47543fac0ffd6204e2c33d89190';
+                  history0014 = sha === expected ? 'match' : 'mismatch';
+                  checksumPrefix = sha.slice(0, 12);
+                }
+              } catch {
+                // History is migration-owner scoped; runtime may legitimately lack SELECT.
+                history0014 = 'not_readable';
+              }
+            }
+            console.log('- history_0014:', history0014);
+            if (checksumPrefix !== 'n/a') console.log('- history_0014_sha_prefix:', checksumPrefix);
+
+            let pkCols = 'missing';
+            if (o.award) {
+              const pk = await db.query(`
+                SELECT string_agg(column_name, ',' ORDER BY ordinal_position) AS cols
+                FROM information_schema.key_column_usage
+                WHERE table_schema = 'public'
+                  AND table_name = 'player_progression_award'
+                  AND constraint_name = 'player_progression_award_pkey'
+              `);
+              pkCols = pk.rows[0]?.cols === 'source_type,source_id' ? 'source_type,source_id' : 'unexpected';
+            }
+            console.log('- award_pk:', pkCols);
+
+            const priv = await db.query(`
+              SELECT
+                has_table_privilege(current_user,'public.player_progression','SELECT') AS prog_select,
+                has_table_privilege(current_user,'public.player_progression','INSERT') AS prog_insert,
+                has_table_privilege(current_user,'public.player_progression','UPDATE') AS prog_update,
+                has_table_privilege(current_user,'public.player_progression_award','SELECT') AS award_select,
+                has_table_privilege(current_user,'public.player_progression_award','INSERT') AS award_insert,
+                has_table_privilege(current_user,'public.player_progression_award','UPDATE') AS award_update,
+                has_table_privilege(current_user,'public.player_progression_award','DELETE') AS award_delete,
+                has_table_privilege(current_user,'public.player_progression_live_recovery','SELECT') AS recovery_select,
+                has_table_privilege(current_user,'public.player_progression_live_recovery','INSERT') AS recovery_insert,
+                has_table_privilege(current_user,'public.player_progression_live_recovery','UPDATE') AS recovery_update,
+                has_table_privilege(current_user,'public.player_progression_live_recovery','DELETE') AS recovery_delete
+            `);
+            const p = priv.rows[0];
+            console.log('- progression_select:', yn(p.prog_select));
+            console.log('- progression_insert:', yn(p.prog_insert));
+            console.log('- progression_update:', yn(p.prog_update));
+            console.log('- award_select:', yn(p.award_select));
+            console.log('- award_insert:', yn(p.award_insert));
+            console.log('- award_append_only:', yn(p.award_update === false && p.award_delete === false));
+            console.log('- recovery_select:', yn(p.recovery_select));
+            console.log('- recovery_insert:', yn(p.recovery_insert));
+            console.log('- recovery_update:', yn(p.recovery_update));
+            console.log('- recovery_delete:', yn(p.recovery_delete));
+            console.log('');
+            console.log('No identifiers, SQL text, grants DDL, or row data are printed.');
+            await db.query('ROLLBACK');
+          } finally {
+            await db.end().catch(() => {});
+          }
+          JS

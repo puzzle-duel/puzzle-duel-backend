@@ -180,7 +180,109 @@ See `puzzle-duel-client/docs/staging/SERVER-CONFIG.md` on `version/0.0.2`.
 - Provider routes **not mounted**: migrations `0005`/`0006`/`0007` not applied; `PZD_STAGING_GOOGLE_AUDIENCES` missing → challenge returns **404**.
 - Exact owner plan: `docs/staging/PZD-26-GOOGLE-STAGING-READINESS.md`. Do not apply migrations or edit `staging.env` without owner approval.
 
+## 8A. PZD-61 public profile / provider photo (2026-12-06 scope)
+
+Binding product revision (Jira PZD-61, 2026-12-06): **no in-app avatar picker/upload**. Photo is **read-only Google OIDC `picture`** when consent + gates pass; Apple-only / missing / invalid → omit URL (client shows neutral person icon).
+
+- Active account-scoped routes: `GET/PATCH /v1/profile/me/public-settings`, `DELETE /v1/profile/me/public-data`, `GET /v1/profile/support`, `GET /v1/players/{publicId}/profile`, `POST .../reports`, `PUT/DELETE .../block`, `GET /v1/moderation/reports`, `POST /v1/moderation/reports/{reportId}/resolve`.
+- **Retired fail-closed** (always `410 AVATAR_RETIRED`, even if obsolete UGC flags remain enabled): `PUT/DELETE /v1/profile/me/avatar`, `GET /v1/players/{publicId}/avatar`, `GET /v1/moderation/avatars`, pending/resolve avatar moderation routes.
+- PATCH never accepts `avatarKey`, `providerPhotoUrl`, `photoUrl`, or `avatarUrl`. Nickname, showcase, and visibility consent remain editable with optimistic `profileRevision`. `acceptVisibilityTerms:false` atomically clears `terms_version`, bumps `profile_revision`, and hides the public provider photo (stored URL metadata is retained).
+- Additive nullable `provider_photo_url` is prepared as migration **`0013_provider_photo_url`**. **Do not apply without owner authorization.** Migration **`0012` must not be rewritten, reapplied, or dropped.**
+- Google picture sync runs **after** the auth transaction releases its pool connection (login/recover/link/continue). Soft-sync is fail-soft, bounded by `PROVIDER_PHOTO_SYNC_TIMEOUT_MS` (1.5s), abandons late `pool.connect()` completions (destroy, no mutation), and never breaks auth. Apple login never clears a linked Google photo URL.
+- Provider photo publication requires stored `terms_version === pzd-61-provider-photo-visibility-v1` (`PROVIDER_PHOTO_VISIBILITY_TERMS_VERSION`). Legacy avatar-era consent never authorizes photos even if nickname/showcase consent is otherwise accepted.
+- Inspector route labels stay `public_profile`, `public_profile_avatar` (retired paths), `public_profile_report`, `public_profile_block`. No public id, nickname, photo URL, subject, or token is logged. `AVATAR_RETIRED` is allowlisted.
+- `PZD_PUBLIC_PROFILE_ENABLED` defaults off. Routes and leaderboard identity exist only when it is exactly `true`.
+- `PZD_AVATAR_UGC_ENABLED` and `PZD_AVATAR_QUARANTINE_DIR` are **obsolete for product acceptance**. Leave unset. Upload routes stay retired regardless.
+- Nickname 3–20 and 7-day cooldown remain. Bundled avatar catalogue selection and gallery UGC caps are superseded.
+- Oracle storage evaluation, 2026-12-03, from this config only. No SSH and no new service. The host is one ARM A1.Flex VM at `84.13.66.211` with local disk and Caddy. No OCI Object Storage bucket, namespace, or PAR is documented. A private directory is usable only when `PZD_AVATAR_QUARANTINE_DIR` is an absolute path: mode `0700` directories and `0600` JPEG files, keys `sha256(player)/random`, no static route and no `bytea`. Hard cap is 96 KiB per custom avatar, so 10k / 100k / 1m custom avatars are about 0.9 / 9.2 / 92 GiB plus one replaced object. Boot-volume free space is not in this document, so remaining capacity was not measured. No directory backup or snapshot is documented. Orphan files are removable by `sweepUnreferencedAvatarFiles`; replace, reject, and purge delete their own keys. UGC stays disabled until the owner sets the path, confirms free space, and a backup.
+- `PZD_VISIBILITY_TERMS_VERSION` is unset. The provisional token `pzd-61-provisional-visibility-v1` is not accepted. Mutations return `TERMS_REQUIRED` until the owner sets the provider-photo wording below.
+- **Staging activation order (exact; do not reorder):** (1) deploy backend+client code that includes provider-photo gates; (2) owner-authorized plan/apply of `0012` then `0013` on `pzd_staging` only; (3) set `PZD_VISIBILITY_TERMS_VERSION=pzd-61-provider-photo-visibility-v1` in private `staging.env` (mode `0600`); (4) set `PZD_PUBLIC_PROFILE_ENABLED=true`; (5) restart staging service; (6) verified players must re-accept terms before nickname/showcase/photo publish. Leave UGC flags unset. No automatic apply/restart from this document.
+- `PZD_MODERATOR_PLAYER_IDS` and `PZD_SUPPORT_CONTACT` are unset. Resolution and support stay closed.
+- Guests receive `403 RANKED_AUTH_REQUIRED` on every public-profile route. Practice profile is unchanged.
+- Transport origin is unchanged: `https://84-13-66-211.sslip.io`. Issuer remains `https://staging.puzzle-duel.app`.
+
+### Owner approval package (not executed)
+
+Nothing in this package was applied. Flags stay unset and migration `0012` stays unapplied.
+
+Independent read of environment `pzd-staging-migrations` on 2026-12-03: `custom_branch_policies=true`, `protected_branches=false`, allowed branch `version/0.0.2` only, `required_reviewers=false`, `wait_timer_minutes=10`, `can_admins_bypass=true`. `version/0.0.2` and `version/0.0.5` are not protected branches. This change does not edit that environment.
+
+The workflow now accepts only `refs/heads/version/MAJOR.MINOR.PATCH`, then keeps the dedicated environment, pinned migration SSH, `pzd_staging` loopback identity checks, SQL validation, private backup, and exact apply confirmation. `main` and production names are refused. A plan still performs no backup and no SQL.
+
+Initial staging UAT, only after migration apply and a separate owner edit of private `staging.env` (mode `0600`):
+
+```
+PZD_PUBLIC_PROFILE_ENABLED=true
+```
+
+Leave `PZD_AVATAR_UGC_ENABLED` unset. Leave `PZD_AVATAR_QUARANTINE_DIR` unset. Uploads and photo approval stay `403 AVATAR_UGC_DISABLED`. Rejection and pending-file cleanup stay available. Nickname edits stay `TERMS_REQUIRED` until the owner sets a final `PZD_VISIBILITY_TERMS_VERSION` other than `pzd-61-provisional-visibility-v1`.
+
+Photo UGC, only after the disk inspection below is accepted:
+
+```
+PZD_AVATAR_UGC_ENABLED=true
+PZD_AVATAR_QUARANTINE_DIR=/home/pzd-staging/avatar-quarantine
+PZD_VISIBILITY_TERMS_VERSION=<final wording>
+PZD_MODERATOR_PLAYER_IDS=<internal player ids>
+PZD_SUPPORT_CONTACT=<support email>
+```
+
+The directory is an operator `mkdir -m 0700` outside `current` and outside any Caddy file root.
+
+Migration id: `0012_player_public_profile`. Pair: `migrations/staging/0012_player_public_profile.sql` and `migrations/staging/0012_player_public_profile.verify.sql`.
+
+1. Owner adds the exact branch, without removing `version/0.0.2` and without a wildcard: `gh api --method POST repos/puzzle-duel/puzzle-duel-backend/environments/pzd-staging-migrations/deployment-branch-policies -f name=version/0.0.5 -f type=branch`
+2. Re-read with `bash ops/staging/migrations/inspect-release-authorization.sh`. Continue only when `allowed_branches` contains `version/0.0.5` and `exact_release_names=true`.
+3. After this file is on `version/0.0.5`, plan with no confirmation: `gh workflow run staging-db-migrations.yml --ref version/0.0.5 -f migration=0012_player_public_profile -f mode=plan`
+4. Apply is a separate run after that plan and a restore rehearsal: `-f mode=apply -f confirmation='APPLY pzd_staging 0012_player_public_profile'`. The runner writes a private dump under `/home/pzd-staging/pzd-staging/backups/db/`, then runs the SQL and `0012_player_public_profile.verify.sql` in one transaction. It does not restart the service or turn a flag on.
+
+Historical identity backfill runs on the staging host after `0012`, not from a laptop and not from CI. Plan writes nothing. Apply inserts at most 5000 rows.
+
+```
+PZD_BACKFILL_CONFIRM=historical-public-identity-plan \
+PZD_BACKFILL_PGSERVICE=pzd_staging_migrate \
+PZD_BACKFILL_TARGET=pzd_staging \
+node --experimental-strip-types scripts/pzd61-backfill-public-identities.mts
+```
+
+Apply uses `PZD_BACKFILL_CONFIRM=historical-public-identity` and the same service and target. `PGSERVICEFILE` must already point at the private mode `0600` service file.
+
+Owner disk inspection, read-only, run from an already authorized SSH session. It does not create a directory, read `staging.env`, or print crontab:
+
+```
+python3 -s -c 'import os, shutil
+p="/home/pzd-staging"
+s=os.statvfs(p)
+print("bytes_total", s.f_blocks*s.f_frsize)
+print("bytes_available", s.f_bavail*s.f_frsize)
+print("inodes_total", s.f_files)
+print("inodes_available", s.f_favail)
+print("home_mode", oct(os.stat(p).st_mode & 0o777))
+q=p+"/avatar-quarantine"
+print("proposed_exists", os.path.isdir(q))
+print("proposed_mode", oct(os.stat(q).st_mode & 0o777) if os.path.isdir(q) else "absent")
+b=p+"/pzd-staging/backups/db"
+print("backup_dir_exists", os.path.isdir(b))
+names=[n for n in os.listdir(b) if n.endswith(".dump")] if os.path.isdir(b) else []
+print("backup_dump_count", len(names))
+print("backup_dump_bytes", sum(os.path.getsize(os.path.join(b,n)) for n in names) if names else 0)
+print("backup_checksum_count", sum(1 for n in names if os.path.isfile(os.path.join(b,n+".sha256"))))
+print("restic", shutil.which("restic") is not None)
+print("borg", shutil.which("borg") is not None)
+print("duplicity", shutil.which("duplicity") is not None)'
+```
+
+Storage numbers remain unmeasured. The server was not contacted for this inspection.
+
 ## 9. Change log
+
+- **2026-12-03:** PZD-61 migration workflow accepts exact `version/MAJOR.MINOR.PATCH` refs. The live environment still lists only `version/0.0.2`. No branch was added, no migration was planned or applied, and no flag was set.
+- **2026-12-03:** PZD-61 approval now requires `avatarUgcEnabled` before any publication write. Rejection still deletes the pending object when UGC is off. The storage preflight was not run and the server was not changed. Migration `0012` remains unapplied.
+- **2026-12-03:** PZD-61 photo publication is only the avatar review route. Report resolve rejects `approve_avatar`. Read-only capacity preflight is `.github/workflows/pzd61-avatar-storage-preflight.yml`. It was not dispatched and creates nothing. Proposed directory: `/home/pzd-staging/avatar-quarantine`, mode `0700`, outside the release tree. Free space, inodes and backup remain unmeasured.
+- **2026-12-03:** PZD-61 targeted completion. Pending photos have their own moderator queue. Approval matches object id and revision. Custom bytes require current consent and the UGC flag. Historical backfill is `scripts/pzd61-backfill-public-identities.mts` and was not run. Migration `0012` is still not applied.
+- **2026-12-03:** PZD-61 review round 2. Stable ids resolve only after a write-path insert. Avatar approval publishes; the 24-hour due time does not. No paid storage and migration `0012` is still not applied.
+- **2026-12-03:** PZD-61 review remediation. Public profile and avatar upload default off. Migration `0012` still not applied. No paid storage. `sharp` re-encodes quarantine JPEG only.
+- **2026-12-03:** PZD-61 public profile source added on `feature/PZD-61-player-public-profile`. Migration not applied. No new paid service.
 
 - **2026-11-25:** PZD-26/27 Google staging readiness inspection; provider schema + audiences still pending owner apply.
 - **2026-11-22:** `version/0.0.1` backend Oracle CD success: SHA `1508771188487802d7e9ec53c22dfb6eece0bdad`, run `45003330165`.

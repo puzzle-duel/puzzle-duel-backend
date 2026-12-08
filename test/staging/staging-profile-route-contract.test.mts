@@ -34,6 +34,71 @@ const INTENDED_STAGING_PROFILE_ROUTES: ReadonlyArray<{
     method: 'POST',
     diagnostic: 'diagnostic_report',
   },
+  {
+    path: '/v1/profile/me/public-settings',
+    method: 'GET',
+    diagnostic: 'public_profile',
+  },
+  {
+    path: '/v1/profile/me/public-settings',
+    method: 'PATCH',
+    diagnostic: 'public_profile',
+  },
+  {
+    path: '/v1/profile/me/avatar',
+    method: 'PUT',
+    diagnostic: 'public_profile_avatar',
+  },
+  {
+    path: '/v1/players/11111111-1111-4111-8111-111111111111/profile',
+    method: 'GET',
+    diagnostic: 'public_profile',
+  },
+  {
+    path: '/v1/players/11111111-1111-4111-8111-111111111111/avatar',
+    method: 'GET',
+    diagnostic: 'public_profile_avatar',
+  },
+  {
+    path: '/v1/players/11111111-1111-4111-8111-111111111111/reports',
+    method: 'POST',
+    diagnostic: 'public_profile_report',
+  },
+  {
+    path: '/v1/players/11111111-1111-4111-8111-111111111111/block',
+    method: 'DELETE',
+    diagnostic: 'public_profile_block',
+  },
+  {
+    path: '/v1/profile/me/public-data',
+    method: 'DELETE',
+    diagnostic: 'public_profile',
+  },
+  {
+    path: '/v1/profile/support',
+    method: 'GET',
+    diagnostic: 'public_profile_report',
+  },
+  {
+    path: '/v1/moderation/reports/11111111-1111-4111-8111-111111111111/resolve',
+    method: 'POST',
+    diagnostic: 'public_profile_report',
+  },
+  {
+    path: '/v1/moderation/avatars',
+    method: 'GET',
+    diagnostic: 'public_profile_avatar',
+  },
+  {
+    path: '/v1/moderation/avatars/11111111-1111-4111-8111-111111111111',
+    method: 'GET',
+    diagnostic: 'public_profile_avatar',
+  },
+  {
+    path: '/v1/moderation/avatars/11111111-1111-4111-8111-111111111111/resolve',
+    method: 'POST',
+    diagnostic: 'public_profile_avatar',
+  },
 ];
 
 test('intended staging profile routes are forwarded with correct methods', () => {

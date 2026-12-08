@@ -1635,3 +1635,374 @@ describe('PZD-41 F2-B atomic six-game publication', () => {
     assert.notEqual(fence.rows[0].status, 'COMPLETED');
   });
 });
+
+describe('PZD-63 XP on trusted F2-B publication', () => {
+  const progressionRoot = join(__dirname, '../../..');
+
+  async function ensureProgressionSchema(): Promise<void> {
+    const db = await pool.query<{ current_database: string }>('SELECT current_database()');
+    const dbName = db.rows[0]!.current_database;
+    const escaped = dbName.replace(/'/g, "''");
+    const sql = readFileSync(
+      join(progressionRoot, 'migrations/staging/0014_player_progression.sql'),
+      'utf8',
+    ).replace(/current_database\(\) <> 'pzd_staging'/g, `current_database() <> '${escaped}'`);
+    const ddlOnly = sql.replace(/\nREVOKE ALL[\s\S]*$/m, '\n');
+    await pool.query(ddlOnly);
+  }
+
+  async function outboxCount(seriesId: string): Promise<number> {
+    const r = await pool.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM player_progression_live_recovery WHERE series_id=$1::uuid`,
+      [seriesId],
+    );
+    return Number(r.rows[0]?.n ?? 0);
+  }
+
+  async function xpOf(playerId: string): Promise<number> {
+    const r = await pool.query<{ xp: string }>(
+      `SELECT xp::text FROM player_progression WHERE player_id=$1`,
+      [playerId],
+    );
+    return Number(r.rows[0]?.xp ?? 0);
+  }
+
+  async function liveEnvForSeries(seriesId: string): Promise<NodeJS.ProcessEnv> {
+    const completed = await pool.query<{ completed_at_ms: string | number }>(
+      `SELECT completed_at_ms FROM tournament_daily_series_completion WHERE series_id=$1::uuid`,
+      [seriesId],
+    );
+    const completedAtMs = Number(completed.rows[0]?.completed_at_ms);
+    assert.ok(Number.isSafeInteger(completedAtMs) && completedAtMs > 0);
+    // Fence at this completion only — never LIVE_SINCE=0 (that sweeps sibling F2 fixtures).
+    return {
+      ...process.env,
+      PZD_PLAYER_PROGRESSION_ENABLED: 'true',
+      PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: String(completedAtMs),
+    };
+  }
+
+  it('commits publication-linked outbox in TX; post-commit crash recovers exactly-once +100', async () => {
+    const { progressionAwardWireForOfficialSeries } = await import(
+      '../../../src/tournament/progression/progression-awards.mts'
+    );
+    const { runOfficialSeriesLiveRecoveryBatch } = await import(
+      '../../../src/tournament/progression/progression-live-recovery.mts'
+    );
+    await ensureProgressionSchema();
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
+
+    const row = await seed({ completesSeries: true });
+    let outboxInTx = false;
+    // suppressPostCommitXp models process crash after COMMIT before award.
+    // Outbox must already be durable from the publication TX (no manual insert).
+    const published = publishedScores(
+      await service({
+        suppressPostCommitXp: true,
+        observe: async (point, client) => {
+          if (point !== 'before_commit') return;
+          const r = await client.query(
+            `SELECT 1 FROM player_progression_live_recovery WHERE series_id=$1::uuid`,
+            [row.seriesId],
+          );
+          outboxInTx = (r.rowCount ?? 0) === 1;
+        },
+      }).publish({
+        seriesId: row.seriesId,
+        playerId: row.playerId,
+        writerGeneration: row.writerGeneration,
+        commandIdempotencyKey: `cmd-xp-crash-${row.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(published.outcome, 'published');
+    assert.equal(outboxInTx, true);
+    assert.equal(await outboxCount(row.seriesId), 1);
+    assert.equal(await xpOf(row.playerId), 0);
+
+    const envOn = await liveEnvForSeries(row.seriesId);
+    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS = envOn.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS;
+
+    // Runtime restart → automatic recovery drain (outbox already durable; no manual insert).
+    const recovered = await runOfficialSeriesLiveRecoveryBatch(pool, {
+      provenanceKey: KEY,
+      env: envOn,
+    });
+    assert.ok(recovered.granted >= 1, JSON.stringify(recovered));
+    assert.equal(await xpOf(row.playerId), 100);
+    assert.equal(await outboxCount(row.seriesId), 0);
+
+    const again = await runOfficialSeriesLiveRecoveryBatch(pool, {
+      provenanceKey: KEY,
+      env: envOn,
+    });
+    assert.equal(again.granted, 0);
+    assert.equal(await xpOf(row.playerId), 100);
+
+    const receipt = await progressionAwardWireForOfficialSeries(
+      pool,
+      row.playerId,
+      row.seriesId,
+      envOn,
+    );
+    assert.equal(receipt?.xpDelta, 100);
+    assert.equal(receipt?.awardedTotalXP, 100);
+  });
+
+  it('recovers when in-TX outbox enqueue fails via activation-fenced reconcile', async () => {
+    const { runOfficialSeriesLiveRecoveryBatch } = await import(
+      '../../../src/tournament/progression/progression-live-recovery.mts'
+    );
+    await ensureProgressionSchema();
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
+
+    // Force outbox insert failure inside publication TX (savepoint) by renaming table.
+    await pool.query(
+      `ALTER TABLE player_progression_live_recovery RENAME TO player_progression_live_recovery_hidden`,
+    );
+    const row = await seed({ completesSeries: true });
+    const published = publishedScores(
+      await service({
+        // Also skip post-commit award so only fenced recovery can grant.
+        suppressPostCommitXp: true,
+      }).publish({
+        seriesId: row.seriesId,
+        playerId: row.playerId,
+        writerGeneration: row.writerGeneration,
+        commandIdempotencyKey: `cmd-xp-enqfail-${row.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(published.outcome, 'published');
+    assert.equal((await counts(row.seriesId)).completion, 1);
+    assert.equal(await xpOf(row.playerId), 0);
+    await pool.query(
+      `ALTER TABLE player_progression_live_recovery_hidden RENAME TO player_progression_live_recovery`,
+    );
+
+    // Fence at this series' completed_at_ms so sibling F2 fixtures are not swept.
+    const envOn = await liveEnvForSeries(row.seriesId);
+    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS = envOn.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS;
+
+    // Activation-fenced reconcile enqueues + drains in one batch (no manual queue insert).
+    const recovered = await runOfficialSeriesLiveRecoveryBatch(pool, {
+      provenanceKey: KEY,
+      env: envOn,
+    });
+    assert.ok(recovered.enqueuedFromFence >= 1, JSON.stringify(recovered));
+    assert.ok(recovered.granted + recovered.duplicates >= 1, JSON.stringify(recovered));
+    assert.equal(await xpOf(row.playerId), 100);
+    assert.equal(await outboxCount(row.seriesId), 0);
+
+    const again = await runOfficialSeriesLiveRecoveryBatch(pool, {
+      provenanceKey: KEY,
+      env: envOn,
+    });
+    assert.equal(again.granted, 0);
+    assert.equal(await xpOf(row.playerId), 100);
+  });
+
+  it('flag OFF completion then flag ON does not auto-grant historical XP', async () => {
+    const { runOfficialSeriesLiveRecoveryBatch } = await import(
+      '../../../src/tournament/progression/progression-live-recovery.mts'
+    );
+    await ensureProgressionSchema();
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'false';
+    delete process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS;
+
+    const row = await seed({ completesSeries: true });
+    const published = publishedScores(
+      await service().publish({
+        seriesId: row.seriesId,
+        playerId: row.playerId,
+        writerGeneration: row.writerGeneration,
+        commandIdempotencyKey: `cmd-xp-flagoff-${row.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(published.outcome, 'published');
+    assert.equal(await outboxCount(row.seriesId), 0);
+    assert.equal(await xpOf(row.playerId), 0);
+
+    // Activate later with LIVE_SINCE after this completion → no unauthorized historical grant.
+    const envOn = {
+      ...process.env,
+      PZD_PLAYER_PROGRESSION_ENABLED: 'true',
+      PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: String(Date.now() + 60_000),
+    };
+    const recovered = await runOfficialSeriesLiveRecoveryBatch(pool, {
+      provenanceKey: KEY,
+      env: envOn,
+    });
+    assert.equal(recovered.granted, 0);
+    assert.equal(recovered.enqueuedFromFence, 0);
+    assert.equal(await xpOf(row.playerId), 0);
+  });
+
+  it('preserves already-queued outbox across OFF→ON with advanced LIVE_SINCE', async () => {
+    const { runOfficialSeriesLiveRecoveryBatch } = await import(
+      '../../../src/tournament/progression/progression-live-recovery.mts'
+    );
+    await ensureProgressionSchema();
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
+
+    const row = await seed({ completesSeries: true });
+    const published = publishedScores(
+      await service({
+        suppressPostCommitXp: true,
+      }).publish({
+        seriesId: row.seriesId,
+        playerId: row.playerId,
+        writerGeneration: row.writerGeneration,
+        commandIdempotencyKey: `cmd-xp-pending-${row.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(published.outcome, 'published');
+    assert.equal(await outboxCount(row.seriesId), 1);
+    assert.equal(await xpOf(row.playerId), 0);
+
+    // Disable runtime (outbox must remain).
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'false';
+    assert.equal(await outboxCount(row.seriesId), 1);
+
+    // Re-enable with LIVE_SINCE after this completion: sweep must not grant
+    // OFF-window history, but the already-qualified pending outbox must drain.
+    const envOn = {
+      ...process.env,
+      PZD_PLAYER_PROGRESSION_ENABLED: 'true',
+      PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS: String(Date.now() + 60_000),
+    };
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
+    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS = envOn.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS;
+
+    const recovered = await runOfficialSeriesLiveRecoveryBatch(pool, {
+      provenanceKey: KEY,
+      env: envOn,
+    });
+    assert.equal(recovered.enqueuedFromFence, 0);
+    assert.ok(recovered.granted >= 1, JSON.stringify(recovered));
+    assert.equal(await xpOf(row.playerId), 100);
+    assert.equal(await outboxCount(row.seriesId), 0);
+  });
+
+  it('does not fail F2-B publication when XP path errors', async () => {
+    await ensureProgressionSchema();
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
+    await pool.query('DROP TABLE IF EXISTS public.player_progression_award CASCADE');
+    const row = await seed({ completesSeries: true });
+    const published = publishedScores(
+      await service().publish({
+        seriesId: row.seriesId,
+        playerId: row.playerId,
+        writerGeneration: row.writerGeneration,
+        commandIdempotencyKey: `cmd-xp-failsoft-${row.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(published.outcome, 'published');
+    assert.equal((await counts(row.seriesId)).completion, 1);
+    await ensureProgressionSchema();
+  });
+
+  it('PZD-64: trusted publish +100 once for mixed and zero scores; replay immutable', async () => {
+    const { progressionAwardWireForOfficialSeries } = await import(
+      '../../../src/tournament/progression/progression-awards.mts'
+    );
+    await ensureProgressionSchema();
+    process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
+    delete process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS;
+
+    // Real trusted F2-B path (no alreadyTrustedPublication bypass).
+    // LIVE_SINCE is set after publish (completion row exists then) for receipt reads only;
+    // post-commit award itself is gated by the feature flag, not LIVE_SINCE.
+    const mixed = await seed({ completesSeries: true });
+    const mixedPublished = publishedScores(
+      await service().publish({
+        seriesId: mixed.seriesId,
+        playerId: mixed.playerId,
+        writerGeneration: mixed.writerGeneration,
+        commandIdempotencyKey: `cmd-pzd64-mixed-${mixed.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(mixedPublished.outcome, 'published');
+    assert.ok(mixedPublished.all > 0, 'mixed fixture must produce nonzero all-score');
+    assert.equal(await xpOf(mixed.playerId), 100);
+    const mixedScores = (
+      await pool.query<{ score: string }>(
+        `SELECT score::text FROM tournament_verified_subgame_score
+         WHERE series_id=$1 ORDER BY subgame_ordinal`,
+        [mixed.seriesId],
+      )
+    ).rows.map((r) => Number(r.score));
+    assert.equal(mixedScores.length, 6);
+    assert.ok(mixedScores.some((s) => s > 0), 'mixed scores must vary / be nonzero');
+
+    const mixedLive = await liveEnvForSeries(mixed.seriesId);
+    process.env.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS =
+      mixedLive.PZD_PLAYER_PROGRESSION_LIVE_SINCE_MS;
+    const receipt1 = await progressionAwardWireForOfficialSeries(
+      pool,
+      mixed.playerId,
+      mixed.seriesId,
+      mixedLive,
+    );
+    assert.equal(receipt1?.xpDelta, 100);
+    assert.equal(receipt1?.awardedTotalXP, 100);
+    assert.ok((receipt1?.revision ?? 0) >= 1);
+    const revision1 = receipt1!.revision;
+
+    // Replay publication — scores and XP must not mutate.
+    const replay = await service().publish({
+      seriesId: mixed.seriesId,
+      playerId: mixed.playerId,
+      writerGeneration: mixed.writerGeneration,
+      commandIdempotencyKey: `cmd-pzd64-mixed-replay-${mixed.seriesId}`,
+      event: 'h1_terminal_move',
+    });
+    assert.notEqual(replay.outcome, 'rejected');
+    assert.equal(await xpOf(mixed.playerId), 100);
+    const mixedScoresAfter = (
+      await pool.query<{ score: string }>(
+        `SELECT score::text FROM tournament_verified_subgame_score
+         WHERE series_id=$1 ORDER BY subgame_ordinal`,
+        [mixed.seriesId],
+      )
+    ).rows.map((r) => Number(r.score));
+    assert.deepEqual(mixedScoresAfter, mixedScores);
+    const receiptReplay = await progressionAwardWireForOfficialSeries(
+      pool,
+      mixed.playerId,
+      mixed.seriesId,
+      mixedLive,
+    );
+    assert.equal(receiptReplay?.revision, revision1);
+    assert.equal(receiptReplay?.awardedTotalXP, 100);
+    assert.equal(receiptReplay?.xpDelta, 100);
+
+    // Zero-scoring eligible series still awards exactly +100 (score-independent).
+    const zero = await seed({ completesSeries: true, manifest: zeroManifest });
+    const zeroPublished = publishedScores(
+      await service().publish({
+        seriesId: zero.seriesId,
+        playerId: zero.playerId,
+        writerGeneration: zero.writerGeneration,
+        commandIdempotencyKey: `cmd-pzd64-zero-${zero.seriesId}`,
+        event: 'h1_terminal_move',
+      }),
+    );
+    assert.equal(zeroPublished.outcome, 'published');
+    assert.equal(zeroPublished.all, 0);
+    assert.equal(await xpOf(zero.playerId), 100);
+    const zeroLive = await liveEnvForSeries(zero.seriesId);
+    const zeroReceipt = await progressionAwardWireForOfficialSeries(
+      pool,
+      zero.playerId,
+      zero.seriesId,
+      zeroLive,
+    );
+    assert.equal(zeroReceipt?.xpDelta, 100);
+    assert.equal(zeroReceipt?.awardedTotalXP, 100);
+  });
+});

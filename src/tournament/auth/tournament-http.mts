@@ -58,6 +58,13 @@ import {
 } from '../../staging/staging-access-token.mts';
 import type { VerifiedJwtIdentity } from './pinned-jwt-verifier.mts';
 import { loadWeeklyTournamentOverview } from '../claims/weekly-tournament-overview.mts';
+import {
+  AVATAR_MAX_BYTES,
+  enrichLeaderboardRows,
+  handlePublicProfileCall,
+  isPublicProfilePath,
+} from '../profile/player-public-profile.mts';
+import { progressionAwardWireForOfficialSeries } from '../progression/progression-awards.mts';
 
 const MAX_BODY = 16_384;
 export const RANKED_AUTH_REQUIRED_ERROR = 'RANKED_AUTH_REQUIRED' as const;
@@ -79,7 +86,8 @@ export function isAccountScopedReadPath(path: string): boolean {
     || path === PRACTICE_RECORDS_SYNC_PATH
     || path === PRACTICE_BADGE_SYNC_PATH
     || path === '/v1/diagnostics/reports'
-    || path === WEEKLY_CALENDAR_PATH;
+    || path === WEEKLY_CALENDAR_PATH
+    || isPublicProfilePath(path);
 }
 
 /** Official ranked mutations require verified Apple/Google identity (PZD-26). */
@@ -92,6 +100,7 @@ export function rankedRouteRequiresVerifiedAccount(path: string): boolean {
   if (path === PRACTICE_RECORDS_SYNC_PATH) return false;
   if (path === PRACTICE_BADGE_SYNC_PATH) return false;
   if (path === WEEKLY_CALENDAR_PATH) return false;
+  if (isPublicProfilePath(path)) return false;
   if (path.startsWith('/v1/tournament/manifests/')) return false;
   return path.startsWith('/v1/tournament/');
 }
@@ -131,6 +140,27 @@ async function readBody(req: IncomingMessage): Promise<Buffer | null> {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > MAX_BODY) return null;
+    chunks.push(buf);
+  }
+  if (lengthHeader !== undefined && total !== length) return null;
+  return Buffer.concat(chunks);
+}
+
+async function readLimitedBody(
+  req: IncomingMessage,
+  max: number,
+): Promise<Buffer | null | 'too_large'> {
+  const lengthHeader = req.headers['content-length'];
+  if (req.headers['transfer-encoding'] !== undefined) return null;
+  const length = lengthHeader === undefined ? 0 : Number.parseInt(String(lengthHeader), 10);
+  if (!Number.isSafeInteger(length) || length < 0) return null;
+  if (length > max) return 'too_large';
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > max) return 'too_large';
     chunks.push(buf);
   }
   if (lengthHeader !== undefined && total !== length) return null;
@@ -251,6 +281,49 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         }
         if (!checkRate(account.playerId)) {
           send(res, 429, { error: 'RATE_LIMITED' });
+          return;
+        }
+        if (isPublicProfilePath(path)) {
+          const verified = accountScopedRequiresVerified(identity);
+          let body: Buffer | null = null;
+          if (path === '/v1/profile/me/avatar' && method === 'PUT') {
+            const read = await readLimitedBody(req, AVATAR_MAX_BYTES);
+            if (read === 'too_large') {
+              send(res, 413, { error: 'AVATAR_TOO_LARGE' });
+              return;
+            }
+            if (read === null) {
+              send(res, 400, { error: 'MALFORMED_REQUEST' });
+              return;
+            }
+            body = read;
+          } else if (method === 'PATCH' || method === 'POST') {
+            body = await readBody(req);
+            if (body === null) {
+              send(res, 400, { error: 'MALFORMED_REQUEST' });
+              return;
+            }
+          }
+          const result = await handlePublicProfileCall({
+            pool: deps.pool,
+            playerId: account.playerId,
+            verified,
+            method,
+            path,
+            body,
+            avatarSize: url.searchParams.get('size') === 'thumb' ? 'thumb' : 'profile',
+          });
+          if (result.bytes) {
+            res.writeHead(result.status, {
+              'content-type': 'image/jpeg',
+              'cache-control': 'private, no-store',
+              'x-content-type-options': 'nosniff',
+              'content-length': result.bytes.length,
+            });
+            res.end(result.bytes);
+            return;
+          }
+          send(res, result.status, result.body);
           return;
         }
         if (path === '/v1/diagnostics/reports' && method === 'POST') {
@@ -770,6 +843,9 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           awaitAdvance: decision.awaitAdvance,
           duplicateReplay: decision.duplicateReplay ?? false,
           admissionResult: decision.admissionResult ?? null,
+          ...(decision.progressionAward === undefined
+            ? {}
+            : { progressionAward: decision.progressionAward }),
           ...(authoritativeBoard == null ? {} : { authoritativeBoard }),
         });
         return;
@@ -790,11 +866,11 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         return;
       }
       if (path === '/v1/tournament/leaderboards/daily' && method === 'GET') {
-        await sendLeaderboard(res, deps, session.playerId, 'daily', url);
+        await sendLeaderboard(res, deps, session.playerId, 'daily', url, identity.accountType !== 'guest');
         return;
       }
       if (path === '/v1/tournament/leaderboards/weekly' && method === 'GET') {
-        await sendLeaderboard(res, deps, session.playerId, 'weekly', url);
+        await sendLeaderboard(res, deps, session.playerId, 'weekly', url, identity.accountType !== 'guest');
         return;
       }
       send(res, 404, { error: 'NOT_FOUND' });
@@ -1097,6 +1173,16 @@ async function sendOwnedResults(
      ORDER BY subgame_ordinal`,
     [seriesId],
   );
+  let progressionAward: Awaited<ReturnType<typeof progressionAwardWireForOfficialSeries>>;
+  try {
+    progressionAward = await progressionAwardWireForOfficialSeries(
+      deps.pool,
+      playerId,
+      seriesId,
+    );
+  } catch {
+    progressionAward = undefined;
+  }
   send(res, 200, {
     seriesId,
     originalUtcDate: eligibility.originalUtcDate,
@@ -1110,6 +1196,7 @@ async function sendOwnedResults(
       label: ORDINAL_LABEL[Number(row.subgame_ordinal)] ?? String(row.subgame_ordinal),
       score: Number(row.score),
     })),
+    ...(progressionAward === undefined ? {} : { progressionAward }),
   });
 }
 
@@ -1131,6 +1218,7 @@ async function sendLeaderboard(
   playerId: string,
   board: 'daily' | 'weekly',
   url: URL,
+  includeIdentity: boolean,
 ): Promise<void> {
   if (!deps.rankings) {
     send(res, 404, { error: 'NOT_FOUND' });
@@ -1158,6 +1246,15 @@ async function sendLeaderboard(
     return;
   }
   const self = result.rows.find((row) => row.playerId === playerId) ?? null;
+  const plainRows = result.rows.map((row) => ({
+    playerId: row.playerId,
+    score: row.score,
+    rank: row.rank,
+    displayPosition: row.displayPosition,
+    onTimeAwarded: row.onTimeAwarded,
+    self: row.playerId === playerId,
+  }));
+  const rows = await enrichLeaderboardRows(deps.pool, playerId, plainRows, includeIdentity);
   send(res, 200, {
     board: result.board,
     period: result.period,
@@ -1171,13 +1268,7 @@ async function sendLeaderboard(
     self: self
       ? { score: self.score, rank: self.rank, onTimeAwarded: self.onTimeAwarded }
       : null,
-    rows: result.rows.map((row) => ({
-      score: row.score,
-      rank: row.rank,
-      displayPosition: row.displayPosition,
-      onTimeAwarded: row.onTimeAwarded,
-      self: row.playerId === playerId,
-    })),
+    rows,
   });
 }
 

@@ -1,0 +1,13 @@
+{
+  "granted": true,
+  "sourceType": "official_series",
+  "sourceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "xpDelta": 100,
+  "previousLevel": 1,
+  "awardedLevel": 2,
+  "levelsGained": 1,
+  "awardedTotalXP": 100,
+  "frameTier": "neutral",
+  "revision": 1,
+  "ruleVersion": "progression-001.v1"
+}
