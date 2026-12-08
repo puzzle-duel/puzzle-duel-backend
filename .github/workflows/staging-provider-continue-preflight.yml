@@ -170,7 +170,7 @@ jobs:
           }
           JS
 
-      - name: Check progression schema/flags as runtime (read-only)
+      - name: Verify progression schema/checksum/flags (read-only, fail-closed)
         env:
           HOST: ${{ secrets.PZD_STAGING_HOST }}
           USER: ${{ secrets.PZD_STAGING_USER }}
@@ -180,11 +180,18 @@ jobs:
           ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
             -o ConnectTimeout=10 "$USER@$HOST" \
             'cd /home/pzd-staging/pzd-staging/current && /opt/pzd-node26/bin/node --input-type=module -' <<'JS' | tee -a "$GITHUB_STEP_SUMMARY"
-          import { readFileSync } from 'node:fs';
+          import { accessSync, constants, readFileSync } from 'node:fs';
           import { execFileSync } from 'node:child_process';
           import pg from 'pg';
 
+          const EXPECTED_0014_SHA =
+            'afa98618a360f62a71ee34688b056cbeec82d47543fac0ffd6204e2c33d89190';
           const yn = (v) => (v === true ? 'yes' : v === false ? 'no' : 'unknown');
+          const failures = [];
+          const requireOk = (cond, label) => {
+            if (!cond) failures.push(label);
+          };
+
           const config = readFileSync('/home/pzd-staging/pzd-staging/staging.env', 'utf8');
           const lines = config.split(/\r?\n/);
           const envVal = (key) => {
@@ -201,7 +208,8 @@ jobs:
           const flagPresent = flagRaw !== null;
           const flagEnabled = flagRaw === 'true';
           const liveSincePresent = liveSinceRaw !== null && liveSinceRaw !== '';
-          const liveSincePositive = liveSincePresent && /^\d+$/.test(liveSinceRaw) && BigInt(liveSinceRaw) > 0n;
+          const liveSincePositive =
+            liveSincePresent && /^\d+$/.test(liveSinceRaw) && BigInt(liveSinceRaw) > 0n;
 
           let deploySha = 'unavailable';
           try {
@@ -212,6 +220,43 @@ jobs:
           } catch {
             deploySha = 'unavailable';
           }
+
+          // History checksum via dedicated migration login (SET ROLE owner). Not ALREADY APPLIED alone.
+          const services = '/home/pzd-staging/pzd-staging/migration-services.conf';
+          let historySha = '';
+          let historyStatus = 'unread';
+          try {
+            accessSync(services, constants.R_OK);
+            historySha = execFileSync(
+              'psql',
+              [
+                '-X',
+                '-w',
+                '-qAt',
+                '-v',
+                'ON_ERROR_STOP=1',
+                '-c',
+                'SET ROLE pzd_migration_owner',
+                '-c',
+                "SELECT sha256 FROM public.pzd_staging_migration_history WHERE migration_id='0014_player_progression'",
+              ],
+              {
+                encoding: 'utf8',
+                env: {
+                  ...process.env,
+                  PGSERVICEFILE: services,
+                  PGSERVICE: 'pzd_staging_migrate',
+                  PGCONNECT_TIMEOUT: '5',
+                  PGAPPNAME: 'pzd_progression_preflight',
+                },
+              },
+            ).trim();
+            historyStatus = historySha === '' ? 'missing' : 'read';
+          } catch {
+            historyStatus = 'unread';
+            historySha = '';
+          }
+          const checksumMatch = historySha === EXPECTED_0014_SHA;
 
           const dbUrl = envVal('PZD_STAGING_DATABASE_URL');
           if (!dbUrl) throw new Error('Staging DB configuration unavailable');
@@ -228,11 +273,13 @@ jobs:
             const role = await db.query('SELECT current_user AS u, current_database() AS d');
             if (role.rows[0]?.d !== 'pzd_staging') throw new Error('Refusing non-staging database session');
 
-            console.log('## Staging progression preflight (read-only)');
+            console.log('## Staging progression verification (read-only, fail-closed)');
             console.log('- database: pzd_staging');
-            console.log('- session_user_is_runtime_role:', yn(role.rows[0]?.u === 'pzd_app_runtime'));
             console.log('- deploy_sha_present:', yn(deploySha !== 'unavailable'));
             if (deploySha !== 'unavailable') console.log('- deploy_sha:', deploySha.slice(0, 12));
+            console.log('- history_0014_status:', historyStatus);
+            console.log('- history_0014_sha_prefix:', historySha ? historySha.slice(0, 12) : 'n/a');
+            console.log('- history_0014_checksum_match:', yn(checksumMatch));
             console.log('- progression_flag_present:', yn(flagPresent));
             console.log('- progression_flag_enabled:', yn(flagEnabled));
             console.log('- live_since_present:', yn(liveSincePresent));
@@ -262,26 +309,87 @@ jobs:
             }
             console.log('- award_pk:', pkCols);
 
+            const cols = await db.query(`
+              SELECT
+                EXISTS (
+                  SELECT 1 FROM information_schema.columns
+                  WHERE table_schema='public' AND table_name='player_progression_award'
+                    AND column_name='previous_level' AND data_type='bigint'
+                ) AS previous_level,
+                EXISTS (
+                  SELECT 1 FROM information_schema.columns
+                  WHERE table_schema='public' AND table_name='player_progression_award'
+                    AND column_name='awarded_total_xp' AND data_type='bigint'
+                ) AS awarded_total_xp,
+                EXISTS (
+                  SELECT 1 FROM information_schema.columns
+                  WHERE table_schema='public' AND table_name='player_progression_award'
+                    AND column_name='awarded_revision' AND data_type='bigint'
+                ) AS awarded_revision
+            `);
+            const c = cols.rows[0];
+            console.log('- receipt_previous_level_bigint:', yn(c.previous_level));
+            console.log('- receipt_awarded_total_xp_bigint:', yn(c.awarded_total_xp));
+            console.log('- receipt_awarded_revision_bigint:', yn(c.awarded_revision));
+
+            // Authority: pzd_app_runtime privileges (verify-twin contract), not session_user alone.
             const priv = await db.query(`
               SELECT
-                has_table_privilege(current_user,'public.player_progression','SELECT') AS prog_select,
-                has_table_privilege(current_user,'public.player_progression','INSERT') AS prog_insert,
-                has_table_privilege(current_user,'public.player_progression','UPDATE') AS prog_update,
-                has_table_privilege(current_user,'public.player_progression_award','SELECT') AS award_select,
-                has_table_privilege(current_user,'public.player_progression_award','INSERT') AS award_insert,
-                has_table_privilege(current_user,'public.player_progression_award','UPDATE') AS award_update,
-                has_table_privilege(current_user,'public.player_progression_award','DELETE') AS award_delete
+                has_table_privilege('pzd_app_runtime','public.player_progression','SELECT') AS prog_select,
+                has_table_privilege('pzd_app_runtime','public.player_progression','INSERT') AS prog_insert,
+                has_table_privilege('pzd_app_runtime','public.player_progression','UPDATE') AS prog_update,
+                has_table_privilege('pzd_app_runtime','public.player_progression_award','SELECT') AS award_select,
+                has_table_privilege('pzd_app_runtime','public.player_progression_award','INSERT') AS award_insert,
+                has_table_privilege('pzd_app_runtime','public.player_progression_award','UPDATE') AS award_update,
+                has_table_privilege('pzd_app_runtime','public.player_progression_award','DELETE') AS award_delete,
+                has_table_privilege('pzd_app_runtime','public.player_progression_live_recovery','SELECT') AS recovery_select,
+                has_table_privilege('pzd_app_runtime','public.player_progression_live_recovery','INSERT') AS recovery_insert,
+                has_table_privilege('pzd_app_runtime','public.player_progression_live_recovery','UPDATE') AS recovery_update,
+                has_table_privilege('pzd_app_runtime','public.player_progression_live_recovery','DELETE') AS recovery_delete
             `);
             const p = priv.rows[0];
-            console.log('- progression_select:', yn(p.prog_select));
-            console.log('- progression_insert:', yn(p.prog_insert));
-            console.log('- progression_update:', yn(p.prog_update));
-            console.log('- award_select:', yn(p.award_select));
-            console.log('- award_insert:', yn(p.award_insert));
-            console.log('- award_append_only:', yn(p.award_update === false && p.award_delete === false));
+            const awardAppendOnly = p.award_update === false && p.award_delete === false;
+            console.log('- runtime_progression_select:', yn(p.prog_select));
+            console.log('- runtime_progression_insert:', yn(p.prog_insert));
+            console.log('- runtime_progression_update:', yn(p.prog_update));
+            console.log('- runtime_award_select:', yn(p.award_select));
+            console.log('- runtime_award_insert:', yn(p.award_insert));
+            console.log('- runtime_award_append_only:', yn(awardAppendOnly));
+            console.log('- runtime_recovery_select:', yn(p.recovery_select));
+            console.log('- runtime_recovery_insert:', yn(p.recovery_insert));
+            console.log('- runtime_recovery_update:', yn(p.recovery_update));
+            console.log('- runtime_recovery_delete:', yn(p.recovery_delete));
+
+            requireOk(checksumMatch, 'history_0014_checksum_mismatch_or_unreadable');
+            requireOk(o.progression === true, 'player_progression_missing');
+            requireOk(o.award === true, 'player_progression_award_missing');
+            requireOk(o.live_recovery === true, 'player_progression_live_recovery_missing');
+            requireOk(pkCols === 'source_type,source_id', 'award_pk_not_global_source');
+            requireOk(c.previous_level === true, 'receipt_previous_level_missing');
+            requireOk(c.awarded_total_xp === true, 'receipt_awarded_total_xp_missing');
+            requireOk(c.awarded_revision === true, 'receipt_awarded_revision_missing');
+            requireOk(p.prog_select === true, 'runtime_progression_select_missing');
+            requireOk(p.prog_insert === true, 'runtime_progression_insert_missing');
+            requireOk(p.prog_update === true, 'runtime_progression_update_missing');
+            requireOk(p.award_select === true, 'runtime_award_select_missing');
+            requireOk(p.award_insert === true, 'runtime_award_insert_missing');
+            requireOk(awardAppendOnly, 'runtime_award_not_append_only');
+            requireOk(p.recovery_select === true, 'runtime_recovery_select_missing');
+            requireOk(p.recovery_insert === true, 'runtime_recovery_insert_missing');
+            requireOk(p.recovery_update === true, 'runtime_recovery_update_missing');
+            requireOk(p.recovery_delete === true, 'runtime_recovery_delete_missing');
+            requireOk(flagPresent, 'progression_flag_unreadable');
+            requireOk(liveSincePresent && liveSincePositive, 'live_since_unreadable_or_non_positive');
+
+            console.log('- schema_verification:', failures.length === 0 ? 'PASS' : 'BLOCKED');
+            console.log('- already_applied_alone_accepted:', 'no');
             console.log('');
             console.log('No identifiers, SQL text, grants DDL, or row data are printed.');
             await db.query('ROLLBACK');
+            if (failures.length > 0) {
+              console.log('- failures:', failures.join(','));
+              throw new Error(`PROGRESSION_PREFLIGHT_BLOCKED:${failures.join(',')}`);
+            }
           } finally {
             await db.end().catch(() => {});
           }
