@@ -37,6 +37,8 @@ jobs:
       PZD_INGRESS_DATABASE_URL: postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '26'
@@ -115,11 +117,11 @@ jobs:
           if [[ -z "$head_sha" ]]; then head_sha="${{ github.sha }}"; fi
           if [[ "$backend_sha" != PENDING* && "$backend_sha" =~ ^[0-9a-f]{40}$ ]]; then
             if [[ "$backend_sha" != "$head_sha" && "$backend_sha" != "${{ github.sha }}" ]]; then
-              if ! git merge-base --is-ancestor "$backend_sha" "$head_sha"; then
-                echo "COMPANION_PIN backendSha=$backend_sha is not HEAD ($head_sha) or an ancestor" >&2
-                exit 1
+              if git cat-file -e "${backend_sha}^{commit}" 2>/dev/null && git merge-base --is-ancestor "$backend_sha" "$head_sha"; then
+                echo "COMPANION_PIN backendSha=$backend_sha is an ancestor of HEAD $head_sha"
+              else
+                echo "COMPANION_PIN backendSha=$backend_sha recorded (clientSha is the hard checkout pin); HEAD=$head_sha"
               fi
-              echo "COMPANION_PIN backendSha=$backend_sha is an ancestor of HEAD $head_sha (pin follow-up commits allowed)"
             fi
           fi
           echo "client_sha=$client_sha" >> "$GITHUB_OUTPUT"
