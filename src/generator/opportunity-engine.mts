@@ -9,6 +9,7 @@ import {
   candidateDomainSeed,
   generateChallengeV2Raw,
   type GenV2Result,
+  type V4DifficultyProfile,
   type V4DifficultyWire,
 } from './gen001v2.mts';
 
@@ -273,7 +274,7 @@ export function probeCandidate(
 }
 
 export function generateChallengeV2WithOpportunity(args: {
-  profile: V4DifficultyWire;
+  profile: V4DifficultyWire | V4DifficultyProfile;
   seed: number;
   maxAttempts?: number;
   maxCandidates?: number;
@@ -281,6 +282,8 @@ export function generateChallengeV2WithOpportunity(args: {
 }): GenV2Result & { metrics?: CoeCandidateMetrics } {
   const maxCandidates = Math.max(1, args.maxCandidates ?? COE_MAX_CANDIDATES);
   const nodeBudget = args.nodeBudget ?? COE_NODE_BUDGET;
+  const wire: V4DifficultyWire =
+    typeof args.profile === 'string' ? args.profile : args.profile.wire;
   let best:
     | {
         state: V4GameState;
@@ -297,7 +300,7 @@ export function generateChallengeV2WithOpportunity(args: {
     });
     if (!raw.ok) continue;
     const metrics = probeCandidate(raw.state, { ordinal, nodeBudget });
-    if (!best || compareRank(metrics, best.metrics, args.profile) > 0) {
+    if (!best || compareRank(metrics, best.metrics, wire) > 0) {
       best = { state: raw.state, specialIndices: raw.specialIndices, metrics };
     }
   }
