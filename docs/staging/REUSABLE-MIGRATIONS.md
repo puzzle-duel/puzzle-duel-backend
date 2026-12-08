@@ -81,7 +81,13 @@ staging deployment SSH environment is **not** an authorization substitute.
    It then executes DDL and the checksum ledger in **one DB transaction**.
    A migration failure aborts the transaction; post-commit verification failure
    is explicitly reported and **does not attempt a destructive rollback**.
-6. Independently run the [read-only Recovery Preflight](https://github.com/puzzle-duel/puzzle-duel-backend/actions/workflows/staging-recovery-preflight.yml)
+6. Every `.verify.sql` twin must print exactly `PASS` on success (typically a
+   final `SELECT 'PASS';`). After a committed apply whose Action failed only on
+   that stdout contract, do **not** reapply or rewrite the applied `.sql`
+   checksum. Dispatch mode `verify` on the same release branch (empty
+   confirmation) to re-run the twin against an already-applied matching
+   checksum without backup or DDL.
+7. Independently run the [read-only Recovery Preflight](https://github.com/puzzle-duel/puzzle-duel-backend/actions/workflows/staging-recovery-preflight.yml)
    for migration 0001, check client/server parity, and only then consider
    separately enabling recovery in `staging.env` with operator approval.
    This migration workflow never restarts the app or turns a feature flag on.
@@ -105,3 +111,4 @@ staging deployment SSH environment is **not** an authorization substitute.
 - If the isolated migration environment/service entries or role grants do not
   yet exist, **no migration has been performed**. First run a safe plan to
   demonstrate readiness. Do not silently fall back to runtime credentials.
+
