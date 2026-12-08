@@ -113,9 +113,14 @@ jobs:
           fi
           head_sha="${{ github.event.pull_request.head.sha }}"
           if [[ -z "$head_sha" ]]; then head_sha="${{ github.sha }}"; fi
-          if [[ "$backend_sha" != PENDING* && "$backend_sha" =~ ^[0-9a-f]{40}$ && "$backend_sha" != "$head_sha" && "$backend_sha" != "${{ github.sha }}" ]]; then
-            echo "COMPANION_PIN backendSha=$backend_sha does not match workflow head $head_sha / ${{ github.sha }}" >&2
-            exit 1
+          if [[ "$backend_sha" != PENDING* && "$backend_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            if [[ "$backend_sha" != "$head_sha" && "$backend_sha" != "${{ github.sha }}" ]]; then
+              if ! git merge-base --is-ancestor "$backend_sha" "$head_sha"; then
+                echo "COMPANION_PIN backendSha=$backend_sha is not HEAD ($head_sha) or an ancestor" >&2
+                exit 1
+              fi
+              echo "COMPANION_PIN backendSha=$backend_sha is an ancestor of HEAD $head_sha (pin follow-up commits allowed)"
+            fi
           fi
           echo "client_sha=$client_sha" >> "$GITHUB_OUTPUT"
           echo "Pinned companion clientSha=$client_sha backendSha=$backend_sha head=$head_sha"
