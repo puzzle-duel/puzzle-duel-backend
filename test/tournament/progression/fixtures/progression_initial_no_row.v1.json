@@ -1,0 +1,17 @@
+{
+  "description": "PZD-63 server-authoritative initial projection for successful no-row SELECT. GET must not INSERT/UPDATE. Award revisions stay >= 1.",
+  "ruleVersion": "progression-001.v1",
+  "privateProgression": {
+    "level": 1,
+    "frameTier": "neutral",
+    "totalXP": 0,
+    "xpIntoLevel": 0,
+    "xpRequiredForNextLevel": 100,
+    "ruleVersion": "progression-001.v1",
+    "revision": 0
+  },
+  "publicProgression": {
+    "level": 1,
+    "frameTier": "neutral"
+  }
+}

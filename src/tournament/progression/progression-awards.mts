@@ -74,6 +74,28 @@ export interface PlayerProgressionRow {
 }
 
 /**
+ * Wire revision for a successful no-row read (no award ledger yet).
+ * Real award revisions are always >= 1 (DB DEFAULT 1 / award path).
+ * GET handlers synthesize this projection without INSERT/UPDATE.
+ */
+export const INITIAL_PROGRESSION_REVISION = 0 as const;
+
+export type PrivateProgressionWire = {
+  readonly level: number;
+  readonly frameTier: ProfileFrameTier;
+  readonly totalXP: number;
+  readonly xpIntoLevel: number;
+  readonly xpRequiredForNextLevel: number;
+  readonly ruleVersion: string;
+  readonly revision: number;
+};
+
+export type PublicProgressionWire = {
+  readonly level: number;
+  readonly frameTier: ProfileFrameTier;
+};
+
+/**
  * Canonical HTTP award receipt. Present ONLY when granted=true.
  * Pending/duplicate paths omit the field entirely (never fake a win).
  */
@@ -192,6 +214,11 @@ export function resetProgressionSchemaProbe(): void {
   progressionSchemaKnown = undefined;
 }
 
+/**
+ * Successful SELECT with zero rows → null (caller projects initial wire).
+ * Missing relation / other DB errors throw — never disguised as no-row.
+ * Callers must gate with playerProgressionEnabled + progressionSchemaPresent.
+ */
 export async function readPlayerProgression(
   pool: pg.Pool | pg.PoolClient,
   playerId: string,
@@ -217,7 +244,10 @@ export async function readPlayerProgression(
       revision: Number(row.revision),
     };
   } catch (error) {
-    if (isMissingRelation(error)) return null;
+    if (isMissingRelation(error)) {
+      // Stale schema probe — force re-check; do not conflate with empty projection.
+      resetProgressionSchemaProbe();
+    }
     throw error;
   }
 }
@@ -249,7 +279,9 @@ export async function readPlayerProgressionBatch(
       });
     }
   } catch (error) {
-    if (isMissingRelation(error)) return map;
+    if (isMissingRelation(error)) {
+      resetProgressionSchemaProbe();
+    }
     throw error;
   }
   return map;
@@ -526,26 +558,33 @@ export async function awardOfficialSeriesXp(
   return result;
 }
 
-export function publicProgressionProjection(xp: number): {
-  level: number;
-  frameTier: ProfileFrameTier;
-} {
+export function publicProgressionProjection(xp: number): PublicProgressionWire {
   const level = levelForXp(xp);
   return { level, frameTier: frameTierForLevel(level) };
 }
 
+/** Server-authoritative Level 1 / 0 XP / neutral — no DB write. */
+export function initialPrivateProgressionProjection(): PrivateProgressionWire {
+  const snap = snapshotForXp(0);
+  return {
+    level: snap.level,
+    frameTier: snap.frameTier,
+    totalXP: snap.totalXp,
+    xpIntoLevel: snap.xpIntoLevel,
+    xpRequiredForNextLevel: snap.levelCost,
+    ruleVersion: PROGRESSION_RULE_VERSION,
+    revision: INITIAL_PROGRESSION_REVISION,
+  };
+}
+
+/**
+ * Own-profile projection. Successful no-row → initial revision=0 wire.
+ * Never INSERT/UPDATE. Call only when flag ON and schema present.
+ */
 export function privateProgressionProjection(
   row: PlayerProgressionRow | null,
-): {
-  level: number;
-  frameTier: ProfileFrameTier;
-  totalXP: number;
-  xpIntoLevel: number;
-  xpRequiredForNextLevel: number;
-  ruleVersion: string;
-  revision: number;
-} | null {
-  if (!row) return null;
+): PrivateProgressionWire {
+  if (!row) return initialPrivateProgressionProjection();
   const snap = snapshotForXp(row.xp);
   return {
     level: snap.level,

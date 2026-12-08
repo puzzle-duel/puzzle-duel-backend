@@ -2,13 +2,16 @@
  * PZD-63 progression award ledger against isolated PostgreSQL.
  * Requires PZD_TEST_DATABASE_URL. Never targets pzd_staging / production.
  * CI must configure the URL — SKIPPED is unacceptable in CI.
+ *
+ * Uses a suite-scoped disposable database so parallel progression PG files
+ * cannot DROP/CREATE race shared public tables.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
 
 import {
@@ -27,6 +30,12 @@ import {
   backfillOfficialSeriesXpBatch,
   reconcileMissingOfficialSeriesAwards,
 } from '../../../src/tournament/progression/progression-reconcile.mts';
+import {
+  applyProgressionSchema,
+  createDisposableProgressionDatabase,
+  destroyDisposableProgressionDatabase,
+  resetProgressionTables,
+} from './progression-pg-isolation.mts';
 
 const databaseUrl = process.env.PZD_TEST_DATABASE_URL;
 const inCi = process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true';
@@ -36,34 +45,7 @@ if (inCi && !databaseUrl) {
 const describePg = databaseUrl ? describe : describe.skip;
 const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const PROVENANCE_KEY = 'test-only-f2b-provenance-key-not-a-secret';
-
-function assertIsolatedTestDatabase(name: string): void {
-  if (!name || name === 'pzd_staging' || /(?:^|_)(?:prod|production|live|staging)(?:$|_)/i.test(name)) {
-    throw new Error(`REFUSING_DESTRUCTIVE_TEST_SETUP:${name}`);
-  }
-  if (!/^pzd_[a-z0-9_]*test[a-z0-9_]*$/i.test(name) && name !== 'pzd_ci') {
-    throw new Error(`REFUSING_DESTRUCTIVE_TEST_SETUP:${name}`);
-  }
-}
-
-async function applyProgressionMigration(client: pg.PoolClient, dbName: string): Promise<void> {
-  const escaped = dbName.replace(/'/g, "''");
-  const sql = readFileSync(
-    join(root, 'migrations/staging/0014_player_progression.sql'),
-    'utf8',
-  )
-    .replace(/current_database\(\) <> 'pzd_staging'/g, `current_database() <> '${escaped}'`);
-  // Skip REVOKE/GRANT when pzd_app_runtime may be absent; permissions tested separately.
-  const ddlOnly = sql.replace(/\nREVOKE ALL[\s\S]*$/m, '\n');
-  await client.query(ddlOnly);
-  await client.query(`
-    CREATE TABLE IF NOT EXISTS public.tournament_daily_series_completion (
-      series_id uuid PRIMARY KEY,
-      player_id text NOT NULL,
-      completed_at_ms bigint NOT NULL
-    )
-  `);
-}
+const ISOLATED_DB = 'pzd_progression_awards_test';
 
 async function seedCompletion(
   pool: pg.Pool,
@@ -100,41 +82,45 @@ async function countAwardsForSource(pool: pg.Pool, seriesId: string): Promise<nu
 
 const trusted = { alreadyTrustedPublication: true as const };
 
-describePg('PZD-63 progression awards PostgreSQL lifecycle', () => {
+describePg('PZD-63 progression awards PostgreSQL lifecycle', { concurrency: 1 }, () => {
   const envOn = { ...process.env, PZD_PLAYER_PROGRESSION_ENABLED: 'true' };
   const envOff = { ...process.env, PZD_PLAYER_PROGRESSION_ENABLED: 'false' };
+
+  let suiteAdmin: pg.Pool;
+  let suitePool: pg.Pool;
+
+  before(async () => {
+    const created = await createDisposableProgressionDatabase(databaseUrl!, ISOLATED_DB);
+    suiteAdmin = created.admin;
+    suitePool = created.pool;
+    suitePool.on('error', () => undefined);
+  });
+
+  after(async () => {
+    await destroyDisposableProgressionDatabase(suiteAdmin, suitePool, ISOLATED_DB);
+  });
 
   async function withFreshSchema(
     t: { after: (fn: () => Promise<void>) => void },
   ): Promise<pg.Pool> {
-    const pool = new pg.Pool({ connectionString: databaseUrl, max: 8 });
-    const admin = await pool.connect();
-    let dbName = '';
+    const client = await suitePool.connect();
     try {
-      const db = await admin.query<{ current_database: string }>('SELECT current_database()');
-      dbName = db.rows[0]!.current_database;
-      assertIsolatedTestDatabase(dbName);
-      await admin.query('DROP TABLE IF EXISTS public.player_progression_live_recovery CASCADE');
-      await admin.query('DROP TABLE IF EXISTS public.player_progression_award CASCADE');
-      await admin.query('DROP TABLE IF EXISTS public.player_progression CASCADE');
-      await admin.query('DROP TABLE IF EXISTS public.tournament_daily_series_completion CASCADE');
-      await applyProgressionMigration(admin, dbName);
+      await resetProgressionTables(client);
+      await applyProgressionSchema(client, ISOLATED_DB);
     } finally {
-      admin.release();
+      client.release();
     }
+    // Suite pool is shared; per-test cleanup already reset tables above.
+    // Keep after-hook no-op for API compatibility with existing tests.
     t.after(async () => {
-      const c = await pool.connect();
+      const c = await suitePool.connect();
       try {
-        await c.query('DROP TABLE IF EXISTS public.player_progression_live_recovery CASCADE');
-        await c.query('DROP TABLE IF EXISTS public.player_progression_award CASCADE');
-        await c.query('DROP TABLE IF EXISTS public.player_progression CASCADE');
-        await c.query('DROP TABLE IF EXISTS public.tournament_daily_series_completion CASCADE');
+        await resetProgressionTables(c);
       } finally {
         c.release();
-        await pool.end();
       }
     });
-    return pool;
+    return suitePool;
   }
 
   it('exactly-once under concurrency, replay, UUID case, and rule_version ignore', async (t) => {
@@ -179,6 +165,8 @@ describePg('PZD-63 progression awards PostgreSQL lifecycle', () => {
     ]);
     assert.ok(concurrent.every((r) => r?.duplicatePrevented === true));
     assert.equal(await countXp(pool, playerId), 100);
+    // Drain pool so suite teardown cannot attribute late terminate errors here.
+    await pool.query('SELECT 1');
 
     const flagOff = await awardOfficialSeriesXp(pool, playerId, randomUUID(), { env: envOff });
     assert.equal(flagOff, null);
