@@ -123,3 +123,15 @@ test('progression preflight workflow is manual read-only', () => {
   assert.match(preflight, /live_since_positive/);
   assert.doesNotMatch(preflight, /APPLY pzd_staging|pg_dump|INSERT INTO|UPDATE |DELETE FROM/);
 });
+
+test('provider-continue preflight includes progression read-only checks', () => {
+  const preflight = readFileSync(
+    '.github/workflows/staging-provider-continue-preflight.yml',
+    'utf8',
+  );
+  assert.match(preflight, /Check progression schema\/flags as runtime \(read-only\)/);
+  assert.match(preflight, /progression_flag_enabled/);
+  assert.match(preflight, /live_since_positive/);
+  assert.match(preflight, /award_append_only/);
+  assert.doesNotMatch(preflight, /APPLY pzd_staging|pg_dump/);
+});
