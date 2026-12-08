@@ -1,6 +1,6 @@
 # PZD-64 — Occupancy & Combo Accessibility Experiment
 
-**Status:** Isolated experiment complete for raw holdout; COE 1000-seed holdout in progress.  
+**Status:** Isolated experiment complete (raw + COE independent 1000-seed holdouts).  
 **Production defaults:** **unchanged** (`occupied` Easy/Med/Hard = **10/15/22**). No cutover, flag activation, merge, or ranked promotion.
 
 ## Scope preserved
@@ -20,7 +20,7 @@ Only ephemeral `occupied` overrides via profile clones (`withOccupied`). Sweep g
 
 1. **Tune** — full 48-config raw_v4 grid, n=80, shared seed corpus, casual + greedy.
 2. **Shortlist** — top ordered + priority `14/15/20` + baseline `10/15/22`, raw+COE n=80.
-3. **Holdout** — independent seed-offset `100000`, n=1000 raw_v4 on shortlist; COE n=1000 (candidates=4, budget=400) on top-3 (running).
+3. **Holdout** — independent seed-offset `100000`, n=1000 raw_v4 on shortlist; COE n=1000 (candidates=4, budget=400) on top-3.
 4. Ranking prefers Easy≥Med≥Hard combo2+ ordering, Easy games-with-combo, low early board-full, modest Hard score inflation. **No Hard-combo fabrication or Easy fabrication.**
 
 ## Casual vs greedy proxy audit
@@ -64,34 +64,35 @@ Easy lift vs baseline is real; full Easy≥Med≥Hard does **not** hold under in
 
 #### 1) **16/15/18** — recommended experiment winner
 
-| Corpus | Easy 2+ | Med 2+ | Hard 2+ | Easy games w/ combo | Ordered | Hard score p50 vs base |
+| Corpus | Easy 2+ | Med 2+ | Hard 2+ | Easy games w/ combo | Ordered | Hard score p50 |
 |---|---:|---:|---:|---:|:---:|---:|
 | raw tune n=80 | 5.16% | 2.82% | 2.17% | 42.50% | **yes** | 2700 |
-| COE shortlist n=80 | **10.64%** | **9.00%** | **8.48%** | **83.75%** | **yes** | 2800 (0.88×) |
-| raw holdout n=1000 | 4.50% | 2.78% | 3.53% | 36.00% | soft Easy>Hard; Med lowest | 2700 (0.87×) |
+| COE shortlist n=80 | **10.64%** | **9.00%** | **8.48%** | **83.75%** | **yes** | 2800 |
+| raw holdout n=1000 | 4.50% | 2.78% | 3.53% | 36.00% | soft Easy>Hard | 2700 |
+| **COE holdout n=1000** | **9.10%** | **7.25%** | **7.65%** | **71.40%** | Easy>Med; Hard≈Med | 2800 |
 
-**Trade-offs:** Best Easy accessibility + only COE shortlist full ordering. Hard@18 lowers Hard combo density via authorized occupancy (not a separate Hard-suppression hack). Early board-full ~1.8% Easy on holdout. Spec 60/50/40 still aspirational (not met on raw).
+**Trade-offs:** Strongest Easy accessibility across corpora. n=80 full ordering did **not** fully replicate on COE holdout (Hard 7.65% slightly above Med 7.25%), but Easy remains above both Med and Hard. Hard@18 is an authorized occupancy point (density effect, not a separate Hard-suppression hack). Early board-full Easy ~1.2% COE / ~1.8% raw holdout. Spec 60/50/40 still aspirational.
 
 #### 2) **16/13/18**
 
-Same Easy as #1; Medium@13 drops Med combo (holdout 2.09% / 14.3% games). Useful if Medium should be sparse, worse ladder smoothness.
+Same Easy as #1 on both holdouts; Medium@13 collapses Med (COE holdout 5.30% / 36.8% games). Worse ladder smoothness.
 
 #### 3) **14/15/18**
 
-Closer to priority Easy=14 / Med=15. Raw holdout Easy 2.99% / 23.6% games — clear lift vs baseline but Hard still slightly above Easy. Lower early-full than 16/*. COE shortlist: Easy 8.75% < Med 9.00%.
+Smaller Easy step. COE holdout Easy 7.60% / 59.1% games — clear lift vs baseline COE shortlist Easy 4.16% / 30%. Hard 7.65% still ≈ Easy. Lowest early-full among top-3.
 
-Charts: `PZD-64-OCCUPANCY-CHARTS-SHORTLIST.svg`, `PZD-64-OCCUPANCY-CHARTS-HOLDOUT-RAW.svg`.
+Charts: `PZD-64-OCCUPANCY-CHARTS-SHORTLIST.svg`, `PZD-64-OCCUPANCY-CHARTS-HOLDOUT-RAW.svg`, `PZD-64-OCCUPANCY-CHARTS-HOLDOUT-COE.svg`.
 
 ## Recommendation
 
-1. **Do not change production defaults** until owner approval after COE holdout n=1000 completes.
+1. **Do not change production defaults** without explicit owner approval.
 2. **Best experimental configuration by evidence: `16/15/18`.**
-   - Strongest Easy lift and games-with-combo.
-   - Only shortlist COE config with Easy≥Med≥Hard.
-   - Raw independent holdout keeps Easy > Hard (soft) but **not** full three-way order — occupancy retune helps, does not alone solve ladder geometry.
-3. **Runner-up:** `14/15/18` if owner prefers smaller Easy occupancy step from 10→14 and Medium stays at production 15.
+   - Strongest Easy lift and games-with-combo on tune, shortlist, and both independent holdouts.
+   - COE holdout: Easy 9.10% > Med 7.25% and Easy > Hard 7.65%; full Easy≥Med≥Hard still fragile (Hard slightly above Med).
+   - Occupancy retune helps Easy accessibility; it does **not** alone deliver durable three-way ladder geometry or 60/50/40.
+3. **Runner-up:** `14/15/18` if owner prefers Easy 10→14 with Medium at production 15.
 4. **Priority `14/15/20`:** Better than baseline Easy, but Hard@20 keeps Hard combos above Easy on raw holdout — not the evidence winner.
-5. **Next levers (outside this occupancy-only authorization):** mid-game refill / spawn density, shift opportunity shaping, COE ranking weights — because mid-game avgOcc collapses and 3+/4+/5+ remain near-zero on raw.
+5. **Next levers (outside this occupancy-only authorization):** mid-game refill / spawn density, shift opportunity shaping, COE ranking weights — mid-game avgOcc collapses (~9–10) and 3+/4+/5+ remain rare on raw.
 
 ## Honest gates
 
@@ -101,7 +102,7 @@ Charts: `PZD-64-OCCUPANCY-CHARTS-SHORTLIST.svg`, `PZD-64-OCCUPANCY-CHARTS-HOLDOU
 | Dart/TS parity / CI / legacy / Log Gönder | Untouched by experiment harness |
 | Spec 60/50/40 casual | **NOT met** (aspirational) |
 | Raw holdout Easy≥Med≥Hard durable | **NOT met** for any config |
-| COE holdout n=1000 | **IN PROGRESS** |
+| COE holdout n=1000 Easy≥Med≥Hard | **NOT met** (Easy best; Hard≈Med) |
 | Merge / deploy / flag / ranked cutover | **NOT done** |
 
 ## Artifacts
@@ -111,5 +112,5 @@ Charts: `PZD-64-OCCUPANCY-CHARTS-SHORTLIST.svg`, `PZD-64-OCCUPANCY-CHARTS-HOLDOU
 - `docs/engine/PZD-64-OCCUPANCY-TUNE-RAW-80.md`
 - `docs/engine/PZD-64-OCCUPANCY-SHORTLIST-80.md` (+ `.json`)
 - `docs/engine/PZD-64-OCCUPANCY-HOLDOUT-RAW-1000.md` (+ `.json`)
-- `docs/engine/PZD-64-OCCUPANCY-HOLDOUT-COE-1000.md` (pending)
+- `docs/engine/PZD-64-OCCUPANCY-HOLDOUT-COE-1000.md` (+ `.json`)
 - Charts under `docs/engine/PZD-64-OCCUPANCY-CHARTS-*.svg`

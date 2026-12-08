@@ -1,0 +1,413 @@
+{
+  "generatedAt": "2026-12-08T22:44:36.872Z",
+  "phase": "holdout",
+  "seeds": 1000,
+  "seedOffset": 100000,
+  "engines": [
+    "coe_v4"
+  ],
+  "bots": [
+    "casual_lookahead"
+  ],
+  "rankEngine": "coe_v4",
+  "corpusTag": "1a10003318445cf22ac2392800d46a055cc0c73502b06d268536a66800b00acc",
+  "rows": [
+    {
+      "key": "16/15/18|coe_v4|easy|casual_lookahead",
+      "games": 1000,
+      "combo2rate": 0.08600357355568791,
+      "combo3rate": 0.004883859440142942,
+      "combo4rate": 0.00011911852293031566,
+      "combo5rate": 0,
+      "combo2plusRate": 0.09100655151876116,
+      "gamesWithCombo": 0.714,
+      "firstComboP50": 1,
+      "bonusAvg": 0.043,
+      "specialUtil": 0.5372,
+      "jokerCleared": 0,
+      "earlyBoardFullRate": 0.012,
+      "scoreP50": 3800,
+      "scoreP90": 4500,
+      "scoreP99": 5000,
+      "turnsP50": 25,
+      "turnsP90": 25,
+      "avgOccupiedDuring": 9.529593959411354,
+      "endRate": 1
+    },
+    {
+      "key": "16/15/18|coe_v4|medium|casual_lookahead",
+      "games": 1000,
+      "combo2rate": 0.07044368600682593,
+      "combo3rate": 0.0020477815699658703,
+      "combo4rate": 0,
+      "combo5rate": 0,
+      "combo2plusRate": 0.07249146757679181,
+      "gamesWithCombo": 0.516,
+      "firstComboP50": 1,
+      "bonusAvg": 0.015,
+      "specialUtil": 0.49625,
+      "jokerCleared": 0,
+      "earlyBoardFullRate": 0,
+      "scoreP50": 3000,
+      "scoreP90": 3700,
+      "scoreP99": 4300,
+      "turnsP50": 22,
+      "turnsP90": 22,
+      "avgOccupiedDuring": 10.232494071146236,
+      "endRate": 1
+    },
+    {
+      "key": "16/15/18|coe_v4|hard|casual_lookahead",
+      "games": 1000,
+      "combo2rate": 0.07371250707413696,
+      "combo3rate": 0.0028296547821165816,
+      "combo4rate": 0,
+      "combo5rate": 0,
+      "combo2plusRate": 0.07654216185625354,
+      "gamesWithCombo": 0.523,
+      "firstComboP50": 1,
+      "bonusAvg": 0.02,
+      "specialUtil": 0.44266666666666665,
+      "jokerCleared": 0,
+      "earlyBoardFullRate": 0,
+      "scoreP50": 2800,
+      "scoreP90": 3500,
+      "scoreP99": 4200,
+      "turnsP50": 20,
+      "turnsP90": 20,
+      "avgOccupiedDuring": 12.82968571428571,
+      "endRate": 1
+    },
+    {
+      "key": "16/13/18|coe_v4|easy|casual_lookahead",
+      "games": 1000,
+      "combo2rate": 0.08600357355568791,
+      "combo3rate": 0.004883859440142942,
+      "combo4rate": 0.00011911852293031566,
+      "combo5rate": 0,
+      "combo2plusRate": 0.09100655151876116,
+      "gamesWithCombo": 0.714,
+      "firstComboP50": 1,
+      "bonusAvg": 0.043,
+      "specialUtil": 0.5372,
+      "jokerCleared": 0,
+      "earlyBoardFullRate": 0.012,
+      "scoreP50": 3800,
+      "scoreP90": 4500,
+      "scoreP99": 5000,
+      "turnsP50": 25,
+      "turnsP90": 25,
+      "avgOccupiedDuring": 9.529593959411354,
+      "endRate": 1
+    },
+    {
+      "key": "16/13/18|coe_v4|medium|casual_lookahead",
+      "games": 1000,
+      "combo2rate": 0.052475666525603044,
+      "combo3rate": 0.0005642544787699252,
+      "combo4rate": 0,
+      "combo5rate": 0,
+      "combo2plusRate": 0.05303992100437297,
+      "gamesWithCombo": 0.368,
+      "firstComboP50": 1,
+      "bonusAvg": 0.004,
+      "specialUtil": 0.499,
+      "jokerCleared": 0,
+      "earlyBoardFullRate": 0,
+      "scoreP50": 2900,
+      "scoreP90": 3400,
+      "scoreP99": 3900,
+      "turnsP50": 22,
+      "turnsP90": 22,
+      "avgOccupiedDuring": 9.353705533596843,
+      "endRate": 1
+    },
+    {
+      "key": "16/13/18|coe_v4|hard|casual_lookahead",
+      "games": 1000,
+      "combo2rate": 0.07371250707413696,
+      "combo3rate": 0.0028296547821165816,
+      "combo4rate": 0,
+      "combo5rate": 0,
+      "combo2plusRate": 0.07654216185625354,
+      "gamesWithCombo": 0.523,
+      "firstComboP50": 1,
+      "bonusAvg": 0.02,
+      "specialUtil": 0.44266666666666665,
+      "jokerCleared": 0,
+      "earlyBoardFullRate": 0,
+      "scoreP50": 2800,
+      "scoreP90": 3500,
+      "scoreP99": 4200,
+      "turnsP50": 20,
+      "turnsP90": 20,
+      "avgOccupiedDuring": 12.82968571428571,
+      "endRate": 1
+    },
+    {
+      "key": "14/15/18|coe_v4|easy|casual_lookahead",
+      "games": 1000,
+      "combo2rate": 0.07329070339399901,
+      "combo3rate": 0.0027053615346778162,
+      "combo4rate": 0,
+      "combo5rate": 0,
+      "combo2plusRate": 0.07599606492867683,
+      "gamesWithCombo": 0.591,
+      "firstComboP50": 1,
+      "bonusAvg": 0.022,
+      "specialUtil": 0.5324,
+      "jokerCleared": 0,
+      "earlyBoardFullRate": 0.002,
+      "scoreP50": 3500,
+      "scoreP90": 4200,
+      "scoreP99": 4800,
+      "turnsP50": 25,
+      "turnsP90": 25,
+      "avgOccupiedDuring": 8.793459090909085,
+      "endRate": 1
+    },
+    {
+      "key": "14/15/18|coe_v4|medium|casual_lookahead",
+      "games": 1000,
+      "combo2rate": 0.07044368600682593,
+      "combo3rate": 0.0020477815699658703,
+      "combo4rate": 0,
+      "combo5rate": 0,
+      "combo2plusRate": 0.07249146757679181,
+      "gamesWithCombo": 0.516,
+      "firstComboP50": 1,
+      "bonusAvg": 0.015,
+      "specialUtil": 0.49625,
+      "jokerCleared": 0,
+      "earlyBoardFullRate": 0,
+      "scoreP50": 3000,
+      "scoreP90": 3700,
+      "scoreP99": 4300,
+      "turnsP50": 22,
+      "turnsP90": 22,
+      "avgOccupiedDuring": 10.232494071146236,
+      "endRate": 1
+    },
+    {
+      "key": "14/15/18|coe_v4|hard|casual_lookahead",
+      "games": 1000,
+      "combo2rate": 0.07371250707413696,
+      "combo3rate": 0.0028296547821165816,
+      "combo4rate": 0,
+      "combo5rate": 0,
+      "combo2plusRate": 0.07654216185625354,
+      "gamesWithCombo": 0.523,
+      "firstComboP50": 1,
+      "bonusAvg": 0.02,
+      "specialUtil": 0.44266666666666665,
+      "jokerCleared": 0,
+      "earlyBoardFullRate": 0,
+      "scoreP50": 2800,
+      "scoreP90": 3500,
+      "scoreP99": 4200,
+      "turnsP50": 20,
+      "turnsP90": 20,
+      "avgOccupiedDuring": 12.82968571428571,
+      "endRate": 1
+    }
+  ],
+  "diagnostics": [
+    {
+      "key": "16/15/18|coe_v4|easy",
+      "shapeShare": {
+        "diamond": 0.34375,
+        "circle": 0.328125,
+        "triangle": 0.328125
+      },
+      "directionShare": {
+        "up": 0.2390625,
+        "right": 0.2390625,
+        "left": 0.265625,
+        "down": 0.25625
+      },
+      "meanNnDist": 1.0390625,
+      "freeShiftRatio": 0.2953125,
+      "genFail": 0
+    },
+    {
+      "key": "16/15/18|coe_v4|medium",
+      "shapeShare": {
+        "diamond": 0.3200000000000001,
+        "circle": 0.3300000000000001,
+        "triangle": 0.35000000000000003
+      },
+      "directionShare": {
+        "up": 0.2500000000000001,
+        "right": 0.24000000000000005,
+        "left": 0.27833333333333343,
+        "down": 0.23166666666666677
+      },
+      "meanNnDist": 1.24,
+      "freeShiftRatio": 0.47666666666666657,
+      "genFail": 0
+    },
+    {
+      "key": "16/15/18|coe_v4|hard",
+      "shapeShare": {
+        "triangle": 0.34444444444444444,
+        "circle": 0.3416666666666667,
+        "diamond": 0.313888888888889
+      },
+      "directionShare": {
+        "up": 0.23888888888888885,
+        "left": 0.27083333333333337,
+        "right": 0.2722222222222222,
+        "down": 0.2180555555555556
+      },
+      "meanNnDist": 1.2583333333333333,
+      "freeShiftRatio": 0.523611111111111,
+      "genFail": 0
+    },
+    {
+      "key": "16/13/18|coe_v4|easy",
+      "shapeShare": {
+        "diamond": 0.34375,
+        "circle": 0.328125,
+        "triangle": 0.328125
+      },
+      "directionShare": {
+        "up": 0.2390625,
+        "right": 0.2390625,
+        "left": 0.265625,
+        "down": 0.25625
+      },
+      "meanNnDist": 1.0390625,
+      "freeShiftRatio": 0.2953125,
+      "genFail": 0
+    },
+    {
+      "key": "16/13/18|coe_v4|medium",
+      "shapeShare": {
+        "diamond": 0.3403846153846154,
+        "circle": 0.3057692307692308,
+        "triangle": 0.3538461538461538
+      },
+      "directionShare": {
+        "up": 0.23653846153846142,
+        "right": 0.24807692307692308,
+        "left": 0.2692307692307692,
+        "down": 0.24615384615384608
+      },
+      "meanNnDist": 1.2923076923076922,
+      "freeShiftRatio": 0.5269230769230772,
+      "genFail": 0
+    },
+    {
+      "key": "16/13/18|coe_v4|hard",
+      "shapeShare": {
+        "triangle": 0.34444444444444444,
+        "circle": 0.3416666666666667,
+        "diamond": 0.313888888888889
+      },
+      "directionShare": {
+        "up": 0.23888888888888885,
+        "left": 0.27083333333333337,
+        "right": 0.2722222222222222,
+        "down": 0.2180555555555556
+      },
+      "meanNnDist": 1.2583333333333333,
+      "freeShiftRatio": 0.523611111111111,
+      "genFail": 0
+    },
+    {
+      "key": "14/15/18|coe_v4|easy",
+      "shapeShare": {
+        "triangle": 0.3517857142857143,
+        "circle": 0.3125,
+        "diamond": 0.33571428571428574
+      },
+      "directionShare": {
+        "right": 0.2517857142857142,
+        "down": 0.23392857142857143,
+        "up": 0.26071428571428573,
+        "left": 0.25357142857142867
+      },
+      "meanNnDist": 1.0767857142857142,
+      "freeShiftRatio": 0.35357142857142865,
+      "genFail": 0
+    },
+    {
+      "key": "14/15/18|coe_v4|medium",
+      "shapeShare": {
+        "diamond": 0.3200000000000001,
+        "circle": 0.3300000000000001,
+        "triangle": 0.35000000000000003
+      },
+      "directionShare": {
+        "up": 0.2500000000000001,
+        "right": 0.24000000000000005,
+        "left": 0.27833333333333343,
+        "down": 0.23166666666666677
+      },
+      "meanNnDist": 1.24,
+      "freeShiftRatio": 0.47666666666666657,
+      "genFail": 0
+    },
+    {
+      "key": "14/15/18|coe_v4|hard",
+      "shapeShare": {
+        "triangle": 0.34444444444444444,
+        "circle": 0.3416666666666667,
+        "diamond": 0.313888888888889
+      },
+      "directionShare": {
+        "up": 0.23888888888888885,
+        "left": 0.27083333333333337,
+        "right": 0.2722222222222222,
+        "down": 0.2180555555555556
+      },
+      "meanNnDist": 1.2583333333333333,
+      "freeShiftRatio": 0.523611111111111,
+      "genFail": 0
+    }
+  ],
+  "ranked": [
+    {
+      "label": "16/15/18",
+      "easy": 0.09100655151876116,
+      "medium": 0.07249146757679181,
+      "hard": 0.07654216185625354,
+      "ordered": false,
+      "easyGamesCombo": 0.714,
+      "bonusEasy": 0.043,
+      "earlyFullMax": 0.012,
+      "scoreEasy": 3800,
+      "scoreHard": 2800,
+      "scoreInflationHardVsBase": 1,
+      "score": 3.625951023591165
+    },
+    {
+      "label": "16/13/18",
+      "easy": 0.09100655151876116,
+      "medium": 0.05303992100437297,
+      "hard": 0.07654216185625354,
+      "ordered": false,
+      "easyGamesCombo": 0.714,
+      "bonusEasy": 0.043,
+      "earlyFullMax": 0.012,
+      "scoreEasy": 3800,
+      "scoreHard": 2800,
+      "scoreInflationHardVsBase": 1,
+      "score": 3.5870479304463276
+    },
+    {
+      "label": "14/15/18",
+      "easy": 0.07599606492867683,
+      "medium": 0.07249146757679181,
+      "hard": 0.07654216185625354,
+      "ordered": false,
+      "easyGamesCombo": 0.591,
+      "bonusEasy": 0.022,
+      "earlyFullMax": 0.002,
+      "scoreEasy": 3500,
+      "scoreHard": 2800,
+      "scoreInflationHardVsBase": 1,
+      "score": 3.001867130870491
+    }
+  ]
+}
