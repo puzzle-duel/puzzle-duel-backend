@@ -215,7 +215,11 @@ jobs:
             } finally { await admin.end(); }
           "
           set -o pipefail
-          node --experimental-strip-types --test \
+          # Serialise across progression PG suites: parallel Node file execution
+          # previously raced DROP DATABASE / pg_terminate_backend against live pools
+          # (CI 48102031430 / job 147603628497 — "terminating connection due to
+          # administrator command" in progression-read-paths-pg).
+          node --experimental-strip-types --test --test-concurrency=1 \
             test/tournament/progression/progression-math.test.mts \
             test/tournament/progression/progression-awards.test.mts \
             test/tournament/progression/progression-read-paths.test.mts \
