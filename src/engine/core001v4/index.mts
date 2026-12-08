@@ -50,6 +50,14 @@ export { applyShiftV4, type V4MovedPiece, type V4ShiftResult } from './shift.mts
 export { replay, REPLAY_HARD_MOVE_CEILING, type ReplayResult } from './replay.mts';
 
 export {
+  canonicalJsonV4,
+  sha256HexOfUtf8V4,
+  stateHashV4,
+  V4CanonicalJsonException,
+  V4_JSON_MAX_SAFE_INTEGER,
+} from './canonical.mts';
+
+export {
   RULES_VERSION,
   RULES_VERSION_V4,
   V4_SHAPES,

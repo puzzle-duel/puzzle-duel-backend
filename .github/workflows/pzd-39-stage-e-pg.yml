@@ -174,6 +174,21 @@ jobs:
         env:
           PZD_GENERATOR_FIXTURES: ${{ github.workspace }}/puzzle-duel-client/docs/contracts/generator/gen-001.v1/fixtures
         run: npm run test:core001v3
+      - name: Core-001.v4 engine + gen-001.v2 + fixture drift (flag OFF)
+        env:
+          PZD_V4_FIXTURES: ${{ github.workspace }}/docs/contracts/gameplay/v4/fixtures
+          PZD_V4_INVALID: ${{ github.workspace }}/docs/contracts/gameplay/v4/invalid
+          PZD_CLIENT_V4: ${{ github.workspace }}/puzzle-duel-client/docs/contracts/gameplay/v4
+        run: |
+          npm run test:core001v4
+          npm run test:gen001v2
+          # Drift check is best-effort when client checkout provides matching tree;
+          # mirrored backend fixtures remain the CI oracle for engine tests.
+          if [ -d "$PZD_CLIENT_V4/fixtures" ]; then
+            npm run test:v4-fixture-drift
+          else
+            echo "client v4 fixtures not checked out; drift check deferred to paired client PR"
+          fi
       - name: PZD-48 deterministic UTC daily manifest and A/B tournament UAT
         run: |
           node --experimental-strip-types --test test/tournament/uat/utc-daily-manifest.test.mts

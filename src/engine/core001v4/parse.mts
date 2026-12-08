@@ -199,6 +199,23 @@ export function parseV4Move(raw: unknown): V4Move {
   return v4Move(offerIndex as number, row as number, col as number);
 }
 
+const V4_STATE_KEYS = new Set([
+  'rulesVersion',
+  'boardSize',
+  'moveLimit',
+  'baseMoveLimit',
+  'bonusCap',
+  'bonusGranted',
+  'blocked',
+  'cells',
+  'offers',
+  'futurePieces',
+  'turnsUsed',
+  'score',
+  'status',
+  'terminalReason',
+]);
+
 export function parseV4GameState(
   object: unknown,
   options?: { initial?: boolean },
@@ -207,6 +224,9 @@ export function parseV4GameState(
   const source = asRecord(object);
   if (source === null) {
     throw new V4ValidationFailure(['malformedBoard']);
+  }
+  for (const key of Object.getOwnPropertyNames(source)) {
+    if (!V4_STATE_KEYS.has(key)) issues.add('unexpectedProperty');
   }
   if (source['rulesVersion'] !== RULES_VERSION_V4) {
     issues.add('unknownRulesVersion');
@@ -378,6 +398,7 @@ export function parseV4GameState(
       state.score !== 0 ||
       state.status !== 'in_progress' ||
       state.terminalReason !== null ||
+      state.bonusGranted !== 0 ||
       state.offers.some((slot) => slot.kind !== 'piece')
     ) {
       throw new V4ValidationFailure(['inconsistentStatus']);

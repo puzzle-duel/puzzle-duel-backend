@@ -1,0 +1,106 @@
+{
+  "id": "INV-unexpected-property",
+  "rulesVersion": "core-001.v4",
+  "status": "review",
+  "description": "Unexpected top-level property must fail-closed.",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [
+      [
+        0,
+        0
+      ]
+    ],
+    "cells": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "up"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "up"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "up"
+        }
+      }
+    ],
+    "futurePieces": [
+      {
+        "kind": "normal",
+        "shape": "diamond",
+        "direction": "down"
+      },
+      {
+        "kind": "normal",
+        "shape": "triangle",
+        "direction": "left"
+      }
+    ],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null,
+    "hackedScore": 999
+  },
+  "expectations": {
+    "outcome": "parse_fail",
+    "codes": [
+      "unexpectedProperty"
+    ]
+  }
+}

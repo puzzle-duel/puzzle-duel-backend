@@ -1,0 +1,122 @@
+{
+  "id": "ENG-03-horizontal-match",
+  "rulesVersion": "core-001.v4",
+  "status": "review",
+  "description": "Normal circle completes H run of 3; unique clear; score 300.",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [
+      [
+        0,
+        0
+      ]
+    ],
+    "cells": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "down"
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "down"
+        },
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "up"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "up"
+        }
+      }
+    ],
+    "futurePieces": [
+      {
+        "kind": "normal",
+        "shape": "diamond",
+        "direction": "down"
+      },
+      {
+        "kind": "normal",
+        "shape": "triangle",
+        "direction": "left"
+      }
+    ],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "moves": [
+    {
+      "offerIndex": 0,
+      "row": 1,
+      "col": 3
+    }
+  ],
+  "expectations": {
+    "outcome": "applied",
+    "finalScore": 300,
+    "waveCount": 1,
+    "clearedCount": 3,
+    "bonusGranted": 0,
+    "status": "in_progress"
+  }
+}

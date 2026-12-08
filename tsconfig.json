@@ -14,7 +14,9 @@
   "include": [
     "src/engine/core001v3/**/*.mts",
     "src/engine/core001v4/**/*.mts",
+    "src/generator/**/*.mts",
     "test/engine/core001v4/**/*.mts",
+    "test/generator/**/*.mts",
     "src/tournament/**/*.mts",
     "src/staging/**/*.mts",
     "test/staging/**/*.mts",
