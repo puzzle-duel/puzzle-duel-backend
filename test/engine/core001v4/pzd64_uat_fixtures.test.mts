@@ -63,14 +63,22 @@ for (const file of uatFiles) {
     const cleared = expectations['clearedPerWave'];
     if (Array.isArray(cleared)) {
       for (let i = 0; i < cleared.length; i++) {
-        const want = cleared[i];
-        if (!Array.isArray(want)) continue;
-        const got = outcome.waves[i]?.cleared ?? [];
-        assert.equal(got.length, want.length, `${file} wave ${i + 1} clear count`);
-        for (let j = 0; j < want.length; j++) {
-          const cell = asRecord(want[j], 'clear cell');
-          assert.equal(got[j]?.row, cell['row'], `${file} W${i + 1}[${j}] row`);
-          assert.equal(got[j]?.column, cell['column'], `${file} W${i + 1}[${j}] col`);
+        const wantWave: unknown = cleared[i];
+        if (!Array.isArray(wantWave)) continue;
+        const gotWave = outcome.waves[i]?.cleared ?? [];
+        assert.equal(
+          gotWave.length,
+          wantWave.length,
+          `${file} wave ${i + 1} clear count`,
+        );
+        for (let j = 0; j < wantWave.length; j++) {
+          const cell = asRecord(wantWave[j], 'clear cell');
+          assert.equal(gotWave[j]?.row, cell['row'], `${file} W${i + 1}[${j}] row`);
+          assert.equal(
+            gotWave[j]?.column,
+            cell['column'],
+            `${file} W${i + 1}[${j}] col`,
+          );
         }
       }
     }
