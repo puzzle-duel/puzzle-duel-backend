@@ -1,0 +1,246 @@
+{
+  "id": "PZD64-UAT-cascade_4",
+  "rulesVersion": "core-001.v4",
+  "status": "accepted",
+  "description": "PZD-64 physical-UAT remediation: engine-verified Cascade 4 waves",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [],
+    "cells": [
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "right"
+        },
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "up"
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "down"
+        }
+      ],
+      [
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "right"
+        },
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "down"
+        },
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "up"
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "down"
+        }
+      ],
+      [
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "up"
+        },
+        null,
+        null,
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "left"
+        },
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "left"
+        },
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "right"
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "up"
+        },
+        null
+      ],
+      [
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "up"
+        },
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "up"
+        }
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "up"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "up"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "left"
+        }
+      }
+    ],
+    "futurePieces": [],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "moves": [
+    {
+      "offerIndex": 0,
+      "row": 4,
+      "col": 1
+    }
+  ],
+  "expectations": {
+    "outcome": "applied",
+    "finalScore": 3600,
+    "waveCount": 4,
+    "status": "in_progress",
+    "terminalReason": null,
+    "bonusGranted": 2,
+    "waveScoreDeltas": [
+      300,
+      1200,
+      900,
+      1200
+    ],
+    "landing": {
+      "row": 4,
+      "column": 1
+    },
+    "clearedPerWave": [
+      [
+        {
+          "row": 4,
+          "column": 0
+        },
+        {
+          "row": 4,
+          "column": 1
+        },
+        {
+          "row": 4,
+          "column": 2
+        }
+      ],
+      [
+        {
+          "row": 0,
+          "column": 2
+        },
+        {
+          "row": 1,
+          "column": 2
+        },
+        {
+          "row": 2,
+          "column": 0
+        },
+        {
+          "row": 2,
+          "column": 1
+        },
+        {
+          "row": 2,
+          "column": 2
+        },
+        {
+          "row": 3,
+          "column": 2
+        }
+      ],
+      [
+        {
+          "row": 1,
+          "column": 4
+        },
+        {
+          "row": 2,
+          "column": 4
+        },
+        {
+          "row": 3,
+          "column": 4
+        }
+      ],
+      [
+        {
+          "row": 1,
+          "column": 1
+        },
+        {
+          "row": 1,
+          "column": 2
+        },
+        {
+          "row": 1,
+          "column": 3
+        }
+      ]
+    ]
+  }
+}

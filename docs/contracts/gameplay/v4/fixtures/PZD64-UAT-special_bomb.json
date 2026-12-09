@@ -1,0 +1,141 @@
+{
+  "id": "PZD64-UAT-special_bomb",
+  "rulesVersion": "core-001.v4",
+  "status": "accepted",
+  "description": "PZD-64 physical-UAT remediation: engine-verified Special: Bomb",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [],
+    "cells": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "down"
+        },
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "down"
+        },
+        null,
+        null
+      ],
+      [
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "right"
+        },
+        null,
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "up"
+        },
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "bomb",
+          "shape": "diamond",
+          "direction": "left"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "up"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "right"
+        }
+      }
+    ],
+    "futurePieces": [],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "moves": [
+    {
+      "offerIndex": 0,
+      "row": 1,
+      "col": 0
+    }
+  ],
+  "expectations": {
+    "outcome": "applied",
+    "finalScore": 400,
+    "waveCount": 1,
+    "status": "in_progress",
+    "terminalReason": null,
+    "bonusGranted": 0,
+    "waveScoreDeltas": [
+      400
+    ],
+    "landing": {
+      "row": 1,
+      "column": 0
+    },
+    "clearedPerWave": [
+      [
+        {
+          "row": 1,
+          "column": 0
+        },
+        {
+          "row": 1,
+          "column": 1
+        },
+        {
+          "row": 1,
+          "column": 2
+        },
+        {
+          "row": 2,
+          "column": 0
+        }
+      ]
+    ]
+  }
+}

@@ -1,0 +1,128 @@
+{
+  "id": "PZD64-UAT-special_wild",
+  "rulesVersion": "core-001.v4",
+  "status": "accepted",
+  "description": "PZD-64 physical-UAT remediation: engine-verified Special: Joker",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [],
+    "cells": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "right"
+        },
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "wild",
+          "direction": "left"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "down"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "left"
+        }
+      }
+    ],
+    "futurePieces": [],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "moves": [
+    {
+      "offerIndex": 0,
+      "row": 2,
+      "col": 2
+    }
+  ],
+  "expectations": {
+    "outcome": "applied",
+    "finalScore": 300,
+    "waveCount": 1,
+    "status": "in_progress",
+    "terminalReason": null,
+    "bonusGranted": 0,
+    "waveScoreDeltas": [
+      300
+    ],
+    "landing": {
+      "row": 2,
+      "column": 2
+    },
+    "clearedPerWave": [
+      [
+        {
+          "row": 2,
+          "column": 1
+        },
+        {
+          "row": 2,
+          "column": 2
+        },
+        {
+          "row": 2,
+          "column": 3
+        }
+      ]
+    ]
+  }
+}
