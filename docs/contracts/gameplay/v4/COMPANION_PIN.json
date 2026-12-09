@@ -4,8 +4,8 @@
   "backendRepo": "puzzle-duel/puzzle-duel-backend",
   "clientBranch": "feature/PZD-64-gameplay-2",
   "backendBranch": "feature/PZD-64-gameplay-2",
-  "clientSha": "21baa88bed6975e55c289a9e130424134c649117",
-  "backendSha": "4a36e01d003dd33730c67f36a476b5db9a1f1b63",
+  "clientSha": "9c84b037a01087021df15b5977d0006ea6e80e1f",
+  "backendSha": "b6c2233c05c9653d01bf98bc79a0bd907afd1986",
   "updated": "2026-12-09T06:50:00Z",
   "notes": "Exact companion SHAs are rewritten on each paired push. CI must checkout clientSha and fail closed if Dart/parity/drift cannot run. PZD64-UAT fixtures require client tip with exported JSON."
 }
