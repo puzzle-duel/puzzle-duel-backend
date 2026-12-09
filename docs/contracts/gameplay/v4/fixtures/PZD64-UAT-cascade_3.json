@@ -2,7 +2,7 @@
   "id": "PZD64-UAT-cascade_3",
   "rulesVersion": "core-001.v4",
   "status": "accepted",
-  "description": "PZD-64 physical-UAT remediation: engine-verified Cascade 3 waves",
+  "description": "PZD-64 physical-UAT remediation: engine-verified Cascade 3 waves with intermediate boards",
   "initialState": {
     "rulesVersion": "core-001.v4",
     "boardSize": 5,
@@ -148,6 +148,7 @@
     "status": "in_progress",
     "terminalReason": null
   },
+  "initialBoardHash": "cd1f61d5ce146fc875afc6f8e62e729c50ff466a2545045819d6bc4a19d34433",
   "moves": [
     {
       "offerIndex": 0,
@@ -214,6 +215,1277 @@
           "column": 4
         }
       ]
-    ]
+    ],
+    "movedPerWave": [
+      [
+        {
+          "from": {
+            "row": 1,
+            "column": 3
+          },
+          "to": {
+            "row": 1,
+            "column": 2
+          }
+        },
+        {
+          "from": {
+            "row": 2,
+            "column": 0
+          },
+          "to": {
+            "row": 1,
+            "column": 0
+          }
+        },
+        {
+          "from": {
+            "row": 3,
+            "column": 1
+          },
+          "to": {
+            "row": 3,
+            "column": 0
+          }
+        },
+        {
+          "from": {
+            "row": 4,
+            "column": 3
+          },
+          "to": {
+            "row": 4,
+            "column": 2
+          }
+        }
+      ],
+      [
+        {
+          "from": {
+            "row": 1,
+            "column": 0
+          },
+          "to": {
+            "row": 0,
+            "column": 0
+          }
+        },
+        {
+          "from": {
+            "row": 2,
+            "column": 3
+          },
+          "to": {
+            "row": 1,
+            "column": 3
+          }
+        }
+      ],
+      [
+        {
+          "from": {
+            "row": 0,
+            "column": 4
+          },
+          "to": {
+            "row": 1,
+            "column": 4
+          }
+        },
+        {
+          "from": {
+            "row": 2,
+            "column": 4
+          },
+          "to": {
+            "row": 2,
+            "column": 3
+          }
+        }
+      ]
+    ],
+    "boardAfterPlacement": [
+      [
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "down"
+        },
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "up"
+        },
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "left"
+        },
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "right"
+        },
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "down"
+        }
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "down"
+        },
+        null,
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "left"
+        },
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "down"
+        }
+      ],
+      [
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "up"
+        },
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "up"
+        },
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "left"
+        },
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "up"
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        }
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "left"
+        },
+        null,
+        null,
+        null
+      ],
+      [
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "right"
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "down"
+        },
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "right"
+        }
+      ]
+    ],
+    "boardAfterPlacementHash": "6eeba74edb2a67b908e321c02e366627715b9b655477831a4cff99ffb77a3538",
+    "waves": [
+      {
+        "wave": 1,
+        "scoreDelta": 300,
+        "hasMultiplier": false,
+        "activations": [],
+        "cleared": [
+          {
+            "row": 0,
+            "column": 0
+          },
+          {
+            "row": 0,
+            "column": 1
+          },
+          {
+            "row": 0,
+            "column": 2
+          }
+        ],
+        "moved": [
+          {
+            "from": {
+              "row": 1,
+              "column": 3
+            },
+            "to": {
+              "row": 1,
+              "column": 2
+            },
+            "piece": {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            }
+          },
+          {
+            "from": {
+              "row": 2,
+              "column": 0
+            },
+            "to": {
+              "row": 1,
+              "column": 0
+            },
+            "piece": {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            }
+          },
+          {
+            "from": {
+              "row": 3,
+              "column": 1
+            },
+            "to": {
+              "row": 3,
+              "column": 0
+            },
+            "piece": {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            }
+          },
+          {
+            "from": {
+              "row": 4,
+              "column": 3
+            },
+            "to": {
+              "row": 4,
+              "column": 2
+            },
+            "piece": {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            }
+          }
+        ],
+        "boardBeforeClear": [
+          [
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "down"
+            }
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            null,
+            null
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "right"
+            }
+          ]
+        ],
+        "boardBeforeClearHash": "6eeba74edb2a67b908e321c02e366627715b9b655477831a4cff99ffb77a3538",
+        "boardAfterClear": [
+          [
+            null,
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "down"
+            }
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            null,
+            null
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "right"
+            }
+          ]
+        ],
+        "boardAfterClearHash": "8dfdff462a1f95c28a97e8bee1c64f23d49d35071452116adbe37a6e43732dc4",
+        "boardAfterShift": [
+          [
+            null,
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            }
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "down"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            }
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "right"
+            }
+          ]
+        ],
+        "boardAfterShiftHash": "480c902d0f8d5f9d8d0a9bd1e9f951267d88b8dac5eacb60533dd2f35bd8de31"
+      },
+      {
+        "wave": 2,
+        "scoreDelta": 600,
+        "hasMultiplier": false,
+        "activations": [],
+        "cleared": [
+          {
+            "row": 4,
+            "column": 0
+          },
+          {
+            "row": 4,
+            "column": 1
+          },
+          {
+            "row": 4,
+            "column": 2
+          }
+        ],
+        "moved": [
+          {
+            "from": {
+              "row": 1,
+              "column": 0
+            },
+            "to": {
+              "row": 0,
+              "column": 0
+            },
+            "piece": {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            }
+          },
+          {
+            "from": {
+              "row": 2,
+              "column": 3
+            },
+            "to": {
+              "row": 1,
+              "column": 3
+            },
+            "piece": {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "up"
+            }
+          }
+        ],
+        "boardBeforeClear": [
+          [
+            null,
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            }
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "down"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            }
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "right"
+            }
+          ]
+        ],
+        "boardBeforeClearHash": "480c902d0f8d5f9d8d0a9bd1e9f951267d88b8dac5eacb60533dd2f35bd8de31",
+        "boardAfterClear": [
+          [
+            null,
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            }
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "down"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            }
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "right"
+            }
+          ]
+        ],
+        "boardAfterClearHash": "49a7628e4e4e7bc43d7228dedb37781bce7fc8c5ac10e24f810686b1c975e236",
+        "boardAfterShift": [
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "down"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            }
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "right"
+            }
+          ]
+        ],
+        "boardAfterShiftHash": "d6ab07e8abdc388855c9fa6ed0d001a0bd96c32954b0713918c97a99959b854a"
+      },
+      {
+        "wave": 3,
+        "scoreDelta": 900,
+        "hasMultiplier": false,
+        "activations": [],
+        "cleared": [
+          {
+            "row": 1,
+            "column": 2
+          },
+          {
+            "row": 1,
+            "column": 3
+          },
+          {
+            "row": 1,
+            "column": 4
+          }
+        ],
+        "moved": [
+          {
+            "from": {
+              "row": 0,
+              "column": 4
+            },
+            "to": {
+              "row": 1,
+              "column": 4
+            },
+            "piece": {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            }
+          },
+          {
+            "from": {
+              "row": 2,
+              "column": 4
+            },
+            "to": {
+              "row": 2,
+              "column": 3
+            },
+            "piece": {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            }
+          }
+        ],
+        "boardBeforeClear": [
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "down"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            }
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "right"
+            }
+          ]
+        ],
+        "boardBeforeClearHash": "d6ab07e8abdc388855c9fa6ed0d001a0bd96c32954b0713918c97a99959b854a",
+        "boardAfterClear": [
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "right"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            }
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "right"
+            }
+          ]
+        ],
+        "boardAfterClearHash": "c09e83cd245fde9771a982ece452ba8e02ac602fbdf1660bddafd540b120c8f7",
+        "boardAfterShift": [
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "right"
+            },
+            null
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "down"
+            },
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            }
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "up"
+            },
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            },
+            null
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "left"
+            },
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "right"
+            }
+          ]
+        ],
+        "boardAfterShiftHash": "d2ec894ccf24dde10bc1bf92194267c8aee69cb6ba6f1555f21e4cc72289efa5"
+      }
+    ],
+    "finalBoard": [
+      [
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "up"
+        },
+        null,
+        null,
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "right"
+        },
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "down"
+        },
+        null,
+        null,
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "down"
+        }
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "up"
+        },
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "left"
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        null
+      ],
+      [
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "left"
+        },
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "right"
+        }
+      ]
+    ],
+    "finalBoardHash": "d2ec894ccf24dde10bc1bf92194267c8aee69cb6ba6f1555f21e4cc72289efa5",
+    "finalStateHashV4": "f3c9bd009967faf529226f4200a66e8897f42ba516399f9ce59d6bc77fe2aa68"
   }
 }

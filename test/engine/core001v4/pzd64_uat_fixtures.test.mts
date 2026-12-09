@@ -90,5 +90,21 @@ for (const file of uatFiles) {
         }
       }
     }
+
+    const waveTraces = expectations['waves'];
+    if (Array.isArray(waveTraces)) {
+      assert.equal(waveTraces.length, outcome.waves.length, `${file} wave traces`);
+      for (let i = 0; i < waveTraces.length; i++) {
+        const trace = asRecord(waveTraces[i], `wave trace ${i}`);
+        assert.equal(trace['wave'], i + 1, file);
+        assert.equal(trace['scoreDelta'], outcome.waves[i]?.scoreDelta, file);
+        assert.equal(typeof trace['boardBeforeClearHash'], 'string', file);
+        assert.equal(typeof trace['boardAfterClearHash'], 'string', file);
+        assert.ok(Array.isArray(trace['boardBeforeClear']), file);
+        assert.ok(Array.isArray(trace['boardAfterClear']), file);
+      }
+    }
+    assert.equal(typeof expectations['finalBoardHash'], 'string', file);
+    assert.equal(typeof expectations['finalStateHashV4'], 'string', file);
   });
 }

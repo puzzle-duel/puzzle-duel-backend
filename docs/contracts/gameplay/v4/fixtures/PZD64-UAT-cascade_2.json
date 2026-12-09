@@ -2,7 +2,7 @@
   "id": "PZD64-UAT-cascade_2",
   "rulesVersion": "core-001.v4",
   "status": "accepted",
-  "description": "PZD-64 physical-UAT remediation: engine-verified Cascade 2 waves",
+  "description": "PZD-64 physical-UAT remediation: engine-verified Cascade 2 waves with intermediate boards",
   "initialState": {
     "rulesVersion": "core-001.v4",
     "boardSize": 5,
@@ -100,6 +100,7 @@
     "status": "in_progress",
     "terminalReason": null
   },
+  "initialBoardHash": "8c025ab227acafb93b3b8b20a2dd6bf5a50ad9fc32218b62b1d0860ae03f41be",
   "moves": [
     {
       "offerIndex": 0,
@@ -151,6 +152,432 @@
           "column": 2
         }
       ]
-    ]
+    ],
+    "movedPerWave": [
+      [
+        {
+          "from": {
+            "row": 4,
+            "column": 3
+          },
+          "to": {
+            "row": 4,
+            "column": 2
+          }
+        }
+      ],
+      []
+    ],
+    "boardAfterPlacement": [
+      [
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "up"
+        },
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "down"
+        },
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "down"
+        },
+        null,
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "left"
+        },
+        null
+      ]
+    ],
+    "boardAfterPlacementHash": "741ac7d292f1d2a47e39f4065cd4fc5744bf0c1a3f66b1dd05916b1cd24f7ce8",
+    "waves": [
+      {
+        "wave": 1,
+        "scoreDelta": 300,
+        "hasMultiplier": false,
+        "activations": [],
+        "cleared": [
+          {
+            "row": 0,
+            "column": 0
+          },
+          {
+            "row": 0,
+            "column": 1
+          },
+          {
+            "row": 0,
+            "column": 2
+          }
+        ],
+        "moved": [
+          {
+            "from": {
+              "row": 4,
+              "column": 3
+            },
+            "to": {
+              "row": 4,
+              "column": 2
+            },
+            "piece": {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "left"
+            }
+          }
+        ],
+        "boardBeforeClear": [
+          [
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "up"
+            },
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "left"
+            },
+            null
+          ]
+        ],
+        "boardBeforeClearHash": "741ac7d292f1d2a47e39f4065cd4fc5744bf0c1a3f66b1dd05916b1cd24f7ce8",
+        "boardAfterClear": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            },
+            null,
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "left"
+            },
+            null
+          ]
+        ],
+        "boardAfterClearHash": "81e8da620f87aaf75f42c663a5e6ad6c3e24e4ab80b2465c37efd1d5b939750b",
+        "boardAfterShift": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "left"
+            },
+            null,
+            null
+          ]
+        ],
+        "boardAfterShiftHash": "505c61237d48b9889f3d02fbbea39e7b8eca46532d4a738a5ca40a2a37a27659"
+      },
+      {
+        "wave": 2,
+        "scoreDelta": 600,
+        "hasMultiplier": false,
+        "activations": [],
+        "cleared": [
+          {
+            "row": 4,
+            "column": 0
+          },
+          {
+            "row": 4,
+            "column": 1
+          },
+          {
+            "row": 4,
+            "column": 2
+          }
+        ],
+        "moved": [],
+        "boardBeforeClear": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "down"
+            },
+            {
+              "kind": "normal",
+              "shape": "diamond",
+              "direction": "left"
+            },
+            null,
+            null
+          ]
+        ],
+        "boardBeforeClearHash": "505c61237d48b9889f3d02fbbea39e7b8eca46532d4a738a5ca40a2a37a27659",
+        "boardAfterClear": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ],
+        "boardAfterClearHash": "e2008abc9273414de7e3c3cf2a3a0c15893885edd5bbc22c34cc3336cf58da89"
+      }
+    ],
+    "finalBoard": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "finalBoardHash": "e2008abc9273414de7e3c3cf2a3a0c15893885edd5bbc22c34cc3336cf58da89",
+    "finalStateHashV4": "3920a2b8b774f14263d8d5b654e8734dfbc47c17d74d1c4e65ed0589583d04f7"
   }
 }
