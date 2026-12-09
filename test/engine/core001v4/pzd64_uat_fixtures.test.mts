@@ -3,7 +3,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { applyMoveV4, parseV4GameState, v4Move } from '../../../src/engine/core001v4/index.mts';
+import {
+  applyMoveV4,
+  parseV4GameState,
+  v4Move,
+  type V4Coord,
+} from '../../../src/engine/core001v4/index.mts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixturesDir =
@@ -65,7 +70,10 @@ for (const file of uatFiles) {
       for (let i = 0; i < cleared.length; i++) {
         const wantWave: unknown = cleared[i];
         if (!Array.isArray(wantWave)) continue;
-        const gotWave = outcome.waves[i]?.cleared ?? [];
+        const waveResult = outcome.waves[i];
+        const gotWave: readonly V4Coord[] = waveResult
+          ? waveResult.cleared
+          : [];
         assert.equal(
           gotWave.length,
           wantWave.length,
