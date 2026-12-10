@@ -126,6 +126,28 @@ function send(res: ServerResponse, status: number, data: unknown): void {
   res.end(body);
 }
 
+/**
+ * Ranked rules the client can render (`x-pzd-ranked-rules`, comma-separated).
+ * Absent header = legacy client = `core-001.v3` only. Never authority input:
+ * it can only cause an explicit 426, never select or alter a ruleset.
+ */
+function declaredRankedRules(req: IncomingMessage): readonly string[] {
+  const raw = req.headers['x-pzd-ranked-rules'];
+  const value = Array.isArray(raw) ? raw.join(',') : raw;
+  if (typeof value !== 'string' || value.length > 256) return [];
+  return value.split(',').map((v) => v.trim()).filter((v) => /^[a-z0-9.\-]{1,64}$/.test(v));
+}
+
+function rankedStateRequiresCapability(
+  stateJson: unknown,
+  declared: readonly string[],
+): boolean {
+  if (stateJson === null || typeof stateJson !== 'object' || Array.isArray(stateJson)) return false;
+  const contract = (stateJson as { contract?: unknown }).contract;
+  if (contract === undefined) return false;
+  return typeof contract !== 'string' || !declared.includes(contract);
+}
+
 async function readBody(req: IncomingMessage): Promise<Buffer | null> {
   const lengthHeader = req.headers['content-length'];
   if (req.headers['transfer-encoding'] !== undefined) return null;
@@ -702,6 +724,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         const result = await deps.claims.claimAndBootstrap({
           session,
           originalUtcDate,
+          clientRankedRules: declaredRankedRules(req),
         });
         if (!result.ok) {
           const status =
@@ -709,7 +732,9 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
               ? 403
               : result.reason === 'INVALID_DATE'
                 ? 400
-                : 503;
+                : result.reason === 'CLIENT_UPGRADE_REQUIRED'
+                  ? 426
+                  : 503;
           send(res, status, { error: result.reason });
           return;
         }
@@ -822,7 +847,9 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         let authoritativeBoard: Record<string, unknown> | null = null;
         if (validated.command.commandType === 'move') {
           try {
-            const latest = await loadOwnedBoard(deps, session.playerId, seriesId, session.sessionId);
+            const latest = await loadOwnedBoard(
+              deps, session.playerId, seriesId, session.sessionId, declaredRankedRules(req),
+            );
             if (latest.status === 200 &&
                 latest.body.boardRevision === decision.boardRevision &&
                 latest.body.stateHash === decision.stateHash) {
@@ -853,7 +880,9 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
 
       const boardMatch = /^\/v1\/tournament\/series\/([0-9a-f-]{36})\/board$/.exec(path);
       if (boardMatch && method === 'GET') {
-        await sendOwnedBoard(res, deps, session.playerId, boardMatch[1]!, session.sessionId);
+        await sendOwnedBoard(
+          res, deps, session.playerId, boardMatch[1]!, session.sessionId, declaredRankedRules(req),
+        );
         return;
       }
       const resultsMatch = /^\/v1\/tournament\/series\/([0-9a-f-]{36})\/results$/.exec(path);
@@ -908,6 +937,7 @@ async function loadOwnedBoard(
   playerId: string,
   seriesId: string,
   sessionId: string,
+  clientRankedRules: readonly string[] = [],
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const claim = await deps.claims.getClaimForPlayer(playerId, seriesId);
   if (!claim) {
@@ -937,6 +967,9 @@ async function loadOwnedBoard(
     return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
   }
   const row = snap.rows[0]!;
+  if (rankedStateRequiresCapability(row.state_json, clientRankedRules)) {
+    return { status: 426, body: { error: 'CLIENT_UPGRADE_REQUIRED' } };
+  }
   return { status: 200, body: {
     seriesId,
     ordinal,
@@ -965,8 +998,9 @@ async function sendOwnedBoard(
   playerId: string,
   seriesId: string,
   sessionId: string,
+  clientRankedRules: readonly string[] = [],
 ): Promise<void> {
-  const result = await loadOwnedBoard(deps, playerId, seriesId, sessionId);
+  const result = await loadOwnedBoard(deps, playerId, seriesId, sessionId, clientRankedRules);
   send(res, result.status, result.body);
 }
 

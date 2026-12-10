@@ -463,7 +463,9 @@ export async function deriveTournamentPersonalBests(
                WHEN score.subgame_ordinal BETWEEN 1 AND 3 THEN 'easy'
                WHEN score.subgame_ordinal BETWEEN 4 AND 5 THEN 'medium'
                WHEN score.subgame_ordinal = 6 THEN 'hard'
-             END
+             END,
+             -- PZD-64 score epoch: never rank Dynamic Fun boards against legacy boards.
+             COALESCE(binding.rules_version, $2)
            ORDER BY score.score DESC, completion.completed_at_ms ASC, score.subgame_ordinal ASC
          ) AS rn
        FROM tournament_daily_series_completion AS completion
@@ -538,16 +540,18 @@ export async function loadPersonalRecordsSnapshot(
   // higher historical verified boards for a difficulty.
   try {
     const derived = await deriveTournamentPersonalBests(pool, playerId);
+    // Keyed by score epoch (rules version) so Dynamic Fun and legacy maxima never merge.
+    const epochKey = (r: PersonalRecordDto) => `${r.difficulty}|${r.rulesVersion}`;
     const byDifficulty = new Map<string, PersonalRecordDto>();
     for (const record of records) {
       if (record.source === 'tournament') {
-        byDifficulty.set(record.difficulty, record);
+        byDifficulty.set(epochKey(record), record);
       }
     }
     for (const derivedRecord of derived) {
-      const existing = byDifficulty.get(derivedRecord.difficulty);
+      const existing = byDifficulty.get(epochKey(derivedRecord));
       if (!existing || derivedRecord.score > existing.score) {
-        byDifficulty.set(derivedRecord.difficulty, derivedRecord);
+        byDifficulty.set(epochKey(derivedRecord), derivedRecord);
       }
     }
     const withoutTournament = records.filter((r) => r.source !== 'tournament');

@@ -9,6 +9,7 @@ import {
   type PinnedDailyManifest,
 } from '../claims/pinned-manifest-registry.mts';
 import { generateUtcDailyManifest } from './utc-daily-manifest.mts';
+import { generateUtcDailyDynamicFunManifest } from './utc-daily-dynamic-fun-manifest.mts';
 
 // Table and immutable trigger are installed by versioned migration 0012.
 
@@ -28,9 +29,22 @@ function parseStored(text: string, digest: string, version: string): PinnedDaily
 export async function selectOrCreateUtcDailyManifest(
   client: pg.PoolClient,
   utcDate: string,
+  /** Rules for a NOT yet pinned day only; a stored day is never regenerated. */
+  rulesForNewDay: 'core-001.v3' | 'core-001.v3.dynamic-fun.v1' = 'core-001.v3',
 ): Promise<PinnedDailyManifest> {
   // Validate the caller's exact UTC date before database access.
   generateUtcDailyManifest(utcDate);
+  const existing = await client.query<{
+    manifest_digest: string; content_version: string; manifest_text: string;
+  }>(
+    `SELECT manifest_digest, content_version, manifest_text
+     FROM tournament_utc_daily_manifest WHERE utc_date=$1::date FOR SHARE`,
+    [utcDate],
+  );
+  if (existing.rowCount === 1) {
+    const row = existing.rows[0]!;
+    return parseStored(row.manifest_text, row.manifest_digest.trim(), row.content_version);
+  }
   const adjacent = await client.query<{
     manifest_digest: string; content_version: string; manifest_text: string;
   }>(
@@ -43,7 +57,9 @@ export async function selectOrCreateUtcDailyManifest(
   const pinnedNeighbors = adjacent.rows.map(row => parseStored(
     row.manifest_text, row.manifest_digest.trim(), row.content_version,
   ));
-  const proposed = generateUtcDailyManifest(utcDate, pinnedNeighbors);
+  const proposed = rulesForNewDay === 'core-001.v3'
+    ? generateUtcDailyManifest(utcDate, pinnedNeighbors)
+    : generateUtcDailyDynamicFunManifest(utcDate, pinnedNeighbors);
   await client.query(
     `INSERT INTO tournament_utc_daily_manifest
       (utc_date, manifest_digest, content_version, manifest_text)

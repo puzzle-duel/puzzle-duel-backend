@@ -45,6 +45,15 @@ import {
 } from '../../../src/engine/core001v3/index.mts';
 import { computeFourCategoryScores } from '../../../src/tournament/results/four-category-scores.mts';
 import {
+  applyRankedMove,
+  DYNAMIC_FUN_RANKED_RULES,
+  parseRankedInitial,
+  rankedHash,
+  rankedToJson,
+  type RankedRuntime,
+} from '../../../src/tournament/ruleset/ranked-ruleset.mts';
+import { generateUtcDailyDynamicFunManifest } from '../../../src/tournament/uat/utc-daily-dynamic-fun-manifest.mts';
+import {
   F2A_PUBLICATION_DROP_DDL,
   evaluateLeaderboardReadEligibility,
   evaluateStructuralReadiness,
@@ -105,8 +114,14 @@ const zeroGames: GamePlan[] = [0, 1, 2, 3, 4, 5].map(() => ({
 }));
 const mixedManifest = buildManifest('f2b-mixed', mixedGames);
 const zeroManifest = buildManifest('f2b-zero', zeroGames);
+const dynamicFunDaily = generateUtcDailyDynamicFunManifest('2026-12-14');
+const dynamicFunManifest: PinnedDailyManifest = {
+  digest: digestManifestPayload(dynamicFunDaily.contentVersion, dynamicFunDaily.subgames),
+  contentVersion: dynamicFunDaily.contentVersion,
+  subgames: dynamicFunDaily.subgames,
+};
 const manifests = new PinnedManifestRegistry(
-  [mixedManifest, zeroManifest],
+  [mixedManifest, zeroManifest, dynamicFunManifest],
   mixedManifest.digest,
 );
 const plans = new Map<string, readonly GamePlan[]>([
@@ -2004,5 +2019,215 @@ describe('PZD-63 XP on trusted F2-B publication', () => {
     );
     assert.equal(zeroReceipt?.xpDelta, 100);
     assert.equal(zeroReceipt?.awardedTotalXP, 100);
+  });
+});
+
+type DfdStep = {
+  move: { offerIndex: 0 | 1 | 2; tap: { row: number; column: number } };
+  scoreDelta: number;
+  beforeHash: string;
+  afterHash: string;
+};
+
+/** Deterministic full play-through of a Dynamic Fun subgame to its terminal state. */
+function playDynamicFunToEnd(initialRaw: unknown, salt: number) {
+  let state: RankedRuntime = parseRankedInitial(DYNAMIC_FUN_RANKED_RULES, initialRaw);
+  const steps: DfdStep[] = [];
+  let i = 0;
+  while (state.board.status === 'in_progress') {
+    const b = state.board;
+    const legal: DfdStep['move'][] = [];
+    for (let o = 0; o < 3; o++) {
+      if (b.offers[o]!.kind !== 'piece') continue;
+      for (let r = 0; r < b.boardSize; r++) {
+        for (let c = 0; c < b.boardSize; c++) {
+          if (b.cells[r]![c] !== null || b.blocked.some((x) => x.row === r && x.column === c)) continue;
+          legal.push({ offerIndex: o as 0 | 1 | 2, tap: { row: r, column: c } });
+        }
+      }
+    }
+    const move = legal[(i * 7 + salt) % legal.length]!;
+    const before = rankedHash(state);
+    const r = applyRankedMove(state, move);
+    if (r.kind !== 'applied') throw new Error('generated move must apply');
+    steps.push({ move, scoreDelta: r.applied.scoreDelta, beforeHash: before, afterHash: rankedHash(r.next) });
+    state = r.next;
+    i += 1;
+  }
+  return { steps, final: state };
+}
+
+async function seedDynamicFun(mutate?: { mixedRulesOrdinal?: number }) {
+  const seriesId = randomUUID();
+  const playerId = randomUUID();
+  const startedAtMs = Date.parse('2026-12-14T12:00:00.000Z');
+  await pool.query(
+    `INSERT INTO tournament_daily_claim
+       (series_id, player_id, original_utc_date, started_at_ms, manifest_digest, status)
+     VALUES ($1,$2,'2026-12-14'::date,$3,$4,'ACTIVE')`,
+    [seriesId, playerId, startedAtMs, dynamicFunManifest.digest],
+  );
+  let seq = 0;
+  let running = 0;
+  let lastAdmission = '';
+  let lastReceived = startedAtMs;
+  const played: { ordinal: number; score: number; moves: number }[] = [];
+  for (let index = 0; index < 6; index += 1) {
+    const ordinal = index + 1;
+    const sub = dynamicFunManifest.subgames[index]!;
+    const initial = parseRankedInitial(DYNAMIC_FUN_RANKED_RULES, sub.initialState);
+    const rules = mutate?.mixedRulesOrdinal === ordinal ? 'core-001.v3' : DYNAMIC_FUN_RANKED_RULES;
+    await pool.query(
+      `INSERT INTO trusted_challenge_binding (
+         series_key, player_id, subgame_ordinal, challenge_id, rules_version,
+         generator_version, content_version, initial_state_digest, initial_state_json,
+         assigned_at_ms
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)`,
+      [
+        seriesId, playerId, ordinal, sub.challengeId, rules, sub.generatorVersion,
+        sub.contentVersion, rankedHash(initial), JSON.stringify(rankedToJson(initial)), startedAtMs,
+      ],
+    );
+    const game = playDynamicFunToEnd(sub.initialState, ordinal);
+    let ordinalScore = 0;
+    for (let m = 0; m < game.steps.length; m += 1) {
+      const step = game.steps[m]!;
+      seq += 1;
+      running += step.scoreDelta;
+      ordinalScore += step.scoreDelta;
+      const admissionId = randomUUID();
+      const receivedMs = startedAtMs + seq * 1000;
+      const terminal = m === game.steps.length - 1;
+      await pool.query(
+        `INSERT INTO accepted_move_ledger (
+           series_key, player_id, subgame_ordinal, challenge_id, admission_id, admission_seq,
+           board_revision_after, move_json, score_delta, score_after, state_hash_before,
+           state_hash_after, rules_version, trusted_received_at_ms, terminal_after, terminal_reason
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        [
+          seriesId, playerId, ordinal, sub.challengeId, admissionId, seq, seq,
+          JSON.stringify(step.move), step.scoreDelta, running, step.beforeHash, step.afterHash,
+          rules, receivedMs, terminal, terminal ? game.final.board.terminalReason : null,
+        ],
+      );
+      await pool.query(
+        `INSERT INTO command_admission_journal (
+           admission_id, series_key, player_id, command_type, idempotency_key, payload_hash,
+           trusted_received_at_ms, db_trusted_received_at_ms, admission_seq, outcome,
+           expected_board_revision, writer_generation, score_delta, completes_series
+         ) VALUES ($1,$2,$3,'move',$4,$5,$6,$7,$8,'applied',$9,1,NULL,FALSE)`,
+        [
+          admissionId, seriesId, playerId, `dfd-move-${seq}`,
+          createHash('sha256').update(admissionId).digest('hex'), receivedMs, receivedMs, seq, seq - 1,
+        ],
+      );
+      lastAdmission = admissionId;
+      lastReceived = receivedMs;
+    }
+    await pool.query(
+      `INSERT INTO authoritative_game_snapshot (
+         series_key, player_id, subgame_ordinal, challenge_id, board_revision, move_cursor,
+         state_hash, score, status, terminal_reason, state_json, ledger_admission_seq,
+         writer_generation, produced_by_admission_id
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'ended',$9,$10::jsonb,$11,1,$12)`,
+      [
+        seriesId, playerId, ordinal, sub.challengeId, seq, game.steps.length,
+        rankedHash(game.final), running, game.final.board.terminalReason,
+        JSON.stringify(rankedToJson(game.final)), seq, lastAdmission,
+      ],
+    );
+    played.push({ ordinal, score: ordinalScore, moves: game.steps.length });
+  }
+  await pool.query(
+    `INSERT INTO series_fence_state (
+       series_key, board_revision, writer_generation, status, idle_deadline_at_ms,
+       hard_cutoff_at_ms, score, results_published, last_applied_admission_id,
+       thinking_extension_consumed
+     ) VALUES ($1,$2,1,'AWAIT_ADVANCE',$3,$4,$5,FALSE,$6,FALSE)`,
+    [seriesId, seq, lastReceived + 300_000, Date.parse('2099-01-01T00:00:00.000Z'), running, lastAdmission],
+  );
+  await pool.query(
+    `INSERT INTO tournament_series_writer
+       (series_key, player_id, session_id, device_id, writer_generation, updated_at_ms)
+     VALUES ($1,$2,$3,$4,1,$5)`,
+    [seriesId, playerId, randomUUID(), randomUUID(), startedAtMs],
+  );
+  return { seriesId, playerId, played, running };
+}
+
+describe('PZD-64 1C Dynamic Fun publication (full replay, score epoch)', () => {
+  it('publishes a real multi-move Dynamic Fun series after full authoritative replay', async () => {
+    const row = await seedDynamicFun();
+    assert.equal(row.played.reduce((n, g) => n + g.moves, 0) > 6, true);
+    const result = await service().publish({
+      seriesId: row.seriesId,
+      playerId: row.playerId,
+      writerGeneration: 1,
+      commandIdempotencyKey: 'dfd-publish',
+      event: 'h1_terminal_move',
+    });
+    assert.equal(result.outcome, 'published', JSON.stringify(result));
+    if (result.outcome !== 'published') return;
+    assert.deepEqual(
+      result.subgameScores.map((g) => g.score),
+      row.played.map((g) => g.score),
+    );
+    const pb = await pool.query(
+      `SELECT DISTINCT rules_version FROM player_personal_best WHERE player_id=$1`,
+      [row.playerId],
+    ).catch(() => ({ rows: [] as { rules_version: string }[] }));
+    for (const r of pb.rows) assert.equal(r.rules_version, DYNAMIC_FUN_RANKED_RULES);
+  });
+
+  it('rejects a series that mixes rulesets (rules never switch mid-series)', async () => {
+    const row = await seedDynamicFun({ mixedRulesOrdinal: 4 });
+    const result = await service().publish({
+      seriesId: row.seriesId,
+      playerId: row.playerId,
+      writerGeneration: 1,
+      commandIdempotencyKey: 'dfd-mixed',
+      event: 'h1_terminal_move',
+    });
+    assert.equal(result.outcome, 'rejected');
+    assert.equal((await counts(row.seriesId)).completion, 0);
+  });
+
+  it('rejects a forged adaptive supply in the terminal envelope', async () => {
+    const row = await seedDynamicFun();
+    await pool.query(
+      `UPDATE authoritative_game_snapshot
+         SET state_json = jsonb_set(state_json, '{supply,recentShapes}', '[]'::jsonb)
+       WHERE series_key=$1 AND subgame_ordinal=6`,
+      [row.seriesId],
+    );
+    const result = await service().publish({
+      seriesId: row.seriesId,
+      playerId: row.playerId,
+      writerGeneration: 1,
+      commandIdempotencyKey: 'dfd-forged',
+      event: 'h1_terminal_move',
+    });
+    assert.equal(result.outcome, 'rejected');
+    if (result.outcome === 'rejected') assert.equal(result.reason, 'REPLAY_MISMATCH');
+    assert.equal((await counts(row.seriesId)).scores, 0);
+  });
+
+  it('rejects a forged move score delta (server recomputes from replay)', async () => {
+    const row = await seedDynamicFun();
+    await pool.query(
+      `UPDATE accepted_move_ledger SET score_delta = score_delta + 100, score_after = score_after + 100
+       WHERE series_key=$1 AND subgame_ordinal=1
+         AND admission_seq = (SELECT max(admission_seq) FROM accepted_move_ledger WHERE series_key=$1 AND subgame_ordinal=1)`,
+      [row.seriesId],
+    );
+    const result = await service().publish({
+      seriesId: row.seriesId,
+      playerId: row.playerId,
+      writerGeneration: 1,
+      commandIdempotencyKey: 'dfd-score',
+      event: 'h1_terminal_move',
+    });
+    assert.equal(result.outcome, 'rejected');
+    assert.equal((await counts(row.seriesId)).completion, 0);
   });
 });

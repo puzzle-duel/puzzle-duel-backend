@@ -7,11 +7,20 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { stateToJson, type GameState } from '../../engine/core001v3/index.mts';
 import {
+  bindingInitialJson,
   bindTrustedChallenge,
-  digestInitialState,
 } from '../adjudication/trusted-challenge.mts';
+import {
+  LEGACY_RANKED_RULES,
+  rulesOfManifestState,
+  type RankedRulesVersion,
+} from '../ruleset/ranked-ruleset.mts';
+import {
+  rankedDynamicFunActivation,
+  rulesForNewDailyManifest,
+  type RankedDynamicFunActivation,
+} from '../ruleset/ranked-dynamic-fun-flag.mts';
 import { TRUSTED_GAMEPLAY_DDL } from '../adjudication/postgres-stores.mts';
 import type { VerifiedSession } from '../auth/postgres-verified-sessions.mts';
 import {
@@ -58,8 +67,34 @@ export type AtomicClaimResult =
         | 'CLAIM_WINDOW_CLOSED'
         | 'MANIFEST_UNAVAILABLE'
         | 'UNAUTHENTICATED'
+        | 'CLIENT_UPGRADE_REQUIRED'
         | 'BOOTSTRAP_FAILED';
     };
+
+/** All six subgames must share one ranked ruleset (never mixed within a day). */
+export function manifestRulesVersion(manifest: PinnedDailyManifest): RankedRulesVersion | null {
+  let rules: RankedRulesVersion | null = null;
+  for (const subgame of manifest.subgames) {
+    let r: RankedRulesVersion;
+    try {
+      r = rulesOfManifestState(subgame.initialState);
+    } catch {
+      return null;
+    }
+    if (rules !== null && r !== rules) return null;
+    rules = r;
+  }
+  return rules;
+}
+
+/** Client-declared ranked rules capability (legacy clients declare none). */
+export function clientSupportsRankedRules(
+  declared: readonly string[] | undefined,
+  rules: RankedRulesVersion,
+): boolean {
+  if (rules === LEGACY_RANKED_RULES) return true;
+  return (declared ?? []).includes(rules);
+}
 
 function dateMs(s: string): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
@@ -102,12 +137,18 @@ export class AtomicDailyClaimBootstrap {
   readonly #writers: PostgresSeriesWriterStore;
   readonly #anchorOriginalDevice: boolean;
   readonly #enableUtcDailyManifests: boolean;
+  readonly #dynamicFun: RankedDynamicFunActivation;
 
   constructor(
     pool: pg.Pool,
     manifests: PinnedManifestRegistry,
-    options: { anchorOriginalDevice?: boolean; enableUtcDailyManifests?: boolean } = {},
+    options: {
+      anchorOriginalDevice?: boolean;
+      enableUtcDailyManifests?: boolean;
+      rankedDynamicFun?: RankedDynamicFunActivation;
+    } = {},
   ) {
+    this.#dynamicFun = options.rankedDynamicFun ?? rankedDynamicFunActivation();
     this.#anchorOriginalDevice = options.anchorOriginalDevice === true;
     this.#enableUtcDailyManifests = options.enableUtcDailyManifests === true;
     this.#pool = pool;
@@ -133,6 +174,8 @@ export class AtomicDailyClaimBootstrap {
   async claimAndBootstrap(args: {
     session: VerifiedSession;
     originalUtcDate: string;
+    /** Rules versions the client declared it can render (x-pzd-ranked-rules). */
+    clientRankedRules?: readonly string[];
   }): Promise<AtomicClaimResult> {
     const requested = dateMs(args.originalUtcDate);
     if (requested === null) return { ok: false, reason: 'INVALID_DATE' };
@@ -178,11 +221,26 @@ export class AtomicDailyClaimBootstrap {
           // instead of silently giving later arrivals a different set.
           manifest = pinnedLegacy;
         } else {
-          manifest = await selectOrCreateUtcDailyManifest(client, args.originalUtcDate);
+          manifest = await selectOrCreateUtcDailyManifest(
+            client,
+            args.originalUtcDate,
+            rulesForNewDailyManifest(args.originalUtcDate, this.#dynamicFun),
+          );
           if (previousDigest !== null && previousDigest !== manifest.digest) {
             throw new Error('DAILY_MANIFEST_CUTOVER_CONFLICT');
           }
         }
+      }
+
+      // Explicit legacy-client rejection BEFORE any claim/entitlement write.
+      const manifestRules = manifestRulesVersion(manifest);
+      if (manifestRules === null) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'MANIFEST_UNAVAILABLE' };
+      }
+      if (!clientSupportsRankedRules(args.clientRankedRules, manifestRules)) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'CLIENT_UPGRADE_REQUIRED' };
       }
 
       const seriesId = randomUUID();
@@ -271,16 +329,17 @@ export class AtomicDailyClaimBootstrap {
              series_key, player_id, subgame_ordinal, challenge_id,
              rules_version, generator_version, content_version,
              initial_state_digest, initial_state_json, assigned_at_ms
-           ) VALUES ($1,$2,$3,$4,'core-001.v3',$5,$6,$7,$8::jsonb,$9)`,
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)`,
           [
             claim.seriesId,
             args.session.playerId,
             subgame.ordinal,
             binding.challengeId,
+            binding.rulesVersion,
             binding.generatorVersion,
             binding.contentVersion,
             binding.initialStateDigest,
-            JSON.stringify(stateToJson(binding.initialState as GameState)),
+            JSON.stringify(bindingInitialJson(binding)),
             now,
           ],
         );
@@ -296,8 +355,8 @@ export class AtomicDailyClaimBootstrap {
               claim.seriesId,
               args.session.playerId,
               binding.challengeId,
-              digestInitialState(binding.initialState as GameState),
-              JSON.stringify(stateToJson(binding.initialState as GameState)),
+              binding.initialStateDigest,
+              JSON.stringify(bindingInitialJson(binding)),
             ],
           );
         }

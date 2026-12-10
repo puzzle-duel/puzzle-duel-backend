@@ -227,6 +227,30 @@ jobs:
           npm run test:gen001v2
           npm run test:gen001v2-parity
           npm run test:v4-fixture-drift
+      - name: PZD-64 1C ranked Dynamic Fun contract + Dart↔TS parity + PG adjudication (fail closed)
+        env:
+          PZD_CLIENT_RULES: ${{ github.workspace }}/puzzle-duel-client/packages/puzzle_duel_rules
+          PZD_REQUIRE_DART_PARITY: '1'
+        run: |
+          set -euo pipefail
+          test -f "$PZD_CLIENT_RULES/tool/tournament_dfd_parity_dump.dart"
+          test -f "$PZD_CLIENT_RULES/lib/src/tournament_dynamic_fun.dart"
+          set -o pipefail
+          npm run test:dynamic-fun | tee /tmp/pzd64-dfd.log
+          python3 - <<'PY'
+          import pathlib, re, sys
+          log = pathlib.Path('/tmp/pzd64-dfd.log').read_text()
+          for field in ('pass', 'fail', 'skipped'):
+              match = re.search(r'(?m)^[#ℹ]\s*'+field+r'\s+(\d+)\s*$', log)
+              if not match:
+                  sys.exit('Missing Node test count for '+field)
+              count = int(match.group(1))
+              if field == 'pass' and count == 0:
+                  sys.exit('No tests passed')
+              if field != 'pass' and count != 0:
+                  sys.exit(f'{field}={count} is unacceptable')
+          print('PZD-64 1C Dynamic Fun PASS, FAIL=0, SKIP=0')
+          PY
       - name: PZD-48 deterministic UTC daily manifest and A/B tournament UAT
         run: |
           node --experimental-strip-types --test test/tournament/uat/utc-daily-manifest.test.mts
