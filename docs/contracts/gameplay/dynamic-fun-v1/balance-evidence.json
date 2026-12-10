@@ -1,0 +1,101 @@
+{
+ "easy/random": {
+  "games": 300,
+  "scoreMean": 1215,
+  "scoreP5": 300,
+  "scoreP50": 1200,
+  "scoreP95": 2200,
+  "zeroScoreGames": 13,
+  "movesMean": 22.61,
+  "terminal": {
+   "no_legal_moves": 142,
+   "move_limit_reached": 158
+  },
+  "clearRatePerMove": 0.1396,
+  "cascadeRate(>=2 waves)": 0.014,
+  "multiGroupWaveRate": 0.0004,
+  "maxWavesInOneMove": 3
+ },
+ "easy/greedy": {
+  "games": 300,
+  "scoreMean": 2536,
+  "scoreP5": 1800,
+  "scoreP50": 2600,
+  "scoreP95": 3195,
+  "zeroScoreGames": 0,
+  "movesMean": 24.96,
+  "terminal": {
+   "move_limit_reached": 297,
+   "no_legal_moves": 3
+  },
+  "clearRatePerMove": 0.3012,
+  "cascadeRate(>=2 waves)": 0.0138,
+  "multiGroupWaveRate": 0.0001,
+  "maxWavesInOneMove": 3
+ },
+ "medium/random": {
+  "games": 300,
+  "scoreMean": 1254,
+  "scoreP5": 410,
+  "scoreP50": 1200,
+  "scoreP95": 2195,
+  "zeroScoreGames": 3,
+  "movesMean": 21.97,
+  "terminal": {
+   "move_limit_reached": 297,
+   "no_legal_moves": 3
+  },
+  "clearRatePerMove": 0.1264,
+  "cascadeRate(>=2 waves)": 0.0217,
+  "multiGroupWaveRate": 0.0018,
+  "maxWavesInOneMove": 3
+ },
+ "medium/greedy": {
+  "games": 300,
+  "scoreMean": 2662,
+  "scoreP5": 1900,
+  "scoreP50": 2700,
+  "scoreP95": 3590,
+  "zeroScoreGames": 0,
+  "movesMean": 22,
+  "terminal": {
+   "move_limit_reached": 300
+  },
+  "clearRatePerMove": 0.3264,
+  "cascadeRate(>=2 waves)": 0.0289,
+  "multiGroupWaveRate": 0.0011,
+  "maxWavesInOneMove": 3
+ },
+ "hard/random": {
+  "games": 300,
+  "scoreMean": 1322,
+  "scoreP5": 300,
+  "scoreP50": 1200,
+  "scoreP95": 2590,
+  "zeroScoreGames": 8,
+  "movesMean": 20,
+  "terminal": {
+   "move_limit_reached": 300
+  },
+  "clearRatePerMove": 0.1215,
+  "cascadeRate(>=2 waves)": 0.0348,
+  "multiGroupWaveRate": 0.005,
+  "maxWavesInOneMove": 4
+ },
+ "hard/greedy": {
+  "games": 300,
+  "scoreMean": 3051,
+  "scoreP5": 2100,
+  "scoreP50": 3000,
+  "scoreP95": 3900,
+  "zeroScoreGames": 0,
+  "movesMean": 20,
+  "terminal": {
+   "move_limit_reached": 300
+  },
+  "clearRatePerMove": 0.3663,
+  "cascadeRate(>=2 waves)": 0.0452,
+  "multiGroupWaveRate": 0.0043,
+  "maxWavesInOneMove": 4
+ }
+}

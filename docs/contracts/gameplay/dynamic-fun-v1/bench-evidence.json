@@ -1,0 +1,105 @@
+{
+ "schema": "pzd64.phase1c.bench.v1",
+ "node": "v26.13.1",
+ "engine": {
+  "generationMs": {
+   "easy": {
+    "n": 150,
+    "p50": 9.535,
+    "p95": 10.455,
+    "p99": 11.648,
+    "max": 18.175
+   },
+   "medium": {
+    "n": 150,
+    "p50": 14.567,
+    "p95": 14.847,
+    "p99": 15.54,
+    "max": 17.594
+   },
+   "hard": {
+    "n": 150,
+    "p50": 21.59,
+    "p95": 22.116,
+    "p99": 25.56,
+    "max": 59.415
+   }
+  },
+  "perMoveServerPathMs": {
+   "legacy": {
+    "n": 790,
+    "p50": 0.06,
+    "p95": 0.075,
+    "p99": 0.102,
+    "max": 0.284
+   },
+   "dynamicFun": {
+    "n": 1338,
+    "p50": 2.033,
+    "p95": 6.969,
+    "p99": 9.875,
+    "max": 13.37
+   }
+  },
+  "publicationFullReplayPerSeriesMs": {
+   "legacy": {
+    "n": 10,
+    "p50": 4.687,
+    "p95": 6.221,
+    "p99": 6.221,
+    "max": 6.221
+   },
+   "dynamicFun": {
+    "n": 10,
+    "p50": 343.309,
+    "p95": 359.966,
+    "p99": 359.966,
+    "max": 359.966
+   }
+  },
+  "persistedSize": {
+   "legacy": {
+    "avgMovesPerSeries": 79,
+    "avgStateJsonBytes": 1202,
+    "avgInitialJsonBytes": 1296
+   },
+   "dynamicFun": {
+    "avgMovesPerSeries": 133.8,
+    "avgStateJsonBytes": 2141,
+    "avgInitialJsonBytes": 2512
+   }
+  }
+ },
+ "postgres": {
+  "legacy": {
+   "moveLatencyMs": {
+    "n": 632,
+    "p50": 3.474,
+    "p95": 4.254,
+    "p99": 5.26,
+    "max": 16.407
+   },
+   "snapshotStateJsonAvgBytes": 1389,
+   "ledgerRowAvgBytes": 402,
+   "ledgerRows": 632,
+   "bindingInitialJsonAvgBytes": 1496
+  },
+  "dynamicFun": {
+   "moveLatencyMs": {
+    "n": 1080,
+    "p50": 6.352,
+    "p95": 12.669,
+    "p99": 16.031,
+    "max": 22.942
+   },
+   "snapshotStateJsonAvgBytes": 958,
+   "ledgerRowAvgBytes": 425,
+   "ledgerRows": 1080,
+   "bindingInitialJsonAvgBytes": 985
+  }
+ },
+ "processMemoryMb": {
+  "rss": 174,
+  "heapUsed": 17
+ }
+}

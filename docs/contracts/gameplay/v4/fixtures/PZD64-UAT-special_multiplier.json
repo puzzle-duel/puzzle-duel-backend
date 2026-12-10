@@ -1,0 +1,345 @@
+{
+  "id": "PZD64-UAT-special_multiplier",
+  "rulesVersion": "core-001.v4",
+  "status": "accepted",
+  "description": "PZD-64 physical-UAT remediation: engine-verified Special: Multiplier with intermediate boards",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [],
+    "cells": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "right"
+        },
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "multiplier",
+          "shape": "circle",
+          "direction": "left",
+          "factor": 2
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "down"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "left"
+        }
+      }
+    ],
+    "futurePieces": [],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "initialBoardHash": "23666b991462fbe85a86bdde6668d0532b8c79bc09930990bafd30e5359a2fb2",
+  "moves": [
+    {
+      "offerIndex": 0,
+      "row": 2,
+      "col": 2
+    }
+  ],
+  "expectations": {
+    "outcome": "applied",
+    "finalScore": 600,
+    "waveCount": 1,
+    "status": "in_progress",
+    "terminalReason": null,
+    "bonusGranted": 0,
+    "waveScoreDeltas": [
+      600
+    ],
+    "landing": {
+      "row": 2,
+      "column": 2
+    },
+    "clearedPerWave": [
+      [
+        {
+          "row": 2,
+          "column": 1
+        },
+        {
+          "row": 2,
+          "column": 2
+        },
+        {
+          "row": 2,
+          "column": 3
+        }
+      ]
+    ],
+    "movedPerWave": [
+      []
+    ],
+    "boardAfterPlacement": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "right"
+        },
+        {
+          "kind": "multiplier",
+          "shape": "circle",
+          "direction": "left",
+          "factor": 2
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "boardAfterPlacementHash": "50dcb4c0f1c3d475669cfa2d8ce155b09d5f6086c643b49e348883d4c991fd1c",
+    "waves": [
+      {
+        "wave": 1,
+        "scoreDelta": 600,
+        "hasMultiplier": true,
+        "activations": [
+          {
+            "kind": "multiplier",
+            "at": {
+              "row": 2,
+              "column": 2
+            },
+            "targets": []
+          }
+        ],
+        "cleared": [
+          {
+            "row": 2,
+            "column": 1
+          },
+          {
+            "row": 2,
+            "column": 2
+          },
+          {
+            "row": 2,
+            "column": 3
+          }
+        ],
+        "moved": [],
+        "boardBeforeClear": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "right"
+            },
+            {
+              "kind": "multiplier",
+              "shape": "circle",
+              "direction": "left",
+              "factor": 2
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            },
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ],
+        "boardBeforeClearHash": "50dcb4c0f1c3d475669cfa2d8ce155b09d5f6086c643b49e348883d4c991fd1c",
+        "boardAfterClear": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ],
+        "boardAfterClearHash": "e2008abc9273414de7e3c3cf2a3a0c15893885edd5bbc22c34cc3336cf58da89"
+      }
+    ],
+    "finalBoard": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "finalBoardHash": "e2008abc9273414de7e3c3cf2a3a0c15893885edd5bbc22c34cc3336cf58da89",
+    "finalStateHashV4": "4c8dfe18fbb1f56147608c63fe1e9a8ea11f0f7ff84c34e02eec83ff8503d119"
+  }
+}

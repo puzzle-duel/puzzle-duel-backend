@@ -37,6 +37,8 @@ jobs:
       PZD_INGRESS_DATABASE_URL: postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '26'
@@ -94,13 +96,47 @@ jobs:
                   sys.exit(f'{field}={count} is unacceptable')
           print('Stage E PASS, FAIL=0, SKIP=0')
           PY
-      - name: Fetch public pinned client generator fixtures (historical contract)
+      - name: Resolve companion client pin (fail closed)
+        id: companion
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=docs/contracts/gameplay/v4/COMPANION_PIN.json
+          test -f "$pin"
+          client_sha=$(python3 -c 'import json;print(json.load(open("'"$pin"'"))["clientSha"])')
+          backend_sha=$(python3 -c 'import json;print(json.load(open("'"$pin"'"))["backendSha"])')
+          if [[ "$client_sha" == PENDING* || -z "$client_sha" ]]; then
+            echo "COMPANION_PIN clientSha is unset/pending: $client_sha" >&2
+            exit 1
+          fi
+          if [[ ! "$client_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "COMPANION_PIN clientSha must be full 40-hex, got: $client_sha" >&2
+            exit 1
+          fi
+          head_sha="${{ github.event.pull_request.head.sha }}"
+          if [[ -z "$head_sha" ]]; then head_sha="${{ github.sha }}"; fi
+          if [[ "$backend_sha" != PENDING* && "$backend_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            if [[ "$backend_sha" != "$head_sha" && "$backend_sha" != "${{ github.sha }}" ]]; then
+              if git cat-file -e "${backend_sha}^{commit}" 2>/dev/null && git merge-base --is-ancestor "$backend_sha" "$head_sha"; then
+                echo "COMPANION_PIN backendSha=$backend_sha is an ancestor of HEAD $head_sha"
+              else
+                echo "COMPANION_PIN backendSha=$backend_sha recorded (clientSha is the hard checkout pin); HEAD=$head_sha"
+              fi
+            fi
+          fi
+          echo "client_sha=$client_sha" >> "$GITHUB_OUTPUT"
+          echo "Pinned companion clientSha=$client_sha backendSha=$backend_sha head=$head_sha"
+      - name: Fetch pinned companion client (v4 fixtures + Dart rules)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: puzzle-duel/puzzle-duel-client
-          ref: 946f015a5124d1a9dfd6f3440cc916b9eb1789f8
+          ref: ${{ steps.companion.outputs.client_sha }}
           path: puzzle-duel-client
           persist-credentials: false
+      - name: Setup Dart SDK (mandatory for v4 binary parity)
+        uses: dart-lang/setup-dart@v1.8.2
+        with:
+          sdk: stable
       - name: Stage F1 signed JWT + session + HTTP auth
         shell: bash
         run: |
@@ -174,6 +210,47 @@ jobs:
         env:
           PZD_GENERATOR_FIXTURES: ${{ github.workspace }}/puzzle-duel-client/docs/contracts/generator/gen-001.v1/fixtures
         run: npm run test:core001v3
+      - name: Core-001.v4 engine + Dart↔TS parity + gen-001.v2 + fixture drift (fail closed)
+        env:
+          PZD_V4_FIXTURES: ${{ github.workspace }}/docs/contracts/gameplay/v4/fixtures
+          PZD_V4_INVALID: ${{ github.workspace }}/docs/contracts/gameplay/v4/invalid
+          PZD_CLIENT_V4: ${{ github.workspace }}/puzzle-duel-client/docs/contracts/gameplay/v4
+          PZD_CLIENT_RULES: ${{ github.workspace }}/puzzle-duel-client/packages/puzzle_duel_rules
+          PZD_REQUIRE_DART_PARITY: '1'
+        run: |
+          set -euo pipefail
+          test -d "$PZD_CLIENT_V4/fixtures"
+          test -f "$PZD_CLIENT_RULES/tool/v4_parity_dump.dart"
+          test -f "$PZD_CLIENT_RULES/tool/gen_v2_parity_dump.dart"
+          dart --version
+          npm run test:core001v4
+          npm run test:gen001v2
+          npm run test:gen001v2-parity
+          npm run test:v4-fixture-drift
+      - name: PZD-64 1C ranked Dynamic Fun contract + Dart↔TS parity + PG adjudication (fail closed)
+        env:
+          PZD_CLIENT_RULES: ${{ github.workspace }}/puzzle-duel-client/packages/puzzle_duel_rules
+          PZD_REQUIRE_DART_PARITY: '1'
+        run: |
+          set -euo pipefail
+          test -f "$PZD_CLIENT_RULES/tool/tournament_dfd_parity_dump.dart"
+          test -f "$PZD_CLIENT_RULES/lib/src/tournament_dynamic_fun.dart"
+          set -o pipefail
+          npm run test:dynamic-fun | tee /tmp/pzd64-dfd.log
+          python3 - <<'PY'
+          import pathlib, re, sys
+          log = pathlib.Path('/tmp/pzd64-dfd.log').read_text()
+          for field in ('pass', 'fail', 'skipped'):
+              match = re.search(r'(?m)^[#ℹ]\s*'+field+r'\s+(\d+)\s*$', log)
+              if not match:
+                  sys.exit('Missing Node test count for '+field)
+              count = int(match.group(1))
+              if field == 'pass' and count == 0:
+                  sys.exit('No tests passed')
+              if field != 'pass' and count != 0:
+                  sys.exit(f'{field}={count} is unacceptable')
+          print('PZD-64 1C Dynamic Fun PASS, FAIL=0, SKIP=0')
+          PY
       - name: PZD-48 deterministic UTC daily manifest and A/B tournament UAT
         run: |
           node --experimental-strip-types --test test/tournament/uat/utc-daily-manifest.test.mts
@@ -215,7 +292,11 @@ jobs:
             } finally { await admin.end(); }
           "
           set -o pipefail
-          node --experimental-strip-types --test \
+          # Serialise across progression PG suites: parallel Node file execution
+          # previously raced DROP DATABASE / pg_terminate_backend against live pools
+          # (CI 48102031430 / job 147603628497 — "terminating connection due to
+          # administrator command" in progression-read-paths-pg).
+          node --experimental-strip-types --test --test-concurrency=1 \
             test/tournament/progression/progression-math.test.mts \
             test/tournament/progression/progression-awards.test.mts \
             test/tournament/progression/progression-read-paths.test.mts \

@@ -1,0 +1,73 @@
+{
+  "id": "ENG-05-bomb-center-3x3",
+  "rulesVersion": "core-001.v4",
+  "status": "review",
+  "description": "Candidate: place bomb circle between two circles to form a 3-run; bomb activates 3x3 Chebyshev from (1,2). Obstacle at (0,2) inside blast is preserved and unscored; unique occupied clears scored once. Phase C dual-runtime oracle freezes exact score/moved.",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [[0, 2]],
+    "cells": [
+      [
+        null,
+        { "kind": "normal", "shape": "diamond", "direction": "left" },
+        null,
+        { "kind": "normal", "shape": "diamond", "direction": "up" },
+        null
+      ],
+      [
+        null,
+        { "kind": "normal", "shape": "circle", "direction": "down" },
+        null,
+        { "kind": "normal", "shape": "circle", "direction": "down" },
+        null
+      ],
+      [
+        null,
+        { "kind": "normal", "shape": "triangle", "direction": "left" },
+        { "kind": "normal", "shape": "diamond", "direction": "up" },
+        { "kind": "normal", "shape": "triangle", "direction": "right" },
+        null
+      ],
+      [null, null, null, null, null],
+      [null, null, null, null, null]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": { "kind": "bomb", "shape": "circle", "direction": "up" }
+      },
+      {
+        "kind": "piece",
+        "piece": { "kind": "normal", "shape": "diamond", "direction": "left" }
+      },
+      {
+        "kind": "piece",
+        "piece": { "kind": "normal", "shape": "triangle", "direction": "right" }
+      }
+    ],
+    "futurePieces": [
+      { "kind": "normal", "shape": "diamond", "direction": "down" }
+    ],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "moves": [{ "offerIndex": 0, "row": 1, "col": 2 }],
+  "expectations": {
+    "finalScore": 800,
+    "waveCount": 1,
+    "status": "in_progress",
+    "terminalReason": null,
+    "bonusGranted": 0,
+    "activations": [
+      { "waveIndex": 1, "kind": "bomb", "row": 1, "col": 2 }
+    ],
+    "notes": "Dart oracle 2026-12-08: unique cleared=8 → score 800. Cells [0,1][0,3][1,1][1,2][1,3][2,1][2,2][2,3]; blocked (0,2) excluded. Candidate until TS parity."
+  }
+}

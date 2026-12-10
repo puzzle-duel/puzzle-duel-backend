@@ -1,0 +1,91 @@
+{
+  "id": "INV-malformed-offer",
+  "rulesVersion": "core-001.v4",
+  "status": "review",
+  "description": "Offer with two pieces / bad kind fails.",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [
+      [
+        0,
+        0
+      ]
+    ],
+    "cells": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece"
+      },
+      {
+        "kind": "spent"
+      },
+      {
+        "kind": "nope"
+      }
+    ],
+    "futurePieces": [
+      {
+        "kind": "normal",
+        "shape": "diamond",
+        "direction": "down"
+      },
+      {
+        "kind": "normal",
+        "shape": "triangle",
+        "direction": "left"
+      }
+    ],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "expectations": {
+    "outcome": "parse_fail",
+    "codes": [
+      "malformedKind",
+      "malformedOfferSlot"
+    ]
+  }
+}

@@ -14,6 +14,8 @@ import {
   projectTournamentBoardPersonalBestIsolated,
   syncPracticePersonalRecords,
   upsertPersonalBestMax,
+  practiceRecordIdentityPolicy,
+  PRACTICE_DYNAMIC_FUN_GENERATOR_V1,
   PRACTICE_PROVENANCE,
   TOURNAMENT_PROVENANCE,
   TOURNAMENT_GENERATOR_VERSION,
@@ -228,6 +230,81 @@ describePg('player personal best PostgreSQL max-only upsert', async (t) => {
     assert.equal(rejected.ok, false);
     if (rejected.ok) return;
     assert.equal(rejected.error, 'MALFORMED_REQUEST');
+  });
+
+  await t.test('PZD-64 Dynamic Fun practice sync: staging policy, partition, partial rejection, idempotency', async () => {
+    const playerId = 'player-dfd-practice-sync';
+    await adminPool.query('DELETE FROM public.player_personal_best WHERE player_id = $1', [playerId]);
+    const staging = practiceRecordIdentityPolicy({ PZD_RUNTIME_PROFILE: 'staging' });
+    const legacy = {
+      difficulty: 'easy', score: 900, rulesVersion: 'core-001.v2', generatorVersion: 'gen-001.v1',
+      achievedAt: '2026-12-09T12:00:00.000Z', completionId: 'practice-easy-legacy', localRevision: 1,
+    };
+    const dfd = {
+      difficulty: 'easy', score: 1400, rulesVersion: 'core-001.v2',
+      generatorVersion: PRACTICE_DYNAMIC_FUN_GENERATOR_V1,
+      achievedAt: '2026-12-10T12:00:00.000Z', completionId: 'practice-easy-dfd', localRevision: 2,
+    };
+    const forged = {
+      difficulty: 'hard', score: 999999, rulesVersion: 'core-001.v3.dynamic-fun.v1',
+      generatorVersion: 'gen-001.tournament.dynamic-fun.v1',
+      achievedAt: '2026-12-10T12:00:00.000Z', completionId: 'forged', localRevision: 3,
+    };
+
+    // Default (production-equivalent) policy: Dynamic Fun is rejected per record, legacy still stored.
+    const legacyOnly = await syncPracticePersonalRecords(adminPool, playerId, { records: [legacy, dfd] });
+    assert.equal(legacyOnly.ok, true);
+    if (!legacyOnly.ok) return;
+    assert.deepEqual(legacyOnly.acknowledgements.map((a) => a.generatorVersion), ['gen-001.v1']);
+    assert.deepEqual(legacyOnly.rejections.map((r) => [r.generatorVersion, r.localRevision, r.reason]),
+      [[PRACTICE_DYNAMIC_FUN_GENERATOR_V1, 2, 'UNSUPPORTED_RECORD_IDENTITY']]);
+    const afterLegacy = await adminPool.query(
+      `SELECT generator_version FROM public.player_personal_best WHERE player_id=$1`, [playerId]);
+    assert.deepEqual(afterLegacy.rows.map((r) => r.generator_version), ['gen-001.v1']);
+
+    // Staging policy: Dynamic Fun stored in its own partition; forged tournament identity rejected.
+    const first = await syncPracticePersonalRecords(adminPool, playerId, { records: [dfd, forged] }, staging);
+    assert.equal(first.ok, true);
+    if (!first.ok) return;
+    assert.equal(first.acknowledgements.length, 1);
+    assert.equal(first.acknowledgements[0]!.generatorVersion, PRACTICE_DYNAMIC_FUN_GENERATOR_V1);
+    assert.equal(first.acknowledgements[0]!.remoteScore, 1400);
+    assert.equal(first.acknowledgements[0]!.improved, true);
+    assert.deepEqual(first.rejections.map((r) => r.completionId), ['forged']);
+    const easy = first.snapshot.records.filter((r) => r.source === 'practice' && r.difficulty === 'easy');
+    assert.deepEqual(
+      easy.map((r) => [r.generatorVersion, r.score]).sort(),
+      [['gen-001.v1', 900], [PRACTICE_DYNAMIC_FUN_GENERATOR_V1, 1400]].sort(),
+    );
+    assert.equal(first.snapshot.records.some((r) => r.source === 'tournament'), false);
+    assert.equal(first.snapshot.records.some((r) => r.difficulty === 'hard'), false);
+
+    // Duplicate submission is idempotent; lower score never lowers the stored maximum.
+    const again = await syncPracticePersonalRecords(adminPool, playerId, { records: [dfd] }, staging);
+    assert.equal(again.ok, true);
+    if (!again.ok) return;
+    assert.equal(again.acknowledgements[0]!.remoteScore, 1400);
+    assert.equal(again.acknowledgements[0]!.improved, false);
+    const lower = await syncPracticePersonalRecords(adminPool, playerId,
+      { records: [{ ...dfd, score: 10, completionId: 'lower', localRevision: 4 }] }, staging);
+    assert.equal(lower.ok, true);
+    if (!lower.ok) return;
+    assert.equal(lower.acknowledgements[0]!.remoteScore, 1400);
+    const rows = await adminPool.query(
+      `SELECT source, generator_version, score::text, provenance FROM public.player_personal_best
+       WHERE player_id=$1 ORDER BY generator_version`, [playerId]);
+    assert.deepEqual(rows.rows, [
+      { source: 'practice', generator_version: 'gen-001.practice-combo.dynamic-fun.v1', score: '1400', provenance: PRACTICE_PROVENANCE },
+      { source: 'practice', generator_version: 'gen-001.v1', score: '900', provenance: PRACTICE_PROVENANCE },
+    ]);
+
+    // Structural forgery still fails the whole batch (no partial write).
+    const structural = await syncPracticePersonalRecords(adminPool, playerId,
+      { records: [{ ...dfd, score: 5000, localRevision: 5 }, { ...legacy, source: 'tournament', localRevision: 6 }] }, staging);
+    assert.equal(structural.ok, false);
+    const unchanged = await adminPool.query(
+      `SELECT max(score)::text AS s FROM public.player_personal_best WHERE player_id=$1`, [playerId]);
+    assert.equal(unchanged.rows[0]!.s, '1400');
   });
 
   await t.test('concurrent higher and lower upserts retain the maximum', async () => {

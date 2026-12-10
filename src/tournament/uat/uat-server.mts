@@ -34,6 +34,7 @@ import { PostgresSameDeviceRecovery } from '../auth/postgres-same-device-recover
 import { PostgresUnanchoredWriterReclaim } from '../auth/unanchored-writer-reclaim.mts';
 import type { SessionAuthorizationGateway } from '../auth/session-authorization-gateway.mts';
 import { AtomicDailyClaimBootstrap } from '../claims/atomic-claim-bootstrap.mts';
+import type { RankedDynamicFunActivation } from '../ruleset/ranked-dynamic-fun-flag.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
 import { SystemUtcClock } from '../ingress/clock.mts';
 import { PostgresAdmissionJournal } from '../ingress/postgres-journal.mts';
@@ -112,6 +113,8 @@ export async function createUatHandler(pool: pg.Pool, options?: {
   readonly enableSameDeviceRecovery?: boolean;
   /** PZD-48 UAT-only switch; requires versioned migration 0012. */
   readonly enableUtcDailyManifests?: boolean;
+  /** PZD-64 1C: explicit activation for tests; defaults to the env-derived staging flag. */
+  readonly rankedDynamicFun?: RankedDynamicFunActivation;
   readonly sessionTtlMs?: number;
 }) {
   const keys = options?.publicKeyPem && options.privateKey
@@ -144,6 +147,7 @@ export async function createUatHandler(pool: pg.Pool, options?: {
   const claims = new AtomicDailyClaimBootstrap(pool, manifests, {
     anchorOriginalDevice: recoveryEnabled,
     enableUtcDailyManifests: dailyEnabled,
+    ...(options?.rankedDynamicFun ? { rankedDynamicFun: options.rankedDynamicFun } : {}),
   });
   const writers = new PostgresSeriesWriterStore(pool);
   const fence = new PostgresSeriesFenceStore(pool);

@@ -1,0 +1,125 @@
+{
+  "id": "ENG-06-lightning-obstacle",
+  "rulesVersion": "core-001.v4",
+  "status": "review",
+  "description": "Lightning H axis clears until obstacle; blocked cell preserved.",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [
+      [
+        2,
+        2
+      ]
+    ],
+    "cells": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "down"
+        },
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "down"
+        },
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "left"
+        },
+        null,
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "right"
+        },
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "lightning",
+          "shape": "circle",
+          "direction": "left",
+          "axis": "horizontal"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "up"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "up"
+        }
+      }
+    ],
+    "futurePieces": [],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "moves": [
+    {
+      "offerIndex": 0,
+      "row": 1,
+      "col": 2
+    }
+  ],
+  "expectations": {
+    "outcome": "applied",
+    "activations": [
+      "lightning"
+    ],
+    "blockedPreserved": [
+      [
+        2,
+        2
+      ]
+    ],
+    "status": "in_progress"
+  }
+}

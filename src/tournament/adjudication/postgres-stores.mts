@@ -19,6 +19,13 @@ import type {
   TrustedChallengeBinding,
   TrustedChallengeStore,
 } from './trusted-challenge.mts';
+import { bindingInitialJson } from './trusted-challenge.mts';
+import {
+  LEGACY_RANKED_RULES,
+  parseRankedInitial,
+  rankedToJson,
+  requireRankedRulesVersion,
+} from '../ruleset/ranked-ruleset.mts';
 
 export const TRUSTED_GAMEPLAY_DDL = `
 CREATE TABLE IF NOT EXISTS trusted_challenge_binding (
@@ -113,7 +120,7 @@ export class PostgresTrustedChallengeStore implements TrustedChallengeStore {
         binding.generatorVersion,
         binding.contentVersion,
         binding.initialStateDigest,
-        JSON.stringify(binding.initialState),
+        JSON.stringify(bindingInitialJson(binding)),
         binding.assignedAt.getTime(),
       ],
     );
@@ -262,7 +269,7 @@ export class PostgresAuthoritativeSnapshotStore implements AuthoritativeSnapshot
         snapshot.status,
         snapshot.terminalReason,
         // Wire form keeps blocked cells as [row, column]. The live object uses {row, column}.
-        JSON.stringify(stateToJson(snapshot.state)),
+        JSON.stringify(snapshot.rankedStateJson ?? stateToJson(snapshot.state)),
         snapshot.ledgerAdmissionSeq,
         snapshot.writerGeneration,
         snapshot.producedByAdmissionId,
@@ -276,6 +283,23 @@ function mapChallenge(row: Record<string, unknown>): TrustedChallengeBinding {
     typeof row.initial_state_json === 'string'
       ? JSON.parse(row.initial_state_json)
       : row.initial_state_json;
+  const rules = requireRankedRulesVersion(String(row.rules_version));
+  if (rules !== LEGACY_RANKED_RULES) {
+    const ranked = parseRankedInitial(rules, stateJson);
+    return {
+      seriesKey: String(row.series_key),
+      playerId: String(row.player_id),
+      subgameOrdinal: Number(row.subgame_ordinal),
+      challengeId: String(row.challenge_id),
+      rulesVersion: rules,
+      generatorVersion: String(row.generator_version),
+      contentVersion: String(row.content_version),
+      initialStateDigest: String(row.initial_state_digest),
+      initialState: ranked.board,
+      rankedInitialJson: rankedToJson(ranked),
+      assignedAt: new Date(Number(row.assigned_at_ms)),
+    };
+  }
   return {
     seriesKey: String(row.series_key),
     playerId: String(row.player_id),
@@ -313,7 +337,7 @@ function mapLedger(row: Record<string, unknown>): AcceptedMoveLedgerEntry {
     scoreAfter: Number(row.score_after),
     stateHashBefore: String(row.state_hash_before),
     stateHashAfter: String(row.state_hash_after),
-    rulesVersion: 'core-001.v3',
+    rulesVersion: requireRankedRulesVersion(String(row.rules_version)),
     trustedReceivedAt: new Date(Number(row.trusted_received_at_ms)),
     terminalAfter: Boolean(row.terminal_after),
     terminalReason: row.terminal_reason == null ? null : String(row.terminal_reason),
@@ -323,6 +347,10 @@ function mapLedger(row: Record<string, unknown>): AcceptedMoveLedgerEntry {
 function mapSnapshot(row: Record<string, unknown>): AuthoritativeGameSnapshot {
   const stateJson =
     typeof row.state_json === 'string' ? JSON.parse(row.state_json) : row.state_json;
+  const envelope =
+    stateJson && typeof stateJson === 'object' && 'contract' in stateJson
+      ? (stateJson as Record<string, unknown>)
+      : null;
   return {
     seriesKey: String(row.series_key),
     playerId: String(row.player_id),
@@ -334,7 +362,8 @@ function mapSnapshot(row: Record<string, unknown>): AuthoritativeGameSnapshot {
     score: Number(row.score),
     status: String(row.status) as 'in_progress' | 'ended',
     terminalReason: row.terminal_reason == null ? null : String(row.terminal_reason),
-    state: stateJson as GameState,
+    state: (envelope ? envelope.board : stateJson) as GameState,
+    ...(envelope ? { rankedStateJson: envelope } : {}),
     ledgerAdmissionSeq: Number(row.ledger_admission_seq),
     writerGeneration: Number(row.writer_generation),
     producedByAdmissionId:
