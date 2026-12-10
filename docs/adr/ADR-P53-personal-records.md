@@ -40,6 +40,16 @@ The All segment compares numeric scores for personal profile display
 PZD-20 formula; terminal semantics differ between v2 and v3 (ADR-E01).
 Competitive leaderboards and badge grants are unaffected.
 
+### PZD-64 Phase 1C addendum — Dynamic Fun Practice identity (2026-12-10)
+
+Owner-directed remediation (see `docs/engine/PZD-64-PHASE-1C-PRACTICE-RECORD-SYNC.md`):
+Practice sync accepts a closed allowlist — legacy `gen-001.v1` (`core-001.v1/v2/v3`)
+always, and `core-001.v2` + `gen-001.practice-combo.dynamic-fun.v1` only under the
+server-derived staging policy. Unsupported well-formed identities are returned
+per record in `rejections[]` (`UNSUPPORTED_RECORD_IDENTITY`); structural errors
+remain whole-batch 400. Same table and PK (no migration); records are never
+relabelled; Practice is never a Tournament source; badge semantics unchanged.
+
 ### Tournament authority boundary
 
 Canonical individual board scores: immutable `tournament_verified_subgame_score`

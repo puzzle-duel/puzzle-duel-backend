@@ -17,6 +17,7 @@ import { explicitTestRankedHttpGateConfig } from '../../src/tournament/auth/rank
 import { GUEST_AUDIENCE, GUEST_ISSUER } from '../../src/staging/staging-access-token.mts';
 import { isStagingRankedRoute } from '../../src/staging/staging-server.mts';
 import { diagnosticRoute } from '../../src/diagnostics/http-correlation.mts';
+import { practiceRecordIdentityPolicy } from '../../src/tournament/results/player-personal-records.mts';
 
 const databaseUrl = process.env.PZD_TEST_DATABASE_URL;
 const describePg = databaseUrl ? test : test.skip;
@@ -183,6 +184,7 @@ describePg('staging ingress personal-records forwarding', async (t) => {
     pool,
     rankedHttpGate: explicitTestRankedHttpGateConfig(),
     actualRuntimeEnv: { NODE_ENV: 'test' } as NodeJS.ProcessEnv,
+    practiceRecordPolicy: practiceRecordIdentityPolicy({ PZD_RUNTIME_PROFILE: 'staging' }),
     gameplayForSession: () => {
       throw new Error('gameplay_not_used');
     },
@@ -284,6 +286,40 @@ describePg('staging ingress personal-records forwarding', async (t) => {
     assert.equal(body.schemaReady, true);
     assert.ok(Array.isArray(body.acknowledgements));
     assert.equal((body.acknowledgements as unknown[]).length, 1);
+  });
+
+  await t.test('PZD-64 Dynamic Fun Practice sync is accepted; forged identity rejected per record', async () => {
+    const res = await fetch(`${base}/v1/profile/me/personal-records/practice/sync`, {
+      method: 'POST',
+      headers: { authorization: verifiedBearer(), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        records: [
+          {
+            difficulty: 'medium', score: 2100, rulesVersion: 'core-001.v2',
+            generatorVersion: 'gen-001.practice-combo.dynamic-fun.v1',
+            achievedAt: '2026-12-10T00:00:00.000Z', completionId: 'ingress-dfd-1', localRevision: 7,
+          },
+          {
+            difficulty: 'hard', score: 99999, rulesVersion: 'core-001.v3.dynamic-fun.v1',
+            generatorVersion: 'gen-001.tournament.dynamic-fun.v1',
+            achievedAt: '2026-12-10T00:00:00.000Z', completionId: 'ingress-forged', localRevision: 8,
+          },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json() as {
+      acknowledgements: Array<{ generatorVersion: string; remoteScore: number; localRevision: number }>;
+      rejections: Array<{ completionId: string; reason: string }>;
+      records: Array<{ source: string; difficulty: string; generatorVersion: string; score: number }>;
+    };
+    assert.deepEqual(body.acknowledgements.map((a) => [a.generatorVersion, a.remoteScore, a.localRevision]),
+      [['gen-001.practice-combo.dynamic-fun.v1', 2100, 7]]);
+    assert.deepEqual(body.rejections.map((r) => [r.completionId, r.reason]),
+      [['ingress-forged', 'UNSUPPORTED_RECORD_IDENTITY']]);
+    assert.ok(body.records.some((r) => r.source === 'practice' && r.difficulty === 'medium'
+      && r.generatorVersion === 'gen-001.practice-combo.dynamic-fun.v1' && r.score === 2100));
+    assert.equal(body.records.some((r) => r.difficulty === 'hard'), false);
   });
 
   await t.test('missing authentication returns 401 through ingress', async () => {

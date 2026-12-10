@@ -39,6 +39,7 @@ import { loadPlayerBadgeCollection } from '../results/player-badges.mts';
 import {
   loadPersonalRecordsSnapshot,
   syncPracticePersonalRecords,
+  type PracticeRecordIdentityPolicy,
 } from '../results/player-personal-records.mts';
 import { recordPracticeCompletionsAndEvaluate } from '../badges/badge-evaluators.mts';
 import {
@@ -228,6 +229,8 @@ export interface TournamentHttpDeps {
   rankings?: F2CRankingService;
   /** Server HMAC key. Never read from the request. */
   provenanceKey?: string;
+  /** Accepted Practice record identities; absent = legacy `gen-001.v1` only. */
+  practiceRecordPolicy?: PracticeRecordIdentityPolicy;
   /** Staging-only durable persistence hook for validated diagnostic events. */
   diagnosticReportPersist?: (reportId: string, events: readonly unknown[]) => void;
   /**
@@ -396,6 +399,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             deps.pool,
             account.playerId,
             payload,
+            deps.practiceRecordPolicy,
           );
           if (!result.ok) {
             send(res, result.status, { error: result.error });
@@ -405,6 +409,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             records: result.snapshot.records,
             schemaReady: result.snapshot.schemaReady,
             acknowledgements: result.acknowledgements,
+            rejections: result.rejections,
           });
           return;
         }

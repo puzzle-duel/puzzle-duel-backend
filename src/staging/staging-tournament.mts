@@ -21,6 +21,7 @@ import { assertMigrationStartupReady } from '../tournament/migrations/f2-migrato
 import { F2BPublicationService } from '../tournament/results/f2b-publication.mts';
 import { F2CRankingService } from '../tournament/results/f2c-rankings.mts';
 import { loadUatManifest } from '../tournament/uat/uat-manifest.mts';
+import { practiceRecordIdentityPolicy } from '../tournament/results/player-personal-records.mts';
 import { GUEST_ISSUER, GUEST_AUDIENCE } from './guest-auth-service.mts';
 
 /**
@@ -123,6 +124,7 @@ export async function createStagingTournamentHandler(
     ...(recovery ? { sameDeviceRecovery: recovery } : {}),
     unanchoredWriterReclaim,
     rankings: new F2CRankingService(pool, { provenanceKey }),
+    practiceRecordPolicy: practiceRecordIdentityPolicy(),
     rankedHttpGate: { runtimeProfile: 'staging', enableFlag: 'true' },
     gameplayForSession: (gateway) => new TrustedGameplayService({
       journal, fence,

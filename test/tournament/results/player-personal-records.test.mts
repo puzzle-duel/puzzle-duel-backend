@@ -9,6 +9,10 @@ import {
   isFatalPersonalBestProjectionError,
   isIsolatablePersonalBestProjectionError,
   parsePracticeSyncBody,
+  isSupportedPracticeRecordIdentity,
+  practiceRecordIdentityPolicy,
+  LEGACY_PRACTICE_RECORD_POLICY,
+  PRACTICE_DYNAMIC_FUN_GENERATOR_V1,
   PRACTICE_PROVENANCE,
 } from '../../../src/tournament/results/player-personal-records.mts';
 
@@ -103,7 +107,11 @@ test('practice sync rejects invalid score, difficulty, and unsupported versions'
   };
   assert.equal(parsePracticeSyncBody({ records: [{ ...base, score: -1 }] }), null);
   assert.equal(parsePracticeSyncBody({ records: [{ ...base, difficulty: 'EASY' }] }), null);
-  assert.equal(parsePracticeSyncBody({ records: [{ ...base, rulesVersion: 'core-999' }] }), null);
+  assert.equal(parsePracticeSyncBody({ records: [{ ...base, rulesVersion: 'CORE 999' }] }), null);
+  assert.equal(parsePracticeSyncBody({ records: [{ ...base, rulesVersion: '' }] }), null);
+  assert.equal(parsePracticeSyncBody({ records: [{ ...base, generatorVersion: '' }] }), null);
+  assert.equal(parsePracticeSyncBody({ records: [{ ...base, generatorVersion: 'g'.repeat(65) }] }), null);
+  assert.equal(parsePracticeSyncBody({ records: [{ ...base, generatorVersion: 'gen/../x' }] }), null);
   assert.equal(parsePracticeSyncBody({ records: [] }), null);
   assert.equal(parsePracticeSyncBody({ records: Array.from({ length: 17 }, (_, i) => ({
     ...base,
@@ -171,4 +179,63 @@ test('projection error classification isolates check violations but not connecti
     isFatalPersonalBestProjectionError(new Error('Connection terminated unexpectedly')),
     true,
   );
+});
+
+test('PZD-64 practice identity policy: Dynamic Fun is staging-only and never production', () => {
+  assert.equal(practiceRecordIdentityPolicy({ PZD_RUNTIME_PROFILE: 'staging' }).dynamicFunPractice, true);
+  assert.equal(
+    practiceRecordIdentityPolicy({ PZD_RUNTIME_PROFILE: 'staging', NODE_ENV: 'production' }).dynamicFunPractice,
+    false,
+  );
+  assert.equal(
+    practiceRecordIdentityPolicy({ PZD_RUNTIME_PROFILE: 'staging', NODE_ENV: 'prod' }).dynamicFunPractice,
+    false,
+  );
+  assert.equal(practiceRecordIdentityPolicy({ PZD_RUNTIME_PROFILE: 'production' }).dynamicFunPractice, false);
+  assert.equal(practiceRecordIdentityPolicy({}).dynamicFunPractice, false);
+});
+
+test('PZD-64 practice identity allowlist is closed and rules-bound', () => {
+  const staging = practiceRecordIdentityPolicy({ PZD_RUNTIME_PROFILE: 'staging' });
+  for (const rules of ['core-001.v1', 'core-001.v2', 'core-001.v3']) {
+    assert.equal(isSupportedPracticeRecordIdentity(rules, 'gen-001.v1', LEGACY_PRACTICE_RECORD_POLICY), true);
+    assert.equal(isSupportedPracticeRecordIdentity(rules, 'gen-001.v1', staging), true);
+  }
+  assert.equal(isSupportedPracticeRecordIdentity('core-001.v2', PRACTICE_DYNAMIC_FUN_GENERATOR_V1, staging), true);
+  assert.equal(
+    isSupportedPracticeRecordIdentity('core-001.v2', PRACTICE_DYNAMIC_FUN_GENERATOR_V1, LEGACY_PRACTICE_RECORD_POLICY),
+    false,
+  );
+  // Rules/generator pairing is fixed; tournament and other Practice candidates are never accepted.
+  for (const [rules, generator] of [
+    ['core-001.v3', PRACTICE_DYNAMIC_FUN_GENERATOR_V1],
+    ['core-001.v3.dynamic-fun.v1', PRACTICE_DYNAMIC_FUN_GENERATOR_V1],
+    ['core-001.v3.dynamic-fun.v1', 'gen-001.tournament.dynamic-fun.v1'],
+    ['core-001.v2', 'gen-001.tournament.dynamic-fun.v1'],
+    ['core-001.v2', 'gen-001.practice-combo.v1'],
+    ['core-001.v2', 'gen-001.practice-combo.adaptive.v1'],
+    ['core-001.v2', 'gen-001.practice-combo.adaptive-dense.v1'],
+    ['core-001.v4', 'gen-001.v1'],
+    ['core-999', 'gen-001.v1'],
+  ] as const) {
+    assert.equal(isSupportedPracticeRecordIdentity(rules, generator, staging), false, `${rules}|${generator}`);
+  }
+});
+
+test('PZD-64 parse keeps legacy and Dynamic Fun of one difficulty as distinct identities', () => {
+  const base = {
+    difficulty: 'easy',
+    score: 100,
+    rulesVersion: 'core-001.v2',
+    achievedAt: '2026-12-10T10:00:00.000Z',
+    completionId: 'x',
+  };
+  const parsed = parsePracticeSyncBody({
+    records: [
+      { ...base, generatorVersion: 'gen-001.v1', localRevision: 1 },
+      { ...base, generatorVersion: PRACTICE_DYNAMIC_FUN_GENERATOR_V1, localRevision: 2, score: 1400 },
+    ],
+  });
+  assert.ok(parsed);
+  assert.equal(parsed!.length, 2);
 });
