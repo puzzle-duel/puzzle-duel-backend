@@ -16,6 +16,7 @@ import { publishCelestialManifest, loadCelestialPlan, encodeCelestialRows, decod
 import { bindTrustedChallenge } from '../../../src/tournament/adjudication/trusted-challenge.mts';
 import { PostgresTrustedChallengeStore, PostgresAuthoritativeSnapshotStore, PostgresAcceptedMoveLedger } from '../../../src/tournament/adjudication/postgres-stores.mts';
 import { PostgresTrustedUnitOfWork, type AdjudicateMoveInput } from '../../../src/tournament/adjudication/postgres-uow.mts';
+import { loadCelestialPublicBoard } from '../../../src/tournament/adjudication/celestial-public-board.mts';
 import { loadBoundCelestialEngine } from '../../../src/tournament/adjudication/celestial-plan-binding.mts';
 import { replayRanked } from '../../../src/tournament/ruleset/ranked-ruleset.mts';
 import { clientSupportsRankedRules } from '../../../src/tournament/claims/atomic-claim-bootstrap.mts';
@@ -333,6 +334,13 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       assert.deepEqual(presentation,resultB.result.celestialPresentation);
       assert.equal(presentation.snapshot.preview.length,4);
       assert.equal(presentation.snapshot.cursor,presentation.comboCount);
+      const readArgs = {seriesKey:a.seriesKey,playerId:a.playerId,ordinal:1,
+        expectedRevision:resultA.result.boardRevision,expectedHash:resultA.result.stateHash};
+      assert.deepEqual(await loadCelestialPublicBoard(pool,readArgs),presentation.snapshot);
+      await assert.rejects(loadCelestialPublicBoard(pool,{...readArgs,playerId:b.playerId}));
+      await assert.rejects(loadCelestialPublicBoard(pool,{...readArgs,expectedHash:'0'.repeat(64)}));
+      await assert.rejects(loadCelestialPublicBoard(pool,{...readArgs,expectedRevision:0}));
+
       const serialized = JSON.stringify(presentation);
       for (const privateField of ['"supply"', '"remainingPool"', '"sessionSeed"', '"futurePieces"', '"row_payload"', '"rows"']) {
         assert.ok(!serialized.includes(privateField), privateField);
@@ -374,6 +382,12 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       assert.equal(lateRetry.decision,'apply');
       if (lateRetry.decision !== 'apply') throw new Error('late retry failed');
       assert.deepEqual(lateRetry.result,resultA.result);
+      await assert.rejects(loadCelestialPublicBoard(pool,readArgs));
+      const latestPublic = await loadCelestialPublicBoard(pool,{
+        ...readArgs,expectedRevision:continued.result.boardRevision,expectedHash:continued.result.stateHash,
+      });
+      assert.deepEqual(latestPublic,continued.result.celestialPresentation!.snapshot);
+
       assert.equal((await snapshots.get(a.seriesKey,a.playerId,1))?.stateHash,continued.result.stateHash);
       const finalHistory = await ledger.list(a.seriesKey,a.playerId,1);
       assert.equal(finalHistory.length,2);
