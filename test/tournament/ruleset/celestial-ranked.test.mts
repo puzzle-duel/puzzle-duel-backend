@@ -6,7 +6,7 @@ import {
   type PrivateCelestialRowPlan,
 } from '../../../src/engine/dynamic-fun/celestial-row-plan.mts';
 import {
-  bindCelestialRankedEngine, celestialRankedStateHash, CELESTIAL_RANKED_BALANCE,
+  bindCelestialRankedEngine, celestialRankedStateHash, celestialRankedStateToJson, CELESTIAL_RANKED_BALANCE,
   type CelestialDifficulty,
 } from '../../../src/engine/dynamic-fun/celestial-ranked.mts';
 
@@ -69,6 +69,15 @@ for (const difficulty of ['easy', 'medium', 'hard'] as const satisfies readonly 
     }
     const replay = engine.replay(42, moves);
     assert.equal(replay.stateHash, celestialRankedStateHash(state));
+    const pinned = JSON.parse(JSON.stringify(celestialRankedStateToJson(other)));
+    const restored = engine.restore(JSON.parse(JSON.stringify(celestialRankedStateToJson(state))));
+    assert.equal(celestialRankedStateHash(restored), replay.stateHash);
+    assert.equal(engine.replayPinned(pinned, moves).stateHash, replay.stateHash);
+    assert.throws(() => engine.restore({ ...pinned, cursor: 1 }, true));
+    assert.throws(() => engine.restore({ ...pinned, rowPlanDigest: '0'.repeat(64) }, true));
+    assert.throws(() => engine.restore({ ...pinned, supply: { ...pinned.supply, generatedCount: 99 } }, true));
+    assert.throws(() => engine.restore({ ...pinned, futureRows: [] }, true));
+
     assert.deepEqual(engine.publicSnapshot(replay.state), engine.publicSnapshot(state));
     const invalid = engine.apply(state, { offerIndex: 0, tap: { row: -1, column: 0 } });
     assert.equal(invalid.state, state);
