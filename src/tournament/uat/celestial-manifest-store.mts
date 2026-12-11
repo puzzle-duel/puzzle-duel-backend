@@ -156,7 +156,8 @@ export async function loadCelestialPlan(
     version: CELESTIAL_PRIVATE_ROW_PLAN_VERSION, manifestId: row.manifest_id,
     ordinal, boardSize: row.board_size, moveLimit: row.move_limit,
   });
-  bindCelestialRankedEngine(plan, String(initial.rowPlanDigest), difficulty);
+  const engine = bindCelestialRankedEngine(plan, String(initial.rowPlanDigest), difficulty);
+  engine.restore(initial, true);
   return plan;
 }
 
