@@ -27,12 +27,19 @@ import {
   type DynamicFunState,
 } from '../../engine/dynamic-fun/ranked.mts';
 
+import {
+  CELESTIAL_RANKED_RULES, parseCelestialRankedState, celestialRankedStateHash,
+  celestialRankedStateToJson, type CelestialRankedState,
+  type BoundCelestialRankedEngine, type CelestialRankedEvent,
+} from '../../engine/dynamic-fun/celestial-ranked.mts';
+
+export const CELESTIAL_FLOW_RANKED_RULES = CELESTIAL_RANKED_RULES;
 export const LEGACY_RANKED_RULES = 'core-001.v3' as const;
 export const DYNAMIC_FUN_RANKED_RULES = DYNAMIC_FUN_RULES_V1;
-export type RankedRulesVersion = typeof LEGACY_RANKED_RULES | typeof DYNAMIC_FUN_RANKED_RULES;
+export type RankedRulesVersion = typeof LEGACY_RANKED_RULES | typeof DYNAMIC_FUN_RANKED_RULES | typeof CELESTIAL_FLOW_RANKED_RULES;
 
 export function isRankedRulesVersion(value: unknown): value is RankedRulesVersion {
-  return value === LEGACY_RANKED_RULES || value === DYNAMIC_FUN_RANKED_RULES;
+  return value === LEGACY_RANKED_RULES || value === DYNAMIC_FUN_RANKED_RULES || value === CELESTIAL_FLOW_RANKED_RULES;
 }
 
 /** Explicit rules column value, never inferred from client input. */
@@ -47,6 +54,9 @@ export function rulesOfManifestState(raw: unknown): RankedRulesVersion {
     if ((raw as { contract?: unknown }).contract === DYNAMIC_FUN_RANKED_RULES) {
       return DYNAMIC_FUN_RANKED_RULES;
     }
+    if ((raw as { contract?: unknown }).contract === CELESTIAL_FLOW_RANKED_RULES) {
+      return CELESTIAL_FLOW_RANKED_RULES;
+    }
     throw new Error('RULES_VERSION_UNSUPPORTED');
   }
   return LEGACY_RANKED_RULES;
@@ -58,6 +68,7 @@ export type RankedRuntime = Readonly<{
   board: GameState;
   /** Present only for the Dynamic Fun ruleset. */
   dynamicFun: DynamicFunState | null;
+  celestial?: CelestialRankedState;
 }>;
 
 function legacy(board: GameState): RankedRuntime {
@@ -68,22 +79,30 @@ function dynamic(state: DynamicFunState): RankedRuntime {
   return Object.freeze({ rulesVersion: DYNAMIC_FUN_RANKED_RULES, board: state.board, dynamicFun: state });
 }
 
+function celestial(state: CelestialRankedState): RankedRuntime {
+  return Object.freeze({ rulesVersion: CELESTIAL_FLOW_RANKED_RULES, board: state.board, dynamicFun: null, celestial: state });
+}
+
 export function parseRankedInitial(rules: RankedRulesVersion, raw: unknown): RankedRuntime {
   if (rules === LEGACY_RANKED_RULES) return legacy(parseInitialGameState(raw));
+  if (rules === CELESTIAL_FLOW_RANKED_RULES) return celestial(parseCelestialRankedState(raw, true));
   return dynamic(parseDynamicFunState(raw, { initial: true }));
 }
 
 export function parseRankedState(rules: RankedRulesVersion, raw: unknown): RankedRuntime {
   if (rules === LEGACY_RANKED_RULES) return legacy(parseGameState(raw));
+  if (rules === CELESTIAL_FLOW_RANKED_RULES) return celestial(parseCelestialRankedState(raw));
   return dynamic(parseDynamicFunState(raw));
 }
 
 /** Persisted / wire JSON (legacy = v3 GameState JSON; DFD = envelope). */
 export function rankedToJson(state: RankedRuntime): Record<string, unknown> {
+  if (state.celestial) return celestialRankedStateToJson(state.celestial);
   return state.dynamicFun ? dynamicFunStateToJson(state.dynamicFun) : stateToJson(state.board);
 }
 
 export function rankedHash(state: RankedRuntime): string {
+  if (state.celestial) return celestialRankedStateHash(state.celestial);
   return state.dynamicFun ? dynamicFunStateHash(state.dynamicFun) : stateHashV3(state.board);
 }
 
@@ -94,10 +113,21 @@ export type RankedApply =
       next: RankedRuntime;
       /** Authoritative presentation trace (DFD only). */
       trace: DynamicFunMoveTrace | null;
+      celestialEvents?: readonly CelestialRankedEvent[];
+      celestialComboCount?: number;
     }>
   | Readonly<{ kind: 'rejected' | 'unsafe' }>;
 
-export function applyRankedMove(state: RankedRuntime, move: Move): RankedApply {
+export function applyRankedMove(state: RankedRuntime, move: Move, engine?: BoundCelestialRankedEngine): RankedApply {
+  if (state.rulesVersion === CELESTIAL_FLOW_RANKED_RULES) {
+    if (!engine || !state.celestial) return { kind: 'unsafe' };
+    try {
+      const outcome = engine.apply(engine.restore(celestialRankedStateToJson(state.celestial)), move);
+      if (outcome.result.kind !== 'applied') return { kind: outcome.result.kind };
+      return { kind: 'applied', applied: outcome.result, next: celestial(outcome.state),
+        trace: null, celestialEvents: outcome.events, celestialComboCount: outcome.comboCount };
+    } catch { return { kind: 'unsafe' }; }
+  }
   if (state.dynamicFun === null) {
     const r = applyMove(state.board, move);
     if (r.kind !== 'applied') return { kind: r.kind };
@@ -128,7 +158,9 @@ export function replayRanked(
   rules: RankedRulesVersion,
   initialRaw: unknown,
   moves: readonly Move[],
+  engine?: BoundCelestialRankedEngine,
 ): RankedReplay {
+  if (rules === CELESTIAL_FLOW_RANKED_RULES && !engine) return { ok: false };
   if (rules === LEGACY_RANKED_RULES) {
     const r = replayCore001V3({
       initialState: initialRaw,
@@ -146,7 +178,8 @@ export function replayRanked(
   }
   let state: RankedRuntime;
   try {
-    state = parseRankedInitial(rules, initialRaw);
+    state = rules === CELESTIAL_FLOW_RANKED_RULES && engine
+      ? celestial(engine.restore(initialRaw, true)) : parseRankedInitial(rules, initialRaw);
   } catch {
     return { ok: false };
   }
@@ -155,7 +188,7 @@ export function replayRanked(
   let before = rankedHash(state);
   for (const move of moves) {
     if (state.board.status !== 'in_progress') return { ok: false };
-    const r = applyRankedMove(state, move);
+    const r = applyRankedMove(state, move, engine);
     if (r.kind !== 'applied') return { ok: false };
     const after = rankedHash(r.next);
     steps.push({ applied: r.applied, beforeHash: before, afterHash: after });
