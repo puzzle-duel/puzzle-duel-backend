@@ -242,6 +242,7 @@ export const REQUIRED_SECURITY_TRIGGERS = [
   'trg_pzd_schema_migration_immutable',
   'trg_admission_receipt_immutable',
   'trg_pzd_utc_daily_manifest_immutable',
+  'trg_pzd_celestial_row_plan_immutable',
 ] as const;
 
 /**
