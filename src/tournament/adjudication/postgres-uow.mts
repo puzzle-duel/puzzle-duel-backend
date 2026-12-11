@@ -14,6 +14,8 @@
 import type pg from 'pg';
 import type { Move } from '../../engine/core001v3/index.mts';
 import { prepareRankedMove } from './ranked-move-core.mts';
+import { loadBoundCelestialEngine } from './celestial-plan-binding.mts';
+import { CELESTIAL_FLOW_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import type {
   F2BPublishInput,
@@ -314,11 +316,16 @@ export class PostgresTrustedUnitOfWork {
         input.playerId,
         input.subgameOrdinal,
       );
+      // Resolve the shared plan only after authorization, writer/revision checks
+      // and under the existing locked transaction. A failed load cannot consume rows.
+      const celestialEngine = challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES
+        ? await loadBoundCelestialEngine(client, challenge) : undefined;
       const prepared = prepareRankedMove({
         challenge,
         history,
         snapshot: snap,
         move: engineMove,
+        ...(celestialEngine ? { celestialEngine } : {}),
       });
       if (!prepared.ok) {
         if (prepared.reason === 'MOVE_REJECTED' || prepared.reason === 'MOVE_UNSAFE') {
