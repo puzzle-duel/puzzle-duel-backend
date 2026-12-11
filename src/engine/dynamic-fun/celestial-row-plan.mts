@@ -2,7 +2,7 @@
  * Pure primitive only: not yet a ranked manifest or adjudication contract.
  * Mirrors Dart celestial_flow_transport.dart without any account/time RNG.
  */
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { Pcg32, type Piece, type Shape, type Direction } from '../../generator.mts';
 import { canonicalJsonV3, sha256HexOfUtf8 } from '../core001v3/index.mts';
 
@@ -77,6 +77,64 @@ export function celestialRankedRowPlanDigest(plan: CelestialRankedRowPlan): stri
 
 /** Cursor counts consumed rows, not the next replenishment index. */
 export function celestialRankedPreviewAt(plan: CelestialRankedRowPlan, cursor: number): readonly CelestialRow[] {
+  if (!Number.isSafeInteger(cursor) || cursor < 0 ||
+      cursor > plan.rows.length - CELESTIAL_QUEUE_DEPTH) {
+    throw new RangeError('row plan cursor');
+  }
+  return Object.freeze(plan.rows.slice(cursor, cursor + CELESTIAL_QUEUE_DEPTH));
+}
+
+/** The public v1 parity generator is NOT a confidential ranked supply.
+ * Live candidates use this separately versioned private derivation. The
+ * 256-bit key is never serialized. Each row has an independent HMAC input.
+ */
+export const CELESTIAL_PRIVATE_ROW_PLAN_VERSION = 'celestial-flow.row-plan.private.v1' as const;
+export type PrivateCelestialRowPlan = Readonly<{
+  version: typeof CELESTIAL_PRIVATE_ROW_PLAN_VERSION;
+  manifestId: string;
+  ordinal: number;
+  boardSize: number;
+  moveLimit: number;
+  rows: readonly CelestialRow[];
+}>;
+
+export function generatePrivateCelestialRowPlan(
+  secret: Uint8Array,
+  manifestId: string,
+  ordinal: number,
+  boardSize: number,
+  moveLimit: number,
+): PrivateCelestialRowPlan {
+  if (secret.byteLength < 32 || !manifestId || !Number.isSafeInteger(ordinal) ||
+      ordinal < 1 || ordinal > 6 || !Number.isInteger(boardSize) ||
+      boardSize < 5 || boardSize > 7) {
+    throw new RangeError('invalid private plan input');
+  }
+  const capacity = celestialRankedRowCapacity(moveLimit);
+  const rows = Array.from({ length: capacity }, (_, index) => {
+    const seed = createHmac('sha256', secret)
+      .update(canonicalJsonV3({
+        domain: CELESTIAL_PRIVATE_ROW_PLAN_VERSION,
+        manifestId, ordinal, boardSize, moveLimit, index,
+      }))
+      .digest().readUInt32BE(0);
+    return generateCelestialFlowRow(seed, index, boardSize);
+  });
+  return Object.freeze({
+    version: CELESTIAL_PRIVATE_ROW_PLAN_VERSION,
+    manifestId, ordinal, boardSize, moveLimit,
+    rows: Object.freeze(rows),
+  });
+}
+
+export function privateCelestialPlanDigest(plan: PrivateCelestialRowPlan): string {
+  return sha256HexOfUtf8(canonicalJsonV3(plan));
+}
+
+export function privateCelestialPreviewAt(
+  plan: PrivateCelestialRowPlan,
+  cursor: number,
+): readonly CelestialRow[] {
   if (!Number.isSafeInteger(cursor) || cursor < 0 ||
       cursor > plan.rows.length - CELESTIAL_QUEUE_DEPTH) {
     throw new RangeError('row plan cursor');
