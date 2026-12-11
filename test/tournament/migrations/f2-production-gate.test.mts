@@ -310,7 +310,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       async function admit(binding: typeof a, move: AdjudicateMoveInput['move'], seq: number): Promise<AdjudicateMoveInput> {
         const admissionId = randomUUID();
         await pool.query(
-          "INSERT INTO command_admission_journal (admission_id,series_key,player_id,command_type,idempotency_key,payload_hash,trusted_received_at_ms,db_trusted_received_at_ms,admission_seq,expected_board_revision,writer_generation) VALUES ($1,$2,$3,'move',$1::text,$4,$5,$5,$6,$7,$8)",
+          "INSERT INTO command_admission_journal (admission_id,series_key,player_id,command_type,idempotency_key,payload_hash,trusted_received_at_ms,db_trusted_received_at_ms,admission_seq,expected_board_revision,writer_generation) VALUES ($1,$2,$3,'move',$1::uuid::text,$4,$5,$5,$6,$7,$8)",
           [admissionId,binding.seriesKey,binding.playerId,'a'.repeat(64),now,seq,move.expectedBoardRevision,move.writerGeneration]);
         return { seriesKey: binding.seriesKey, playerId: binding.playerId, subgameOrdinal: 1,
           admissionId, admissionSeq: seq, trustedReceivedAt: assignedAt, move };
@@ -351,6 +351,36 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       assert.equal(replay.ok,true);
       if (replay.ok) assert.equal(replay.stateHash,resultA.result.stateHash);
       assert.deepEqual(replayRanked(a.rulesVersion,a.rankedInitialJson,history.map(entry=>entry.move)),{ok:false});
+      // Continue from the persisted checkpoint, then retry the old admission.
+      const checkpoint = (await snapshots.get(a.seriesKey,a.playerId,1))!;
+      const current = engine.restore(checkpoint.rankedStateJson!);
+      assert.equal(current.board.status,'in_progress');
+      let secondMove: AdjudicateMoveInput['move'] | undefined;
+      for (const offerIndex of [0,1,2] as const) {
+        for (let row=0;row<current.board.boardSize && !secondMove;row++) {
+          for (let column=0;column<current.board.boardSize && !secondMove;column++) {
+            if (engine.apply(current,{offerIndex,tap:{row,column}}).result.kind==='applied') {
+              secondMove={offerIndex,tap:[row,column],expectedBoardRevision:1,writerGeneration:1};
+            }
+          }
+        }
+        if (secondMove) break;
+      }
+      assert.ok(secondMove);
+      const continued = await uow.adjudicateAcceptedMove(await admit(a,secondMove,3));
+      assert.equal(continued.decision,'apply');
+      if (continued.decision !== 'apply') throw new Error('checkpoint resume failed');
+      const lateRetry = await uow.adjudicateAcceptedMove(commandA);
+      assert.equal(lateRetry.decision,'apply');
+      if (lateRetry.decision !== 'apply') throw new Error('late retry failed');
+      assert.deepEqual(lateRetry.result,resultA.result);
+      assert.equal((await snapshots.get(a.seriesKey,a.playerId,1))?.stateHash,continued.result.stateHash);
+      const finalHistory = await ledger.list(a.seriesKey,a.playerId,1);
+      assert.equal(finalHistory.length,2);
+      const finalReplay = replayRanked(a.rulesVersion,a.rankedInitialJson,finalHistory.map(entry=>entry.move),engine);
+      assert.equal(finalReplay.ok,true);
+      if (finalReplay.ok) assert.equal(finalReplay.stateHash,continued.result.stateHash);
+
 
       // A new pool and rotated key must use the stored plan, never regenerate.
       const restarted = new pg.Pool({ connectionString: urlFor(CELESTIAL) });
