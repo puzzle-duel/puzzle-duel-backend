@@ -10,12 +10,10 @@
 
 import {
   applyMove,
-  replayCore001V3,
-  stateHashV3,
   stateToJson,
   type Move,
-  type MoveApplied,
 } from '../../engine/core001v3/index.mts';
+import { prepareRankedMove } from './ranked-move-core.mts';
 import type { IngressClock } from '../ingress/clock.mts';
 import type { AdmissionJournal } from '../ingress/journal.mts';
 import type { SeriesFenceStore } from '../ingress/series-fence.mts';
@@ -588,35 +586,17 @@ export class TrustedGameplayService {
     };
 
     const history = await this.#ledger.list(seriesKey, playerId, ordinal);
-    const replayed = replayCore001V3({
-      initialState: stateToJson(challenge.initialState),
-      moves: history.map((h) => ({
-        offerIndex: h.move.offerIndex,
-        tap: [h.move.tap.row, h.move.tap.column],
-      })),
-    });
-    if (!replayed.ok) {
-      return this.#rejectMemory(admissionId, playerId, seriesKey, ordinal, pre, 'REPLAY_MISMATCH', false);
-    }
-
     const snap = await this.#snapshots.get(seriesKey, playerId, ordinal);
-    if (snap && snap.stateHash !== replayed.stateHash) {
-      return this.#rejectMemory(admissionId, playerId, seriesKey, ordinal, pre, 'REPLAY_MISMATCH', false);
-    }
-    if (replayed.finalState.status === 'ended') {
-      return this.#rejectMemory(admissionId, playerId, seriesKey, ordinal, pre, 'POST_TERMINAL');
-    }
-
-    const applied = applyMove(replayed.finalState, engineMove);
-    if (applied.kind === 'rejected') {
-      return this.#rejectMemory(admissionId, playerId, seriesKey, ordinal, pre, 'MOVE_REJECTED');
-    }
-    if (applied.kind === 'unsafe') {
-      return this.#rejectMemory(admissionId, playerId, seriesKey, ordinal, pre, 'MOVE_UNSAFE');
+    const prepared = prepareRankedMove({ challenge, history, snapshot: snap, move: engineMove });
+    if (!prepared.ok) {
+      if (prepared.reason === 'REPLAY_MISMATCH') {
+        return this.#rejectMemory(admissionId, playerId, seriesKey, ordinal, pre, 'REPLAY_MISMATCH', false);
+      }
+      return this.#rejectMemory(admissionId, playerId, seriesKey, ordinal, pre, prepared.reason);
     }
 
-    const moveApplied = applied as MoveApplied;
-    const afterHash = stateHashV3(moveApplied.finalState);
+    const moveApplied = prepared.applied;
+    const afterHash = prepared.afterHash;
     const terminal = moveApplied.finalState.status === 'ended';
     const terminalReason = moveApplied.finalState.terminalReason;
     const nextScore = pre.score + moveApplied.scoreDelta;
@@ -656,9 +636,9 @@ export class TrustedGameplayService {
         move: engineMove,
         scoreDelta: moveApplied.scoreDelta,
         scoreAfter: nextFence.score,
-        stateHashBefore: replayed.stateHash,
+        stateHashBefore: prepared.beforeHash,
         stateHashAfter: afterHash,
-        rulesVersion: 'core-001.v3',
+        rulesVersion: challenge.rulesVersion,
         trustedReceivedAt,
         terminalAfter: terminal,
         terminalReason,
@@ -675,6 +655,7 @@ export class TrustedGameplayService {
         status: terminal ? 'ended' : 'in_progress',
         terminalReason,
         state: moveApplied.finalState,
+        ...(prepared.rankedStateJson ? { rankedStateJson: prepared.rankedStateJson } : {}),
         ledgerAdmissionSeq: admissionSeq,
         writerGeneration: nextFence.writerGeneration,
         producedByAdmissionId: admissionId,

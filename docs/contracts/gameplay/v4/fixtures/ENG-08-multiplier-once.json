@@ -1,0 +1,107 @@
+{
+  "id": "ENG-08-multiplier-once",
+  "rulesVersion": "core-001.v4",
+  "status": "review",
+  "description": "Multiplier doubles wave score once; score 600.",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [],
+    "cells": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "down"
+        },
+        null,
+        {
+          "kind": "multiplier",
+          "shape": "circle",
+          "direction": "down",
+          "factor": 2
+        },
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "up"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "up"
+        }
+      }
+    ],
+    "futurePieces": [],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "moves": [
+    {
+      "offerIndex": 0,
+      "row": 1,
+      "col": 2
+    }
+  ],
+  "expectations": {
+    "outcome": "applied",
+    "finalScore": 600,
+    "waveCount": 1,
+    "clearedCount": 3,
+    "hasMultiplier": true,
+    "status": "in_progress"
+  }
+}

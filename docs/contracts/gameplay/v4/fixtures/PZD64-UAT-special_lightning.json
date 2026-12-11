@@ -1,0 +1,471 @@
+{
+  "id": "PZD64-UAT-special_lightning",
+  "rulesVersion": "core-001.v4",
+  "status": "accepted",
+  "description": "PZD-64 physical-UAT remediation: engine-verified Special: Lightning with intermediate boards",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [],
+    "cells": [
+      [
+        null,
+        null,
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "down"
+        },
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "down"
+        },
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "right"
+        },
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "up"
+        },
+        null,
+        null
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "lightning",
+          "shape": "triangle",
+          "direction": "up",
+          "axis": "vertical"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "right"
+        }
+      }
+    ],
+    "futurePieces": [],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "initialBoardHash": "bb1d4ac8a29bfc7f7cd9cfffdfd7f5bbdb7e746f167c219eb4495a53e7a36f56",
+  "moves": [
+    {
+      "offerIndex": 0,
+      "row": 2,
+      "col": 2
+    }
+  ],
+  "expectations": {
+    "outcome": "applied",
+    "finalScore": 400,
+    "waveCount": 1,
+    "status": "in_progress",
+    "terminalReason": null,
+    "bonusGranted": 0,
+    "waveScoreDeltas": [
+      400
+    ],
+    "landing": {
+      "row": 2,
+      "column": 2
+    },
+    "clearedPerWave": [
+      [
+        {
+          "row": 0,
+          "column": 2
+        },
+        {
+          "row": 1,
+          "column": 2
+        },
+        {
+          "row": 2,
+          "column": 2
+        },
+        {
+          "row": 4,
+          "column": 2
+        }
+      ]
+    ],
+    "movedPerWave": [
+      [
+        {
+          "from": {
+            "row": 3,
+            "column": 1
+          },
+          "to": {
+            "row": 3,
+            "column": 2
+          }
+        }
+      ]
+    ],
+    "boardAfterPlacement": [
+      [
+        null,
+        null,
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "down"
+        },
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "down"
+        },
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        {
+          "kind": "lightning",
+          "shape": "triangle",
+          "direction": "up",
+          "axis": "vertical"
+        },
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "right"
+        },
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "up"
+        },
+        null,
+        null
+      ]
+    ],
+    "boardAfterPlacementHash": "bf697bff4601e0455bb85b200da9ee0910b6d48339b22b8ea9540c2f9e51db3b",
+    "waves": [
+      {
+        "wave": 1,
+        "scoreDelta": 400,
+        "hasMultiplier": false,
+        "activations": [
+          {
+            "kind": "lightning",
+            "at": {
+              "row": 2,
+              "column": 2
+            },
+            "targets": [
+              {
+                "row": 0,
+                "column": 2
+              },
+              {
+                "row": 1,
+                "column": 2
+              },
+              {
+                "row": 2,
+                "column": 2
+              },
+              {
+                "row": 4,
+                "column": 2
+              }
+            ]
+          }
+        ],
+        "cleared": [
+          {
+            "row": 0,
+            "column": 2
+          },
+          {
+            "row": 1,
+            "column": 2
+          },
+          {
+            "row": 2,
+            "column": 2
+          },
+          {
+            "row": 4,
+            "column": 2
+          }
+        ],
+        "moved": [
+          {
+            "from": {
+              "row": 3,
+              "column": 1
+            },
+            "to": {
+              "row": 3,
+              "column": 2
+            },
+            "piece": {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "right"
+            }
+          }
+        ],
+        "boardBeforeClear": [
+          [
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "down"
+            },
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "triangle",
+              "direction": "down"
+            },
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            {
+              "kind": "lightning",
+              "shape": "triangle",
+              "direction": "up",
+              "axis": "vertical"
+            },
+            null,
+            null
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "right"
+            },
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "up"
+            },
+            null,
+            null
+          ]
+        ],
+        "boardBeforeClearHash": "bf697bff4601e0455bb85b200da9ee0910b6d48339b22b8ea9540c2f9e51db3b",
+        "boardAfterClear": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "right"
+            },
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ],
+        "boardAfterClearHash": "9a26ab1a0a97d01959a6135154d6b7e4b5721167630fad827544b37743cc5b90",
+        "boardAfterShift": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "right"
+            },
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ],
+        "boardAfterShiftHash": "9f50b33c4c6c91defb6e3b15036abdbd705fdf4f5437b5a8b279fdebf6810962"
+      }
+    ],
+    "finalBoard": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "right"
+        },
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "finalBoardHash": "9f50b33c4c6c91defb6e3b15036abdbd705fdf4f5437b5a8b279fdebf6810962",
+    "finalStateHashV4": "4df2c63be20a305bfc15294182d53be027c4dabfad65c0e7308272dedaf6e4b4"
+  }
+}

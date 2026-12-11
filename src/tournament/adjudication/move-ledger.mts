@@ -1,4 +1,5 @@
 import type { GameState, Move } from '../../engine/core001v3/index.mts';
+import type { RankedRulesVersion } from '../ruleset/ranked-ruleset.mts';
 
 /**
  * Durable accepted gameplay move ledger (distinct from admission journal).
@@ -17,7 +18,7 @@ export interface AcceptedMoveLedgerEntry {
   scoreAfter: number;
   stateHashBefore: string;
   stateHashAfter: string;
-  rulesVersion: 'core-001.v3';
+  rulesVersion: RankedRulesVersion;
   trustedReceivedAt: Date;
   terminalAfter: boolean;
   terminalReason: string | null;
@@ -103,8 +104,10 @@ export interface AuthoritativeGameSnapshot {
   score: number;
   status: 'in_progress' | 'ended';
   terminalReason: string | null;
-  /** Server-written only. Never accepted from client. */
+  /** Server-written only. Never accepted from client. Board view. */
   state: GameState;
+  /** Dynamic Fun only: full ranked envelope persisted in `state_json`. */
+  rankedStateJson?: Record<string, unknown>;
   ledgerAdmissionSeq: number;
   writerGeneration: number;
   /** Provenance: which admission produced this snapshot. */

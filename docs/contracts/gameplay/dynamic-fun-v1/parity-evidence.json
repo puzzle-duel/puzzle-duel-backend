@@ -1,0 +1,521 @@
+{
+ "schema": "pzd64.phase1c.parity-evidence.v1",
+ "generatedAtUtc": "2026-12-10",
+ "identities": {
+  "rulesVersion": "core-001.v3.dynamic-fun.v1",
+  "generatorVersion": "gen-001.tournament.dynamic-fun.v1",
+  "balanceVersion": "tournament.dynamic-fun.balance.v1",
+  "mathVersion": "dfd-math.v1"
+ },
+ "reference": "Dart (puzzle-duel-client packages/puzzle_duel_rules lib/src/tournament_dynamic_fun.dart via tool/tournament_dfd_parity_dump.dart, AOT-compiled)",
+ "port": "TypeScript (puzzle-duel-backend src/engine/dynamic-fun via tools/dfd-parity-dump.mts)",
+ "toolchain": {
+  "dart": "3.14.0 stable macos_arm64",
+  "node": "v26.13.1 --experimental-strip-types",
+  "java": "OpenJDK 17.0.21 (StrictMath oracle)",
+  "host": "Apple M2"
+ },
+ "canonicalMath": {
+  "vectors": 56339,
+  "dartVsTs": 0,
+  "dartVsJavaStrictMath": 0,
+  "tsVsJavaStrictMath": 0,
+  "hostV8MathExpDiffsFromCanonical": 8,
+  "hostV8MathLogDiffsFromCanonical": 171,
+  "mathOutputSha256": "b7f2af76a7cd497d23603f206f59655ebec6b4d4e69156a96fc56455577a2fc3"
+ },
+ "sweep": {
+  "initialSeeds": 30000,
+  "initialSeedsPerDifficulty": 10000,
+  "initialErrors": 0,
+  "fullGames": 1800,
+  "gamesPerDifficultyPerPolicy": 300,
+  "policies": [
+   "random",
+   "greedy"
+  ],
+  "acceptedMoves": 39463,
+  "illegalProbes": 9689,
+  "illegalProbesRejectedStateUnchanged": 9689,
+  "waves": 10231,
+  "comboCountHistogramCap6": {
+   "0": 30346,
+   "1": 8105,
+   "2": 844,
+   "3": 156,
+   "4": 10,
+   "5": 2
+  },
+  "maxCycleIndexReached": 2,
+  "replayHashEqualsLive": 1800,
+  "snapshotResumeHashEqualsLive": 1800,
+  "chunks": 66,
+  "chunksByteIdentical": 66,
+  "mismatches": 0
+ },
+ "chunkDigests": [
+  {
+   "chunk": "games_easy_greedy_0",
+   "lines": 1655,
+   "dartSha256": "76b6a2194a43cf91222c66325f24cdf80e81e178a4d1aa58a8b50e07557f07aa",
+   "tsSha256": "76b6a2194a43cf91222c66325f24cdf80e81e178a4d1aa58a8b50e07557f07aa",
+   "match": true
+  },
+  {
+   "chunk": "games_easy_greedy_100",
+   "lines": 1690,
+   "dartSha256": "9706140b9948ebe31540063ac963a7f24f55948037d99089506cbc19bbe946f0",
+   "tsSha256": "9706140b9948ebe31540063ac963a7f24f55948037d99089506cbc19bbe946f0",
+   "match": true
+  },
+  {
+   "chunk": "games_easy_greedy_150",
+   "lines": 1656,
+   "dartSha256": "5d9e6451c32eac378974a27a4881037b441fe67798685e4930304ac8cdcf6439",
+   "tsSha256": "5d9e6451c32eac378974a27a4881037b441fe67798685e4930304ac8cdcf6439",
+   "match": true
+  },
+  {
+   "chunk": "games_easy_greedy_200",
+   "lines": 1661,
+   "dartSha256": "f7dde841d3b0330fa149038c6782b0811f66730181cf3105712bd75b720df1f8",
+   "tsSha256": "f7dde841d3b0330fa149038c6782b0811f66730181cf3105712bd75b720df1f8",
+   "match": true
+  },
+  {
+   "chunk": "games_easy_greedy_250",
+   "lines": 1657,
+   "dartSha256": "c2c7c40113f78d84cf67ba06940e3b35ad0e81da35bf63d97a813f0e53e9e262",
+   "tsSha256": "c2c7c40113f78d84cf67ba06940e3b35ad0e81da35bf63d97a813f0e53e9e262",
+   "match": true
+  },
+  {
+   "chunk": "games_easy_greedy_50",
+   "lines": 1664,
+   "dartSha256": "be94a6d0b35ac18212f24073be3dba8230b686eec4c50d588f2c07b824fcf2bd",
+   "tsSha256": "be94a6d0b35ac18212f24073be3dba8230b686eec4c50d588f2c07b824fcf2bd",
+   "match": true
+  },
+  {
+   "chunk": "games_easy_random_0",
+   "lines": 1509,
+   "dartSha256": "39841f64d62ebed01742a662872ad08f07e4351f33d2731d5d287b9841d0b758",
+   "tsSha256": "39841f64d62ebed01742a662872ad08f07e4351f33d2731d5d287b9841d0b758",
+   "match": true
+  },
+  {
+   "chunk": "games_easy_random_100",
+   "lines": 1552,
+   "dartSha256": "d2a3922e47023bfa33e97cd967aeea3ca08b09eb7d5ccc18de0659ced4b9836c",
+   "tsSha256": "d2a3922e47023bfa33e97cd967aeea3ca08b09eb7d5ccc18de0659ced4b9836c",
+   "match": true
+  },
+  {
+   "chunk": "games_easy_random_150",
+   "lines": 1492,
+   "dartSha256": "59ad90eb68db79963ba4d1cf076d6923b961cde73d301edf0f9ae44d89eda8fd",
+   "tsSha256": "59ad90eb68db79963ba4d1cf076d6923b961cde73d301edf0f9ae44d89eda8fd",
+   "match": true
+  },
+  {
+   "chunk": "games_easy_random_200",
+   "lines": 1539,
+   "dartSha256": "d085510d575c01205723ce0ebf4745bff94ccc4ca14aa670b348ef9e2ac3d3f3",
+   "tsSha256": "d085510d575c01205723ce0ebf4745bff94ccc4ca14aa670b348ef9e2ac3d3f3",
+   "match": true
+  },
+  {
+   "chunk": "games_easy_random_250",
+   "lines": 1495,
+   "dartSha256": "b968c7d87db300247978e3e7e0b0efabecf417d77a1f93b5cd14933b03b549a4",
+   "tsSha256": "b968c7d87db300247978e3e7e0b0efabecf417d77a1f93b5cd14933b03b549a4",
+   "match": true
+  },
+  {
+   "chunk": "games_easy_random_50",
+   "lines": 1481,
+   "dartSha256": "8be3eddd886e587bc0e2663dff3dde3bec5e4bb4083b18cd0f86d7658821afae",
+   "tsSha256": "8be3eddd886e587bc0e2663dff3dde3bec5e4bb4083b18cd0f86d7658821afae",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_greedy_0",
+   "lines": 1356,
+   "dartSha256": "b7bdaa95f48b3d18db51d18435be469e59aa45594e4fe3253f2c75e00ea4aa3e",
+   "tsSha256": "b7bdaa95f48b3d18db51d18435be469e59aa45594e4fe3253f2c75e00ea4aa3e",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_greedy_100",
+   "lines": 1333,
+   "dartSha256": "5a15570a637e980003291f8c7f1b7a6cf530672063a7f59afa2f5088474cee53",
+   "tsSha256": "5a15570a637e980003291f8c7f1b7a6cf530672063a7f59afa2f5088474cee53",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_greedy_150",
+   "lines": 1354,
+   "dartSha256": "91e42a6358ea024f1a747cf11e2ae5ef0045d1913d93aeff6dfdbe678b959d6e",
+   "tsSha256": "91e42a6358ea024f1a747cf11e2ae5ef0045d1913d93aeff6dfdbe678b959d6e",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_greedy_200",
+   "lines": 1307,
+   "dartSha256": "cbad328a431fe78d6d8fb6d9a4eb1f0f21b174ce326145b2fa2f7331257baf71",
+   "tsSha256": "cbad328a431fe78d6d8fb6d9a4eb1f0f21b174ce326145b2fa2f7331257baf71",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_greedy_250",
+   "lines": 1350,
+   "dartSha256": "3e1548292c12930d4b1211b1ac46d8f8f0be8b1d515555e0c9e1909aead4fa0b",
+   "tsSha256": "3e1548292c12930d4b1211b1ac46d8f8f0be8b1d515555e0c9e1909aead4fa0b",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_greedy_50",
+   "lines": 1357,
+   "dartSha256": "acea5845ea4f51b6e5e28e7ea077239d5ae50f6d7cbcc12da8506b1d6d0fa532",
+   "tsSha256": "acea5845ea4f51b6e5e28e7ea077239d5ae50f6d7cbcc12da8506b1d6d0fa532",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_random_0",
+   "lines": 1358,
+   "dartSha256": "c5de8c4fcbe5c5da47ef21306d48c9755d503cfa95b2e23550cc541a62723210",
+   "tsSha256": "c5de8c4fcbe5c5da47ef21306d48c9755d503cfa95b2e23550cc541a62723210",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_random_100",
+   "lines": 1329,
+   "dartSha256": "af7ffa56113e96dc1c9aec9568029d1dd630870b20f29807293ff290bed57638",
+   "tsSha256": "af7ffa56113e96dc1c9aec9568029d1dd630870b20f29807293ff290bed57638",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_random_150",
+   "lines": 1337,
+   "dartSha256": "d852f94cd87ce0e170915e40daf8a6ae9269ab669296542ed5806d1a6e99e77e",
+   "tsSha256": "d852f94cd87ce0e170915e40daf8a6ae9269ab669296542ed5806d1a6e99e77e",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_random_200",
+   "lines": 1353,
+   "dartSha256": "e535865b76c1718d7d5e2ddfb126e722a483a5665ff421a5e19d8c4f975c9ce0",
+   "tsSha256": "e535865b76c1718d7d5e2ddfb126e722a483a5665ff421a5e19d8c4f975c9ce0",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_random_250",
+   "lines": 1348,
+   "dartSha256": "677356edf012cead797641198dc864fd8d7539f1cc351eb3f0fa3888c15afcec",
+   "tsSha256": "677356edf012cead797641198dc864fd8d7539f1cc351eb3f0fa3888c15afcec",
+   "match": true
+  },
+  {
+   "chunk": "games_hard_random_50",
+   "lines": 1343,
+   "dartSha256": "6e61b32d9860bdd1c550bff3f4741514a7d1a44632e30fb6839a0cbc0454f029",
+   "tsSha256": "6e61b32d9860bdd1c550bff3f4741514a7d1a44632e30fb6839a0cbc0454f029",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_greedy_0",
+   "lines": 1458,
+   "dartSha256": "80c8a3c8d16a0c1b7fb694848cb928288d75b259ea290c9b75fc8552fd73cab9",
+   "tsSha256": "80c8a3c8d16a0c1b7fb694848cb928288d75b259ea290c9b75fc8552fd73cab9",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_greedy_100",
+   "lines": 1472,
+   "dartSha256": "174fbc60a0154ad2d7397efc56328a6693f4522cbfaa65464d9edfde656a0cc5",
+   "tsSha256": "174fbc60a0154ad2d7397efc56328a6693f4522cbfaa65464d9edfde656a0cc5",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_greedy_150",
+   "lines": 1483,
+   "dartSha256": "9a3f93e9e0a8cc5a02548a0b5127d6f3a5f00ec755856f40af383a4dd3de21e4",
+   "tsSha256": "9a3f93e9e0a8cc5a02548a0b5127d6f3a5f00ec755856f40af383a4dd3de21e4",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_greedy_200",
+   "lines": 1467,
+   "dartSha256": "ce7a20ca8e0db916b00980ed4f5c51330dd3f70f33de8c94433a4272c01fed03",
+   "tsSha256": "ce7a20ca8e0db916b00980ed4f5c51330dd3f70f33de8c94433a4272c01fed03",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_greedy_250",
+   "lines": 1449,
+   "dartSha256": "4496fc0c2fb3a215cfa04c670978f15db1f947c1af7fd9481be3cc04484c373c",
+   "tsSha256": "4496fc0c2fb3a215cfa04c670978f15db1f947c1af7fd9481be3cc04484c373c",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_greedy_50",
+   "lines": 1459,
+   "dartSha256": "5d8c17b98349b0d13136d6adb8be406c6de190a0b93c4f100262aa57eeafe2bd",
+   "tsSha256": "5d8c17b98349b0d13136d6adb8be406c6de190a0b93c4f100262aa57eeafe2bd",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_random_0",
+   "lines": 1465,
+   "dartSha256": "f1f01e4aaa0d9bcb39db2b26c02e36cd1136ab228d47ee9a225fea3384a00922",
+   "tsSha256": "f1f01e4aaa0d9bcb39db2b26c02e36cd1136ab228d47ee9a225fea3384a00922",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_random_100",
+   "lines": 1462,
+   "dartSha256": "c20192404ce0bdb61ac607851e56d5991526f8ed914f88a3d6010e4d86067b70",
+   "tsSha256": "c20192404ce0bdb61ac607851e56d5991526f8ed914f88a3d6010e4d86067b70",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_random_150",
+   "lines": 1472,
+   "dartSha256": "149e927774ec9e95a7935f0850e03abfc1f192b9731f99c3d26a0264146b23b5",
+   "tsSha256": "149e927774ec9e95a7935f0850e03abfc1f192b9731f99c3d26a0264146b23b5",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_random_200",
+   "lines": 1472,
+   "dartSha256": "cb3b6094ee65e513ef0a46805ecc3c48b333394e39df885f09e986f19744df08",
+   "tsSha256": "cb3b6094ee65e513ef0a46805ecc3c48b333394e39df885f09e986f19744df08",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_random_250",
+   "lines": 1438,
+   "dartSha256": "7fa3599dd8e857357d46ba3e1726326964936951330b38ac9a5e6d5cd2cef7fc",
+   "tsSha256": "7fa3599dd8e857357d46ba3e1726326964936951330b38ac9a5e6d5cd2cef7fc",
+   "match": true
+  },
+  {
+   "chunk": "games_medium_random_50",
+   "lines": 1479,
+   "dartSha256": "a1c64461e28ca5dc3cecb150495d314e5afeec53b044156cd866a1cab768f9a0",
+   "tsSha256": "a1c64461e28ca5dc3cecb150495d314e5afeec53b044156cd866a1cab768f9a0",
+   "match": true
+  },
+  {
+   "chunk": "init_easy_0",
+   "lines": 1000,
+   "dartSha256": "51d2037f6ef699a5009e18fdbb806e58854ed25cb437e34048bdbe7079eff66d",
+   "tsSha256": "51d2037f6ef699a5009e18fdbb806e58854ed25cb437e34048bdbe7079eff66d",
+   "match": true
+  },
+  {
+   "chunk": "init_easy_1000",
+   "lines": 1000,
+   "dartSha256": "6eedf5035425f2c4489d527a96a1269080c2ad431951b6efddb5766a4d28efca",
+   "tsSha256": "6eedf5035425f2c4489d527a96a1269080c2ad431951b6efddb5766a4d28efca",
+   "match": true
+  },
+  {
+   "chunk": "init_easy_2000",
+   "lines": 1000,
+   "dartSha256": "4859168ce3c816895188c1af4f85e3d57a51e05d507369b776d5cc1d88f63067",
+   "tsSha256": "4859168ce3c816895188c1af4f85e3d57a51e05d507369b776d5cc1d88f63067",
+   "match": true
+  },
+  {
+   "chunk": "init_easy_3000",
+   "lines": 1000,
+   "dartSha256": "4d27967d09a9e642589ec33c86f4ac3becb67d84237b3df93b2cee4f61486828",
+   "tsSha256": "4d27967d09a9e642589ec33c86f4ac3becb67d84237b3df93b2cee4f61486828",
+   "match": true
+  },
+  {
+   "chunk": "init_easy_4000",
+   "lines": 1000,
+   "dartSha256": "a134f8c9fb9c0cbbc63fb84d8f86d92f6aefe01c54144cc7178926b10eca7fc5",
+   "tsSha256": "a134f8c9fb9c0cbbc63fb84d8f86d92f6aefe01c54144cc7178926b10eca7fc5",
+   "match": true
+  },
+  {
+   "chunk": "init_easy_5000",
+   "lines": 1000,
+   "dartSha256": "442356f21fa68d6cfd3e55d6cdb41d9ce34e027c92ac87f5446a6f5b6747a154",
+   "tsSha256": "442356f21fa68d6cfd3e55d6cdb41d9ce34e027c92ac87f5446a6f5b6747a154",
+   "match": true
+  },
+  {
+   "chunk": "init_easy_6000",
+   "lines": 1000,
+   "dartSha256": "88dfc116a87e5282ec1f69743fc8c196322f54356fb731bd07fe5c0ce8aae113",
+   "tsSha256": "88dfc116a87e5282ec1f69743fc8c196322f54356fb731bd07fe5c0ce8aae113",
+   "match": true
+  },
+  {
+   "chunk": "init_easy_7000",
+   "lines": 1000,
+   "dartSha256": "d8b6b52e3f22c198ed59b70b9430b33d981b754e49e84ff58574a8d44b01c297",
+   "tsSha256": "d8b6b52e3f22c198ed59b70b9430b33d981b754e49e84ff58574a8d44b01c297",
+   "match": true
+  },
+  {
+   "chunk": "init_easy_8000",
+   "lines": 1000,
+   "dartSha256": "84e4325b201b0bf693fd972f3c2bcfa3cac000d54e01d9531a46d3cc83efbf2f",
+   "tsSha256": "84e4325b201b0bf693fd972f3c2bcfa3cac000d54e01d9531a46d3cc83efbf2f",
+   "match": true
+  },
+  {
+   "chunk": "init_easy_9000",
+   "lines": 1000,
+   "dartSha256": "510bda00110233e1fcfe971a5809f2e9285be4d759f28caf25031330641760ac",
+   "tsSha256": "510bda00110233e1fcfe971a5809f2e9285be4d759f28caf25031330641760ac",
+   "match": true
+  },
+  {
+   "chunk": "init_hard_0",
+   "lines": 1000,
+   "dartSha256": "0b0268266cf9a3844d73febc3898397d1d241f80d9f28921675c7b4f5ec18a66",
+   "tsSha256": "0b0268266cf9a3844d73febc3898397d1d241f80d9f28921675c7b4f5ec18a66",
+   "match": true
+  },
+  {
+   "chunk": "init_hard_1000",
+   "lines": 1000,
+   "dartSha256": "09267d25b41d8d7aa09af0c345212b153bbaedb3427fc9654017ea9b9c892129",
+   "tsSha256": "09267d25b41d8d7aa09af0c345212b153bbaedb3427fc9654017ea9b9c892129",
+   "match": true
+  },
+  {
+   "chunk": "init_hard_2000",
+   "lines": 1000,
+   "dartSha256": "942ef5c248c6cf34b090ed9ae0d919d28bfdb6c6a62713f0cbcb2ce2d94e87d9",
+   "tsSha256": "942ef5c248c6cf34b090ed9ae0d919d28bfdb6c6a62713f0cbcb2ce2d94e87d9",
+   "match": true
+  },
+  {
+   "chunk": "init_hard_3000",
+   "lines": 1000,
+   "dartSha256": "f4fe66aceb01f631bfe010e0cb186b35dd08da99d5fa555b3d73bc63a93da38f",
+   "tsSha256": "f4fe66aceb01f631bfe010e0cb186b35dd08da99d5fa555b3d73bc63a93da38f",
+   "match": true
+  },
+  {
+   "chunk": "init_hard_4000",
+   "lines": 1000,
+   "dartSha256": "61fc24608089e7b01017d27ddb031ea73b544b30f962fd9fe68e46f9c8d50757",
+   "tsSha256": "61fc24608089e7b01017d27ddb031ea73b544b30f962fd9fe68e46f9c8d50757",
+   "match": true
+  },
+  {
+   "chunk": "init_hard_5000",
+   "lines": 1000,
+   "dartSha256": "6f705905c45d777dd09b14a80f5ff3d12a51a94a0991da6b297669f7dd4f8b38",
+   "tsSha256": "6f705905c45d777dd09b14a80f5ff3d12a51a94a0991da6b297669f7dd4f8b38",
+   "match": true
+  },
+  {
+   "chunk": "init_hard_6000",
+   "lines": 1000,
+   "dartSha256": "b430586876a1772984b54bb920d6fafbdb9cade55e8e35747fce716df1fc98d4",
+   "tsSha256": "b430586876a1772984b54bb920d6fafbdb9cade55e8e35747fce716df1fc98d4",
+   "match": true
+  },
+  {
+   "chunk": "init_hard_7000",
+   "lines": 1000,
+   "dartSha256": "fa6175f9b85a2ab8bbf63f89fc5f993f006e8a69747e6af798a8f381491096be",
+   "tsSha256": "fa6175f9b85a2ab8bbf63f89fc5f993f006e8a69747e6af798a8f381491096be",
+   "match": true
+  },
+  {
+   "chunk": "init_hard_8000",
+   "lines": 1000,
+   "dartSha256": "9cb899086257358f6de8c1902b837ecb7397e437326b41cc8b4af85b847dbb8d",
+   "tsSha256": "9cb899086257358f6de8c1902b837ecb7397e437326b41cc8b4af85b847dbb8d",
+   "match": true
+  },
+  {
+   "chunk": "init_hard_9000",
+   "lines": 1000,
+   "dartSha256": "f76cdee7b4fd70dd416037e5ba42de480677f503a6f927f01970f4c152f98abe",
+   "tsSha256": "f76cdee7b4fd70dd416037e5ba42de480677f503a6f927f01970f4c152f98abe",
+   "match": true
+  },
+  {
+   "chunk": "init_medium_0",
+   "lines": 1000,
+   "dartSha256": "6cf162204f3aaca5b038a619c4539dc610d321af2bc8504fcbf4b875c80cfd9c",
+   "tsSha256": "6cf162204f3aaca5b038a619c4539dc610d321af2bc8504fcbf4b875c80cfd9c",
+   "match": true
+  },
+  {
+   "chunk": "init_medium_1000",
+   "lines": 1000,
+   "dartSha256": "d5aa6a0fcbb6c96f5c7dd47b179571554b1800ca3ca5a5e91b5a37b1f5cc6fc3",
+   "tsSha256": "d5aa6a0fcbb6c96f5c7dd47b179571554b1800ca3ca5a5e91b5a37b1f5cc6fc3",
+   "match": true
+  },
+  {
+   "chunk": "init_medium_2000",
+   "lines": 1000,
+   "dartSha256": "50eb1e8c0a0a6278b069c21a1e1d18fab8f85b754af57983c5dae9836f9bc7d4",
+   "tsSha256": "50eb1e8c0a0a6278b069c21a1e1d18fab8f85b754af57983c5dae9836f9bc7d4",
+   "match": true
+  },
+  {
+   "chunk": "init_medium_3000",
+   "lines": 1000,
+   "dartSha256": "61324af270f1365cc4897aa69c32514e89411278364f9f4e6419d8aa4167d53f",
+   "tsSha256": "61324af270f1365cc4897aa69c32514e89411278364f9f4e6419d8aa4167d53f",
+   "match": true
+  },
+  {
+   "chunk": "init_medium_4000",
+   "lines": 1000,
+   "dartSha256": "3ba2b4a3b823fe229dd5b50524f5ff7a88262edfb7e98d7fc617754cf46c4626",
+   "tsSha256": "3ba2b4a3b823fe229dd5b50524f5ff7a88262edfb7e98d7fc617754cf46c4626",
+   "match": true
+  },
+  {
+   "chunk": "init_medium_5000",
+   "lines": 1000,
+   "dartSha256": "de275b05a065252116804ffcc81b716cfc5cad7d503f10e438b2962ee9000b0b",
+   "tsSha256": "de275b05a065252116804ffcc81b716cfc5cad7d503f10e438b2962ee9000b0b",
+   "match": true
+  },
+  {
+   "chunk": "init_medium_6000",
+   "lines": 1000,
+   "dartSha256": "02a983dd52272ad3297583e27240f9deea872788f8aa202a7dd01937cb50808c",
+   "tsSha256": "02a983dd52272ad3297583e27240f9deea872788f8aa202a7dd01937cb50808c",
+   "match": true
+  },
+  {
+   "chunk": "init_medium_7000",
+   "lines": 1000,
+   "dartSha256": "c6c9c9c15fe16d826fc0a40dd70551efe54b2e4d514bef94f4d1291c559b6245",
+   "tsSha256": "c6c9c9c15fe16d826fc0a40dd70551efe54b2e4d514bef94f4d1291c559b6245",
+   "match": true
+  },
+  {
+   "chunk": "init_medium_8000",
+   "lines": 1000,
+   "dartSha256": "41e50c61b697a64febc36e5d381d226d45489e6c0987bc335ee1d216f4b2fb2c",
+   "tsSha256": "41e50c61b697a64febc36e5d381d226d45489e6c0987bc335ee1d216f4b2fb2c",
+   "match": true
+  },
+  {
+   "chunk": "init_medium_9000",
+   "lines": 1000,
+   "dartSha256": "f5e7edfdabecf25675620c60014cd0a76fe9d1832c5984cc353072f01f808ee5",
+   "tsSha256": "f5e7edfdabecf25675620c60014cd0a76fe9d1832c5984cc353072f01f808ee5",
+   "match": true
+  }
+ ],
+ "committedFixtures": "fixtures/ (Dart-generated slices; backend test regenerates in TypeScript and compares byte-for-byte)"
+}

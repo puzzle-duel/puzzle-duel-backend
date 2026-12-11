@@ -29,7 +29,46 @@ export const RULES_VERSION_MAX = 64;
 export const GENERATOR_VERSION_MAX = 64;
 
 const SUPPORTED_PRACTICE_RULES = new Set(['core-001.v1', 'core-001.v2', 'core-001.v3']);
-const SUPPORTED_GENERATORS = new Set(['gen-001.v1']);
+export const PRACTICE_LEGACY_GENERATOR = 'gen-001.v1' as const;
+/** PZD-64 Phase 1B candidate E Practice supply (on-device CORE-001 v2 engine). */
+export const PRACTICE_DYNAMIC_FUN_GENERATOR_V1 = 'gen-001.practice-combo.dynamic-fun.v1' as const;
+export const PRACTICE_DYNAMIC_FUN_RULES = 'core-001.v2' as const;
+export const PRACTICE_RECORD_REJECTED_REASON = 'UNSUPPORTED_RECORD_IDENTITY' as const;
+const IDENTITY_TOKEN = /^[a-z0-9.\-]{1,64}$/;
+
+/**
+ * Closed allowlist of Practice record identities accepted by this process.
+ * Server-controlled (env only); never derived from the request.
+ */
+export type PracticeRecordIdentityPolicy = Readonly<{ dynamicFunPractice: boolean }>;
+
+export const LEGACY_PRACTICE_RECORD_POLICY: PracticeRecordIdentityPolicy = Object.freeze({
+  dynamicFunPractice: false,
+});
+
+/** Dynamic Fun Practice records: staging profile only; production process always denied. */
+export function practiceRecordIdentityPolicy(
+  env: NodeJS.ProcessEnv = process.env,
+): PracticeRecordIdentityPolicy {
+  const nodeEnv = (env.NODE_ENV ?? '').trim();
+  if (nodeEnv === 'production' || nodeEnv === 'prod') return LEGACY_PRACTICE_RECORD_POLICY;
+  if ((env.PZD_RUNTIME_PROFILE ?? '').trim() !== 'staging') return LEGACY_PRACTICE_RECORD_POLICY;
+  return Object.freeze({ dynamicFunPractice: true });
+}
+
+export function isSupportedPracticeRecordIdentity(
+  rulesVersion: string,
+  generatorVersion: string,
+  policy: PracticeRecordIdentityPolicy,
+): boolean {
+  if (generatorVersion === PRACTICE_LEGACY_GENERATOR) {
+    return SUPPORTED_PRACTICE_RULES.has(rulesVersion);
+  }
+  if (generatorVersion === PRACTICE_DYNAMIC_FUN_GENERATOR_V1) {
+    return policy.dynamicFunPractice && rulesVersion === PRACTICE_DYNAMIC_FUN_RULES;
+  }
+  return false;
+}
 
 export interface PersonalRecordDto {
   readonly difficulty: PersonalRecordDifficulty;
@@ -69,10 +108,21 @@ export interface PracticeSyncAck {
   readonly improved: boolean;
 }
 
+/** Well-formed record whose identity this process does not accept; nothing stored. */
+export interface PracticeSyncRejection {
+  readonly difficulty: PersonalRecordDifficulty;
+  readonly rulesVersion: string;
+  readonly generatorVersion: string;
+  readonly completionId: string;
+  readonly localRevision: number;
+  readonly reason: typeof PRACTICE_RECORD_REJECTED_REASON;
+}
+
 export interface PracticeSyncResult {
   readonly ok: true;
   readonly snapshot: PersonalRecordsSnapshot;
   readonly acknowledgements: readonly PracticeSyncAck[];
+  readonly rejections: readonly PracticeSyncRejection[];
 }
 
 export type PracticeSyncFailure =
@@ -463,7 +513,9 @@ export async function deriveTournamentPersonalBests(
                WHEN score.subgame_ordinal BETWEEN 1 AND 3 THEN 'easy'
                WHEN score.subgame_ordinal BETWEEN 4 AND 5 THEN 'medium'
                WHEN score.subgame_ordinal = 6 THEN 'hard'
-             END
+             END,
+             -- PZD-64 score epoch: never rank Dynamic Fun boards against legacy boards.
+             COALESCE(binding.rules_version, $2)
            ORDER BY score.score DESC, completion.completed_at_ms ASC, score.subgame_ordinal ASC
          ) AS rn
        FROM tournament_daily_series_completion AS completion
@@ -538,16 +590,18 @@ export async function loadPersonalRecordsSnapshot(
   // higher historical verified boards for a difficulty.
   try {
     const derived = await deriveTournamentPersonalBests(pool, playerId);
+    // Keyed by score epoch (rules version) so Dynamic Fun and legacy maxima never merge.
+    const epochKey = (r: PersonalRecordDto) => `${r.difficulty}|${r.rulesVersion}`;
     const byDifficulty = new Map<string, PersonalRecordDto>();
     for (const record of records) {
       if (record.source === 'tournament') {
-        byDifficulty.set(record.difficulty, record);
+        byDifficulty.set(epochKey(record), record);
       }
     }
     for (const derivedRecord of derived) {
-      const existing = byDifficulty.get(derivedRecord.difficulty);
+      const existing = byDifficulty.get(epochKey(derivedRecord));
       if (!existing || derivedRecord.score > existing.score) {
-        byDifficulty.set(derivedRecord.difficulty, derivedRecord);
+        byDifficulty.set(epochKey(derivedRecord), derivedRecord);
       }
     }
     const withoutTournament = records.filter((r) => r.source !== 'tournament');
@@ -590,18 +644,11 @@ export function parsePracticeSyncBody(raw: unknown): PracticeSyncCandidate[] | n
     const generatorVersion = typeof map.generatorVersion === 'string'
       ? map.generatorVersion.trim()
       : '';
-    if (
-      rulesVersion.length === 0
-      || rulesVersion.length > RULES_VERSION_MAX
-      || !SUPPORTED_PRACTICE_RULES.has(rulesVersion)
-    ) {
+    // Structural shape only; identity support is decided per record by policy.
+    if (rulesVersion.length > RULES_VERSION_MAX || !IDENTITY_TOKEN.test(rulesVersion)) {
       return null;
     }
-    if (
-      generatorVersion.length === 0
-      || generatorVersion.length > GENERATOR_VERSION_MAX
-      || !SUPPORTED_GENERATORS.has(generatorVersion)
-    ) {
+    if (generatorVersion.length > GENERATOR_VERSION_MAX || !IDENTITY_TOKEN.test(generatorVersion)) {
       return null;
     }
 
@@ -646,14 +693,31 @@ export async function syncPracticePersonalRecords(
   pool: pg.Pool,
   playerId: string,
   rawBody: unknown,
+  policy: PracticeRecordIdentityPolicy = LEGACY_PRACTICE_RECORD_POLICY,
 ): Promise<PracticeSyncResult | PracticeSyncFailure> {
   if (typeof playerId !== 'string' || playerId.length === 0) {
     throw new Error('PLAYER_ID_REQUIRED');
   }
 
-  const candidates = parsePracticeSyncBody(rawBody);
-  if (!candidates) {
+  const parsed = parsePracticeSyncBody(rawBody);
+  if (!parsed) {
     return { ok: false, status: 400, error: 'MALFORMED_REQUEST' };
+  }
+  const candidates: PracticeSyncCandidate[] = [];
+  const rejections: PracticeSyncRejection[] = [];
+  for (const candidate of parsed) {
+    if (isSupportedPracticeRecordIdentity(candidate.rulesVersion, candidate.generatorVersion, policy)) {
+      candidates.push(candidate);
+    } else {
+      rejections.push({
+        difficulty: candidate.difficulty,
+        rulesVersion: candidate.rulesVersion,
+        generatorVersion: candidate.generatorVersion,
+        completionId: candidate.completionId,
+        localRevision: candidate.localRevision,
+        reason: PRACTICE_RECORD_REJECTED_REASON,
+      });
+    }
   }
 
   const client = await pool.connect();
@@ -726,7 +790,7 @@ export async function syncPracticePersonalRecords(
   }
 
   const snapshot = await loadPersonalRecordsSnapshot(pool, playerId);
-  return { ok: true, snapshot, acknowledgements };
+  return { ok: true, snapshot, acknowledgements, rejections };
 }
 
 /**

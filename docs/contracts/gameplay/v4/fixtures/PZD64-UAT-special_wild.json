@@ -1,0 +1,330 @@
+{
+  "id": "PZD64-UAT-special_wild",
+  "rulesVersion": "core-001.v4",
+  "status": "accepted",
+  "description": "PZD-64 physical-UAT remediation: engine-verified Special: Joker with intermediate boards",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [],
+    "cells": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "right"
+        },
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "wild",
+          "direction": "left"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "diamond",
+          "direction": "down"
+        }
+      },
+      {
+        "kind": "piece",
+        "piece": {
+          "kind": "normal",
+          "shape": "triangle",
+          "direction": "left"
+        }
+      }
+    ],
+    "futurePieces": [],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "initialBoardHash": "23666b991462fbe85a86bdde6668d0532b8c79bc09930990bafd30e5359a2fb2",
+  "moves": [
+    {
+      "offerIndex": 0,
+      "row": 2,
+      "col": 2
+    }
+  ],
+  "expectations": {
+    "outcome": "applied",
+    "finalScore": 300,
+    "waveCount": 1,
+    "status": "in_progress",
+    "terminalReason": null,
+    "bonusGranted": 0,
+    "waveScoreDeltas": [
+      300
+    ],
+    "landing": {
+      "row": 2,
+      "column": 2
+    },
+    "clearedPerWave": [
+      [
+        {
+          "row": 2,
+          "column": 1
+        },
+        {
+          "row": 2,
+          "column": 2
+        },
+        {
+          "row": 2,
+          "column": 3
+        }
+      ]
+    ],
+    "movedPerWave": [
+      []
+    ],
+    "boardAfterPlacement": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "right"
+        },
+        {
+          "kind": "wild",
+          "direction": "left"
+        },
+        {
+          "kind": "normal",
+          "shape": "circle",
+          "direction": "left"
+        },
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "boardAfterPlacementHash": "ebf94d5ac201106b44a1aa48cb0a0fa9238b2732b9867c73d8a06e943b185272",
+    "waves": [
+      {
+        "wave": 1,
+        "scoreDelta": 300,
+        "hasMultiplier": false,
+        "activations": [],
+        "cleared": [
+          {
+            "row": 2,
+            "column": 1
+          },
+          {
+            "row": 2,
+            "column": 2
+          },
+          {
+            "row": 2,
+            "column": 3
+          }
+        ],
+        "moved": [],
+        "boardBeforeClear": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "right"
+            },
+            {
+              "kind": "wild",
+              "direction": "left"
+            },
+            {
+              "kind": "normal",
+              "shape": "circle",
+              "direction": "left"
+            },
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ],
+        "boardBeforeClearHash": "ebf94d5ac201106b44a1aa48cb0a0fa9238b2732b9867c73d8a06e943b185272",
+        "boardAfterClear": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ],
+        "boardAfterClearHash": "e2008abc9273414de7e3c3cf2a3a0c15893885edd5bbc22c34cc3336cf58da89"
+      }
+    ],
+    "finalBoard": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "finalBoardHash": "e2008abc9273414de7e3c3cf2a3a0c15893885edd5bbc22c34cc3336cf58da89",
+    "finalStateHashV4": "8b1b2f1dc7eec6c1e76169238db2c70747acf258d3954781c8db9c1e697d93a6"
+  }
+}

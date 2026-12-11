@@ -24,12 +24,14 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type pg from 'pg';
 import {
-  parseGameState,
-  parseInitialGameState,
-  replayCore001V3,
-  stateHashV3,
-  stateToJson,
-} from '../../engine/core001v3/index.mts';
+  DYNAMIC_FUN_RANKED_RULES,
+  isRankedRulesVersion,
+  parseRankedInitial,
+  parseRankedState,
+  rankedHash,
+  replayRanked,
+  type RankedRulesVersion,
+} from '../ruleset/ranked-ruleset.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import type { PinnedManifestRegistry } from '../claims/pinned-manifest-registry.mts';
 import type { PinnedDailyManifest } from '../claims/pinned-manifest-registry.mts';
@@ -228,6 +230,8 @@ interface SubgameProof {
   readonly score: number;
   readonly ledgerAdmissionSeq: number;
   readonly admissionId: string;
+  readonly rulesVersion: RankedRulesVersion;
+  readonly generatorVersion: string;
 }
 
 interface SeriesProof {
@@ -480,6 +484,8 @@ async function loadProof(
   let running = 0;
   let previousOrdinalMaxSeq = -1;
   const seenSeq = new Set<number>();
+  // One ruleset per series: rules never switch between subgames.
+  let seriesRules: RankedRulesVersion | null = null;
 
   for (let index = 0; index < 6; index += 1) {
     const ordinal = index + 1;
@@ -489,18 +495,22 @@ async function loadProof(
     if (intOf(binding.subgame_ordinal, 'MISSING_OR_DUPLICATE_ORDINAL') !== ordinal) {
       fail('MISSING_OR_DUPLICATE_ORDINAL');
     }
-    if (String(binding.rules_version) !== 'core-001.v3') fail('REPLAY_MISMATCH');
+    const bindingRules = String(binding.rules_version);
+    if (!isRankedRulesVersion(bindingRules)) fail('REPLAY_MISMATCH');
+    const rules: RankedRulesVersion = bindingRules as RankedRulesVersion;
+    if (seriesRules !== null && seriesRules !== rules) fail('REPLAY_MISMATCH');
+    seriesRules = rules;
     const initialJson =
       typeof binding.initial_state_json === 'string'
         ? JSON.parse(binding.initial_state_json)
         : binding.initial_state_json;
     let initialState;
     try {
-      initialState = parseInitialGameState(initialJson);
+      initialState = parseRankedInitial(rules, initialJson);
     } catch {
       fail('CHALLENGE_DIGEST_MISMATCH');
     }
-    const initialDigest = stateHashV3(initialState);
+    const initialDigest = rankedHash(initialState);
     if (String(binding.initial_state_digest) !== initialDigest) {
       fail('CHALLENGE_DIGEST_MISMATCH');
     }
@@ -517,11 +527,11 @@ async function loadProof(
       }
       let pinnedState;
       try {
-        pinnedState = parseInitialGameState(pinnedGame.initialState);
+        pinnedState = parseRankedInitial(rules, pinnedGame.initialState);
       } catch {
         fail('CHALLENGE_DIGEST_MISMATCH');
       }
-      if (stateHashV3(pinnedState) !== initialDigest) fail('CHALLENGE_DIGEST_MISMATCH');
+      if (rankedHash(pinnedState) !== initialDigest) fail('CHALLENGE_DIGEST_MISMATCH');
     }
 
     const moves = ledger.filter(
@@ -544,7 +554,7 @@ async function loadProof(
       const revision = intOf(move.board_revision_after, 'ADMISSION_ORDER_INVALID');
       if (revision <= previousRevision) fail('ADMISSION_ORDER_INVALID');
       previousRevision = revision;
-      if (String(move.rules_version) !== 'core-001.v3') fail('REPLAY_MISMATCH');
+      if (String(move.rules_version) !== rules) fail('REPLAY_MISMATCH');
       if (String(move.challenge_id) !== String(binding.challenge_id)) {
         fail('CHALLENGE_DIGEST_MISMATCH');
       }
@@ -570,9 +580,10 @@ async function loadProof(
 
     let replayed;
     try {
-      replayed = replayCore001V3({
-        initialState: stateToJson(initialState),
-        moves: moves.map((move) => {
+      replayed = replayRanked(
+        rules,
+        initialJson,
+        moves.map((move) => {
           const moveJson =
             typeof move.move_json === 'string'
               ? JSON.parse(String(move.move_json))
@@ -583,20 +594,21 @@ async function loadProof(
           };
           return {
             offerIndex: parsed.offerIndex,
-            tap: [parsed.tap.row, parsed.tap.column] as [number, number],
+            tap: { row: parsed.tap.row, column: parsed.tap.column },
           };
         }),
-      });
+      );
     } catch {
       fail('REPLAY_MISMATCH');
     }
     if (!replayed.ok) fail('REPLAY_MISMATCH');
-    if (replayed.applied.length !== moves.length) fail('REPLAY_MISMATCH');
+    if (replayed.steps.length !== moves.length) fail('REPLAY_MISMATCH');
 
     let ordinalScore = 0;
     for (let moveIndex = 0; moveIndex < moves.length; moveIndex += 1) {
       const move = moves[moveIndex]!;
-      const applied = replayed.applied[moveIndex]!;
+      const step = replayed.steps[moveIndex]!;
+      const applied = step.applied;
       const delta = intOf(move.score_delta, 'LEDGER_SNAPSHOT_SCORE_MISMATCH');
       if (delta !== applied.scoreDelta || delta < 0) fail('LEDGER_SNAPSHOT_SCORE_MISMATCH');
       ordinalScore = addExact(ordinalScore, delta);
@@ -604,18 +616,14 @@ async function loadProof(
       if (intOf(move.score_after, 'LEDGER_SNAPSHOT_SCORE_MISMATCH') !== running) {
         fail('LEDGER_SNAPSHOT_SCORE_MISMATCH');
       }
-      const afterHash = stateHashV3(applied.finalState);
-      if (String(move.state_hash_after) !== afterHash) fail('REPLAY_MISMATCH');
-      const expectedBefore =
-        moveIndex === 0
-          ? initialDigest
-          : stateHashV3(replayed.applied[moveIndex - 1]!.finalState);
+      if (String(move.state_hash_after) !== step.afterHash) fail('REPLAY_MISMATCH');
+      const expectedBefore = moveIndex === 0 ? initialDigest : step.beforeHash;
       if (String(move.state_hash_before) !== expectedBefore) fail('REPLAY_MISMATCH');
     }
-    if (ordinalScore !== replayed.finalState.score) fail('LEDGER_SNAPSHOT_SCORE_MISMATCH');
+    if (ordinalScore !== replayed.finalState.board.score) fail('LEDGER_SNAPSHOT_SCORE_MISMATCH');
 
     const last = moves[moves.length - 1]!;
-    const ended = replayed.finalState.status === 'ended';
+    const ended = replayed.finalState.board.status === 'ended';
     if (ordinal < 6 && !ended) fail('PROGRESSION_INVALID');
     if (ordinal === 6 && !ended) fail('H1_NOT_TERMINAL');
     if (last.terminal_after !== true) fail(ordinal === 6 ? 'H1_NOT_TERMINAL' : 'PROGRESSION_INVALID');
@@ -632,11 +640,11 @@ async function loadProof(
         typeof snapshot.state_json === 'string'
           ? JSON.parse(String(snapshot.state_json))
           : snapshot.state_json;
-      storedState = parseGameState(stateJson);
+      storedState = parseRankedState(rules, stateJson);
     } catch {
       fail('REPLAY_MISMATCH');
     }
-    if (stateHashV3(storedState) !== replayed.stateHash) fail('REPLAY_MISMATCH');
+    if (rankedHash(storedState) !== replayed.stateHash) fail('REPLAY_MISMATCH');
     if (intOf(snapshot.score, 'LEDGER_SNAPSHOT_SCORE_MISMATCH') !== running) {
       fail('LEDGER_SNAPSHOT_SCORE_MISMATCH');
     }
@@ -649,7 +657,7 @@ async function loadProof(
     if (String(snapshot.produced_by_admission_id) !== String(last.admission_id)) {
       fail('REPLAY_MISMATCH');
     }
-    const reason = replayed.finalState.terminalReason;
+    const reason = replayed.finalState.board.terminalReason;
     if (reason !== 'move_limit_reached' && reason !== 'no_legal_moves') fail('REPLAY_MISMATCH');
     if (String(snapshot.terminal_reason) !== reason) fail('REPLAY_MISMATCH');
     if (String(last.terminal_reason) !== reason) fail('REPLAY_MISMATCH');
@@ -662,6 +670,8 @@ async function loadProof(
       score: ordinalScore,
       ledgerAdmissionSeq: previousOrdinalMaxSeq,
       admissionId: String(last.admission_id),
+      rulesVersion: rules,
+      generatorVersion: String(binding.generator_version),
     });
   }
 
@@ -1150,8 +1160,10 @@ export class F2BPublicationService {
         subgameOrdinal: game.ordinal,
         score: game.score,
         achievedAtMs: proof.completedAtMs,
-        rulesVersion: TOURNAMENT_RULES_VERSION,
-        generatorVersion: TOURNAMENT_GENERATOR_VERSION,
+        // Score epoch isolation: Dynamic Fun records never compete with legacy records.
+        ...(game.rulesVersion === DYNAMIC_FUN_RANKED_RULES
+          ? { rulesVersion: game.rulesVersion, generatorVersion: game.generatorVersion }
+          : { rulesVersion: TOURNAMENT_RULES_VERSION, generatorVersion: TOURNAMENT_GENERATOR_VERSION }),
       });
       await this.#step(`after_subgame_${game.ordinal}` as F2BFaultPoint, client);
     }

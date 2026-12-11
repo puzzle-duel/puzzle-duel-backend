@@ -1,0 +1,78 @@
+{
+  "id": "ENG-07-special-chain",
+  "rulesVersion": "core-001.v4",
+  "status": "review",
+  "description": "Bomb↔lightning↔bomb activation chain in one wave; each activation once; unique clear scoring.",
+  "initialState": {
+    "rulesVersion": "core-001.v4",
+    "boardSize": 5,
+    "moveLimit": 25,
+    "baseMoveLimit": 25,
+    "bonusCap": 8,
+    "bonusGranted": 0,
+    "blocked": [],
+    "cells": [
+      [null, null, null, null, null],
+      [
+        null,
+        { "kind": "normal", "shape": "circle", "direction": "right" },
+        null,
+        { "kind": "normal", "shape": "circle", "direction": "left" },
+        null
+      ],
+      [
+        null,
+        null,
+        {
+          "kind": "lightning",
+          "shape": "triangle",
+          "direction": "up",
+          "axis": "vertical"
+        },
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        { "kind": "bomb", "shape": "diamond", "direction": "left" },
+        null,
+        null
+      ],
+      [null, null, null, null, null]
+    ],
+    "offers": [
+      {
+        "kind": "piece",
+        "piece": { "kind": "bomb", "shape": "circle", "direction": "left" }
+      },
+      {
+        "kind": "piece",
+        "piece": { "kind": "normal", "shape": "diamond", "direction": "up" }
+      },
+      {
+        "kind": "piece",
+        "piece": { "kind": "normal", "shape": "triangle", "direction": "right" }
+      }
+    ],
+    "futurePieces": [
+      { "kind": "normal", "shape": "diamond", "direction": "down" }
+    ],
+    "turnsUsed": 0,
+    "score": 0,
+    "status": "in_progress",
+    "terminalReason": null
+  },
+  "moves": [{ "offerIndex": 0, "row": 1, "col": 2 }],
+  "expectations": {
+    "outcome": "applied",
+    "finalScore": 500,
+    "waveCount": 1,
+    "clearedCount": 5,
+    "status": "in_progress",
+    "terminalReason": null,
+    "bonusGranted": 0,
+    "activationKinds": ["bomb", "lightning", "bomb"],
+    "notes": "Place bomb into circle sandwich; bomb activates lightning (vertical) which activates lower bomb. Unique clears=5 → score 500."
+  }
+}
