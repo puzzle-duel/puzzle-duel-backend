@@ -347,6 +347,44 @@ describe('F2-C ranking math and Monday window', () => {
 });
 
 describe('F2-C PostgreSQL rankings and FINAL', { concurrency: false }, () => {
+  it('blocks mixed Celestial weeks and same-day epochs before any rank or FINAL write', async () => {
+    // Synthetic owned binding fixtures test the epoch fence only; they are
+    // intentionally not valid Celestial completions and never receive scores.
+    const week = visibleWeekStarts(await dbNow())[4]!;
+    const dates = weekDates(week);
+    const created: string[] = [];
+    const seed = async (date: string, celestial: boolean) => {
+      const claim = await seedSeries({ date, mode: 'five' });
+      created.push(claim.seriesId);
+      if (celestial) {
+        await pool.query(
+          `UPDATE trusted_challenge_binding
+           SET rules_version=$2, generator_version=$3 WHERE series_key=$1`,
+          [claim.seriesId, 'core-001.v3.celestial-flow.v1', 'gen-001.tournament.celestial-flow.v1'],
+        );
+      }
+      return claim;
+    };
+    try {
+      await seed(dates[0]!, false);
+      await seed(dates[1]!, true);
+      const dailyLegacy = await rankings.readDaily({date: dates[0]!, category: 'ALL', pageSize: 10});
+      assert.equal(dailyLegacy.ok, true);
+      const dailyCelestial = await rankings.readDaily({date: dates[1]!, category: 'ALL', pageSize: 10});
+      assert.equal(dailyCelestial.ok, true);
+      assert.deepEqual(await rankings.readWeekly({weekStart: week, category:'ALL', pageSize:10}),
+        {ok:false, reason:'INCOMPLETE_SNAPSHOT'});
+      assert.equal(closedReason(await rankings.finalizeWeek(week)), 'AUTHORIZATION_FAILED');
+      assert.equal(await settlementCount(week), 0);
+      await seed(dates[1]!, false);
+      assert.deepEqual(await rankings.readDaily({date: dates[1]!, category:'ALL', pageSize:10}),
+        {ok:false, reason:'INCOMPLETE_SNAPSHOT'});
+    } finally {
+      for (const id of created) await eraseUnpublished(id);
+    }
+  });
+
+
   it('credits retrospective completed series to weekly only, never the original daily board', async () => {
     const monday = currentWeek;
     const thursdayClaimMs = Date.parse(`${currentWeek}T00:00:00.000Z`) + 3 * 86_400_000 + 12 * 3_600_000;
