@@ -1106,7 +1106,7 @@ export class TrustedGameplayService {
             );
             if (existing.rowCount) return;
             const chal = await client.query(
-              `SELECT challenge_id, initial_state_digest, initial_state_json
+              `SELECT challenge_id, rules_version, initial_state_digest, initial_state_json
                FROM trusted_challenge_binding
                WHERE series_key=$1 AND player_id=$2 AND subgame_ordinal=$3`,
               [auth.series.seriesKey, auth.principal.playerId, nextOrdinal],
@@ -1119,7 +1119,7 @@ export class TrustedGameplayService {
                  board_revision, move_cursor, state_hash, score, status,
                  terminal_reason, state_json, ledger_admission_seq,
                  writer_generation, produced_by_admission_id
-               ) VALUES ($1,$2,$3,$4,0,0,$5,0,'in_progress',NULL,$6::jsonb,0,$7,NULL)`,
+               ) VALUES ($1,$2,$3,$4,$8,0,$5,0,'in_progress',NULL,$6::jsonb,0,$7,NULL)`,
               [
                 auth.series.seriesKey,
                 auth.principal.playerId,
@@ -1130,6 +1130,9 @@ export class TrustedGameplayService {
                   ? row.initial_state_json
                   : JSON.stringify(row.initial_state_json),
                 next.writerGeneration,
+                // Celestial public checkpoint revisions track the series fence
+                // across ordinal transitions; legacy retains its stored zero.
+                row.rules_version === 'core-001.v3.celestial-flow.v1' ? next.boardRevision : 0,
               ],
             );
           },
