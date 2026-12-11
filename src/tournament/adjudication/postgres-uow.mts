@@ -14,6 +14,7 @@
 import type pg from 'pg';
 import type { Move } from '../../engine/core001v3/index.mts';
 import { prepareRankedMove } from './ranked-move-core.mts';
+import { buildCelestialPresentation } from './celestial-presentation.mts';
 import { loadBoundCelestialEngine } from './celestial-plan-binding.mts';
 import { CELESTIAL_FLOW_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
@@ -256,6 +257,8 @@ export class PostgresTrustedUnitOfWork {
       const pre = mapFence(fenceRow.rows[0]);
 
       if (pre.lastAppliedAdmissionId === input.admissionId) {
+        // Never fabricate a lost Celestial receipt from a newer board.
+        if (challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES) throw new Error('CELESTIAL_RECEIPT_MISSING');
         // Already applied via fence but result missing — reconstruct from snapshot.
         const snap = await snapshots.get(
           input.seriesKey,
@@ -469,6 +472,7 @@ export class PostgresTrustedUnitOfWork {
       }
 
       const result = freezeAdmissionResult({
+        ...(celestialEngine ? { celestialPresentation: buildCelestialPresentation(celestialEngine, engineMove, prepared) } : {}),
         admissionId: input.admissionId,
         playerId: input.playerId,
         seriesKey: input.seriesKey,
