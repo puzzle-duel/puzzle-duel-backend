@@ -746,6 +746,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           session,
           originalUtcDate,
           clientRankedRules: declaredRankedRules(req),
+          celestialWireTestAllowed: celestialWireEnabled(deps),
         });
         if (!result.ok) {
           const status =
