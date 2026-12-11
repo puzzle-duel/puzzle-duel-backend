@@ -25,6 +25,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type pg from 'pg';
 import {
   DYNAMIC_FUN_RANKED_RULES,
+  CELESTIAL_FLOW_RANKED_RULES,
   isRankedRulesVersion,
   parseRankedInitial,
   parseRankedState,
@@ -35,6 +36,8 @@ import {
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import type { PinnedManifestRegistry } from '../claims/pinned-manifest-registry.mts';
 import type { PinnedDailyManifest } from '../claims/pinned-manifest-registry.mts';
+import { loadBoundCelestialEngine } from '../adjudication/celestial-plan-binding.mts';
+import type { BoundCelestialRankedEngine } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { findUtcDailyManifestByDigest } from '../uat/postgres-utc-daily-manifests.mts';
 import { computeFourCategoryScores } from './four-category-scores.mts';
 import {
@@ -534,6 +537,23 @@ async function loadProof(
       if (rankedHash(pinnedState) !== initialDigest) fail('CHALLENGE_DIGEST_MISMATCH');
     }
 
+    // Unlike legacy replay, Celestial must load the exact private supply from
+    // the player's pinned manifest. Never infer it from the public seed.
+    let celestialEngine: BoundCelestialRankedEngine | undefined;
+    if (rules === CELESTIAL_FLOW_RANKED_RULES) {
+      try {
+        celestialEngine = await loadBoundCelestialEngine(db as pg.PoolClient, {
+          seriesKey: seriesId, playerId, subgameOrdinal: ordinal,
+          challengeId: String(binding.challenge_id), rulesVersion: rules,
+          generatorVersion: String(binding.generator_version),
+          contentVersion: String(binding.content_version),
+          initialStateDigest: initialDigest, initialState: initialState.board,
+          rankedInitialJson: initialJson as Record<string, unknown>,
+          assignedAt: new Date(claimStartedAtMs),
+        });
+      } catch { fail('CHALLENGE_DIGEST_MISMATCH'); }
+    }
+
     const moves = ledger.filter(
       (row) => intOf(row.subgame_ordinal, 'MISSING_OR_DUPLICATE_ORDINAL') === ordinal,
     );
@@ -597,6 +617,7 @@ async function loadProof(
             tap: { row: parsed.tap.row, column: parsed.tap.column },
           };
         }),
+        celestialEngine,
       );
     } catch {
       fail('REPLAY_MISMATCH');
@@ -1161,7 +1182,7 @@ export class F2BPublicationService {
         score: game.score,
         achievedAtMs: proof.completedAtMs,
         // Score epoch isolation: Dynamic Fun records never compete with legacy records.
-        ...(game.rulesVersion === DYNAMIC_FUN_RANKED_RULES
+        ...((game.rulesVersion === DYNAMIC_FUN_RANKED_RULES || game.rulesVersion === CELESTIAL_FLOW_RANKED_RULES)
           ? { rulesVersion: game.rulesVersion, generatorVersion: game.generatorVersion }
           : { rulesVersion: TOURNAMENT_RULES_VERSION, generatorVersion: TOURNAMENT_GENERATOR_VERSION }),
       });
