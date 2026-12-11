@@ -92,6 +92,8 @@ export function clientSupportsRankedRules(
   declared: readonly string[] | undefined,
   rules: RankedRulesVersion,
 ): boolean {
+  // Phase 1E: do not issue Celestial claims until safe wire and publication are integrated.
+  if (rules === 'core-001.v3.celestial-flow.v1') return false;
   if (rules === LEGACY_RANKED_RULES) return true;
   return (declared ?? []).includes(rules);
 }
