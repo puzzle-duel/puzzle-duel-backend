@@ -14,11 +14,13 @@ import {
 import {
   applyRankedMove,
   LEGACY_RANKED_RULES,
+  CELESTIAL_FLOW_RANKED_RULES,
   rankedHash,
   rankedToJson,
   resumeRankedFromSnapshot,
   type RankedRuntime,
 } from '../ruleset/ranked-ruleset.mts';
+import type { BoundCelestialRankedEngine, CelestialRankedEvent } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import type { DynamicFunMoveTrace } from '../../engine/dynamic-fun/ranked.mts';
 import type { AcceptedMoveLedgerEntry, AuthoritativeGameSnapshot } from './move-ledger.mts';
 import type { TrustedChallengeBinding } from './trusted-challenge.mts';
@@ -36,6 +38,8 @@ export type PreparedRankedMove =
       /** Snapshot `state_json` payload for Dynamic Fun; undefined for legacy. */
       rankedStateJson: Record<string, unknown> | undefined;
       trace: DynamicFunMoveTrace | null;
+      celestialEvents?: readonly CelestialRankedEvent[];
+      celestialComboCount?: number;
     }>;
 
 export function prepareRankedMove(args: {
@@ -43,8 +47,12 @@ export function prepareRankedMove(args: {
   history: readonly AcceptedMoveLedgerEntry[];
   snapshot: AuthoritativeGameSnapshot | null;
   move: Move;
+  celestialEngine?: BoundCelestialRankedEngine;
 }): PreparedRankedMove {
-  const { challenge, history, snapshot, move } = args;
+  const { challenge, history, snapshot, move, celestialEngine } = args;
+  if (challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES && !celestialEngine) {
+    return { ok: false, reason: 'REPLAY_MISMATCH' };
+  }
   let current: RankedRuntime;
   let beforeHash: string;
   if (challenge.rulesVersion === LEGACY_RANKED_RULES) {
@@ -81,7 +89,7 @@ export function prepareRankedMove(args: {
     beforeHash = expectedHash;
   }
   if (current.board.status === 'ended') return { ok: false, reason: 'POST_TERMINAL' };
-  const applied = applyRankedMove(current, move);
+  const applied = applyRankedMove(current, move, celestialEngine);
   if (applied.kind === 'rejected') return { ok: false, reason: 'MOVE_REJECTED' };
   if (applied.kind !== 'applied') return { ok: false, reason: 'MOVE_UNSAFE' };
   return {
@@ -90,7 +98,8 @@ export function prepareRankedMove(args: {
     afterHash: rankedHash(applied.next),
     applied: applied.applied,
     next: applied.next,
-    rankedStateJson: applied.next.dynamicFun ? rankedToJson(applied.next) : undefined,
+    rankedStateJson: applied.next.rulesVersion !== LEGACY_RANKED_RULES ? rankedToJson(applied.next) : undefined,
     trace: applied.trace,
+    ...(applied.celestialEvents ? { celestialEvents: applied.celestialEvents, celestialComboCount: applied.celestialComboCount } : {}),
   };
 }
