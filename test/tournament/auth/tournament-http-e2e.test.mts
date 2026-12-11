@@ -386,8 +386,8 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           ranks.readWeekly({weekStart,category,pageSize:10}),
         ]);
         for (const board of boards) {
-          assert.equal(board.ok,true);
           if (!board.ok) throw new Error('Celestial ranking denied: '+board.reason);
+          assert.equal(board.ok,true);
           assert.equal(board.rows.length,2);
           assert.deepEqual(new Set(board.rows.map(row=>row.playerId)),new Set(players.map(p=>p.playerId)));
           assert.ok(board.rows.every(row=>row.rank===1 && row.score===total));
