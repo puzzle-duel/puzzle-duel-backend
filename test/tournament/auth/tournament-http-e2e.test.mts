@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateKeyPairSync, sign, randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { ControllableClock } from '../../../src/tournament/ingress/clock.mts';
+import { ControllableClock, SystemUtcClock } from '../../../src/tournament/ingress/clock.mts';
 import { PostgresAdmissionJournal } from '../../../src/tournament/ingress/postgres-journal.mts';
 import { PostgresSeriesFenceStore } from '../../../src/tournament/ingress/series-fence.mts';
 import { PinnedRs256JwtVerifier } from '../../../src/tournament/auth/pinned-jwt-verifier.mts';
@@ -151,7 +151,7 @@ async function boot(celestial = false) {
   const writers = new PostgresSeriesWriterStore(pool);
   const fence = new PostgresSeriesFenceStore(pool);
   if (!celestial) await fence.migrate();
-  const clock = new ControllableClock(new Date());
+  const clock = celestial ? new SystemUtcClock() : new ControllableClock(new Date());
   const journal = new PostgresAdmissionJournal(pool, clock);
   if (!celestial) await journal.migrate();
   const uow = new PostgresTrustedUnitOfWork(pool);
