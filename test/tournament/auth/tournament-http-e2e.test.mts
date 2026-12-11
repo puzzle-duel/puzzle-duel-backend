@@ -140,7 +140,9 @@ async function boot(celestial = false) {
   }
 
   const sessions = new PostgresVerifiedIdentitySessionStore(pool);
-  if (!celestial) await sessions.migrate();
+  // F2 migrations intentionally exclude the verified identity/session schema.
+  // Install the actual auth store schema in both isolated harness variants.
+  await sessions.migrate();
   const manifests = buildManifest();
   const today = new Date().toISOString().slice(0, 10);
   if (celestial) await publishCelestialManifest(pool, today, Buffer.alloc(32, 19));
@@ -221,7 +223,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         const response = await fetch(env.base + '/v1/tournament/session', {
           method: 'POST', headers: { authorization },
         });
-        assert.equal(response.status, 201);
+        assert.equal(response.status, 201, response.status === 201 ? undefined : await response.clone().text());
         const session = await response.json() as {playerId:string;sessionSecret:string};
         return {
           playerId: session.playerId,
