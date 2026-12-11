@@ -122,6 +122,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       '0010_f2_privileges',
       '0011_journal_receipt_immutable',
       '0012_utc_daily_manifest',
+      '0015_celestial_row_plan',
     ]);
     for (const file of files) {
       assert.equal(file.reversible, false, file.id);
@@ -152,7 +153,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       const version = await pool.query('SHOW server_version_num');
       assert.ok(Number(version.rows[0].server_version_num) >= 180000);
       const first = await applyMigrations(pool);
-      assert.equal(first.applied.length, 13);
+      assert.equal(first.applied.length, 14);
       assert.equal(first.skipped.length, 0);
       const second = await applyMigrations(pool);
       assert.deepEqual(second.applied, []);
