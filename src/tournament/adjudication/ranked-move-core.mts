@@ -85,6 +85,49 @@ export function prepareRankedMove(args: {
       expectedHash,
     });
     if (resumed === null) return { ok: false, reason: 'REPLAY_MISMATCH' };
+    if (challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES) {
+      // All rows must belong to this exact game; the cumulative score column
+      // is a series score, while the inner board score is subgame-local.
+      if (!celestialEngine || !challenge.rankedInitialJson ||
+          snapshot.seriesKey !== challenge.seriesKey || snapshot.playerId !== challenge.playerId ||
+          snapshot.subgameOrdinal !== challenge.subgameOrdinal || snapshot.challengeId !== challenge.challengeId ||
+          resumed.board.turnsUsed !== history.length ||
+          snapshot.status !== resumed.board.status || snapshot.terminalReason !== resumed.board.terminalReason) {
+        return { ok: false, reason: 'REPLAY_MISMATCH' };
+      }
+      let hash = challenge.initialStateDigest;
+      let score = 0;
+      let revision = -1;
+      let seq = -1;
+      for (const entry of history) {
+        if (entry.seriesKey !== challenge.seriesKey || entry.playerId !== challenge.playerId ||
+            entry.subgameOrdinal !== challenge.subgameOrdinal || entry.challengeId !== challenge.challengeId ||
+            entry.stateHashBefore !== hash || !Number.isSafeInteger(entry.scoreDelta) ||
+            entry.scoreDelta < 0 || entry.boardRevisionAfter <= revision || entry.admissionSeq <= seq) {
+          return { ok: false, reason: 'REPLAY_MISMATCH' };
+        }
+        hash = entry.stateHashAfter;
+        score += entry.scoreDelta;
+        revision = entry.boardRevisionAfter;
+        seq = entry.admissionSeq;
+      }
+      if (score !== resumed.board.score ||
+          (last && (last.scoreAfter !== snapshot.score || last.boardRevisionAfter !== snapshot.boardRevision ||
+            last.admissionSeq !== snapshot.ledgerAdmissionSeq ||
+            last.admissionId !== snapshot.producedByAdmissionId))) {
+        return { ok: false, reason: 'REPLAY_MISMATCH' };
+      }
+      try {
+        const initial = celestialEngine.restore(challenge.rankedInitialJson, true);
+        const restored = celestialEngine.restore(snapshot.rankedStateJson);
+        if (rankedHash({ rulesVersion: CELESTIAL_FLOW_RANKED_RULES, board: initial.board,
+              dynamicFun: null, celestial: initial }) !== challenge.initialStateDigest ||
+            rankedHash({ rulesVersion: CELESTIAL_FLOW_RANKED_RULES, board: restored.board,
+              dynamicFun: null, celestial: restored }) !== expectedHash) {
+          return { ok: false, reason: 'REPLAY_MISMATCH' };
+        }
+      } catch { return { ok: false, reason: 'REPLAY_MISMATCH' }; }
+    }
     current = resumed;
     beforeHash = expectedHash;
   }
