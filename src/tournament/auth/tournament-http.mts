@@ -145,6 +145,8 @@ function rankedStateRequiresCapability(
 ): boolean {
   if (stateJson === null || typeof stateJson !== 'object' || Array.isArray(stateJson)) return false;
   const contract = (stateJson as { contract?: unknown }).contract;
+  // Fail closed until Celestial public-only snapshot and trace are wired.
+  if (contract === 'core-001.v3.celestial-flow.v1') return true;
   if (contract === undefined) return false;
   return typeof contract !== 'string' || !declared.includes(contract);
 }
