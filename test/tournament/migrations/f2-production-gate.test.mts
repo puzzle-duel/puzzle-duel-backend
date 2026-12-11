@@ -12,6 +12,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
+import { publishCelestialManifest, loadCelestialPlan, encodeCelestialRows, decodeCelestialRows } from '../../../src/tournament/uat/celestial-manifest-store.mts';
+import { privateCelestialPlanDigest } from '../../../src/engine/dynamic-fun/celestial-row-plan.mts';
+import { generateUtcDailyManifest } from '../../../src/tournament/uat/utc-daily-manifest.mts';
 import { evaluateLeaderboardReadEligibility } from '../../../src/tournament/results/f2a-publication-schema.mts';
 import { F2CRankingService } from '../../../src/tournament/results/f2c-rankings.mts';
 import {
@@ -28,6 +31,7 @@ import {
 
 const databaseUrl = process.env.PZD_INGRESS_DATABASE_URL?.trim();
 const GATE = 'pzd_f2_migration_gate';
+const CELESTIAL = 'pzd_f2_celestial_plan_gate';
 const UPGRADE = 'pzd_f2_migration_upgrade';
 const BROKEN = 'pzd_f2_migration_broken';
 const PROBE = 'pzd_f2_migration_probe';
@@ -87,7 +91,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
 
   after(async () => {
     if (!databaseUrl) return;
-    for (const name of [GATE, UPGRADE, BROKEN, PROBE, RESTORE, DUMP, PRIV, ABSENT]) {
+    for (const name of [GATE, UPGRADE, BROKEN, PROBE, RESTORE, DUMP, PRIV, ABSENT, CELESTIAL]) {
       await dropDatabase(name);
     }
     const admin = new pg.Client({ connectionString: urlFor('postgres') });
@@ -157,7 +161,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       assert.equal(first.skipped.length, 0);
       const second = await applyMigrations(pool);
       assert.deepEqual(second.applied, []);
-      assert.equal(second.skipped.length, 13);
+      assert.equal(second.skipped.length, 14);
       await verifyMigrations(pool);
       const settlements = await pool.query(`SELECT count(*)::int AS n FROM tournament_f2c_settlement`);
       assert.equal(Number(settlements.rows[0].n), 0, 'migration does not publish FINAL');
@@ -199,6 +203,81 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
     } finally {
       await pool.end();
     }
+  });
+
+  it('pins six private row plans atomically and preserves legacy manifests across migration', async () => {
+    await recreate(CELESTIAL);
+    const pool = new pg.Pool({ connectionString: urlFor(CELESTIAL) });
+    try {
+      const files = loadMigrationFiles();
+      await applyMigrations(pool, files.slice(0, -1));
+      const legacy = generateUtcDailyManifest('2026-12-10');
+      await pool.query(
+        'INSERT INTO public.tournament_utc_daily_manifest (utc_date,manifest_digest,content_version,manifest_text) VALUES ($1,$2,$3,$4)',
+        ['2026-12-10', legacy.digest, legacy.contentVersion, JSON.stringify(legacy)],
+      );
+      const migrated = await applyMigrations(pool, files);
+      assert.deepEqual(migrated.applied, ['0015_celestial_row_plan']);
+      await assertMigrationStartupReady(pool);
+      const legacyRow = await pool.query(
+        "SELECT manifest_text FROM public.tournament_utc_daily_manifest WHERE utc_date='2026-12-10'",
+      );
+      assert.equal(legacyRow.rows[0].manifest_text, JSON.stringify(legacy));
+      const key = Buffer.alloc(32, 17);
+      await assert.rejects(publishCelestialManifest(pool, '2026-12-10', key));
+      const [first, second] = await Promise.all([
+        publishCelestialManifest(pool, '2026-12-11', key),
+        publishCelestialManifest(pool, '2026-12-11', Buffer.alloc(32, 18)),
+      ]);
+      assert.deepEqual(first, second);
+      const count = await pool.query(
+        'SELECT count(*)::int AS n, sum(octet_length(row_payload))::int AS bytes FROM public.tournament_celestial_row_plan WHERE manifest_digest=$1',
+        [first.digest],
+      );
+      assert.equal(count.rows[0].n, 6);
+      assert.equal(count.rows[0].bytes, 47000);
+      for (let ordinal = 1; ordinal <= 6; ordinal++) {
+        const plan = await loadCelestialPlan(pool, first, ordinal);
+        const raw = first.subgames[ordinal - 1]!.initialState as Record<string, unknown>;
+        assert.equal(privateCelestialPlanDigest(plan), raw.rowPlanDigest);
+        const packed = encodeCelestialRows(plan);
+        const { rows: _rows, ...meta } = plan;
+        assert.deepEqual(decodeCelestialRows(packed, meta), plan);
+        packed[0] = 255;
+        assert.throws(() => decodeCelestialRows(packed, meta));
+      }
+      // A new pool and rotated key must use the stored plan, never regenerate.
+      const restarted = new pg.Pool({ connectionString: urlFor(CELESTIAL) });
+      try {
+        assert.deepEqual(await publishCelestialManifest(restarted, '2026-12-11', Buffer.alloc(32, 99)), first);
+      } finally { await restarted.end(); }
+      for (const command of [
+        'UPDATE public.tournament_celestial_row_plan SET row_capacity=row_capacity',
+        'DELETE FROM public.tournament_celestial_row_plan',
+        'TRUNCATE public.tournament_celestial_row_plan',
+      ]) await assert.rejects(pool.query(command), /IMMUTABLE_CELESTIAL_ROW_PLAN/);
+      const privileges = await pool.query(`
+        SELECT has_table_privilege('pzd_app_runtime','public.tournament_celestial_row_plan','SELECT') AS app_read,
+               has_table_privilege('pzd_app_runtime','public.tournament_celestial_row_plan','INSERT') AS app_insert,
+               has_table_privilege('pzd_app_runtime','public.tournament_celestial_row_plan','UPDATE') AS app_update,
+               has_table_privilege('pzd_leaderboard_reader','public.tournament_celestial_row_plan','SELECT') AS leaderboard_read
+      `);
+      assert.deepEqual(privileges.rows[0], { app_read: true, app_insert: true, app_update: false, leaderboard_read: false });
+      await pool.query(`CREATE FUNCTION public.test_celestial_fail() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN IF NEW.subgame_ordinal = 4 THEN RAISE EXCEPTION 'TEST_PLAN_FAILURE'; END IF; RETURN NEW; END; $$`);
+      await pool.query(`CREATE TRIGGER test_celestial_fail BEFORE INSERT ON public.tournament_celestial_row_plan
+        FOR EACH ROW EXECUTE FUNCTION public.test_celestial_fail()`);
+      await assert.rejects(publishCelestialManifest(pool, '2026-12-12', key), /TEST_PLAN_FAILURE/);
+      const absent = await pool.query("SELECT count(*)::int AS n FROM public.tournament_utc_daily_manifest WHERE utc_date='2026-12-12'");
+      assert.equal(absent.rows[0].n, 0);
+      const remaining = await pool.query('SELECT count(*)::int AS n FROM public.tournament_celestial_row_plan');
+      assert.equal(remaining.rows[0].n, 6);
+      await pool.query('DROP TRIGGER test_celestial_fail ON public.tournament_celestial_row_plan');
+      await pool.query('DROP FUNCTION public.test_celestial_fail()');
+      const retry = await publishCelestialManifest(pool, '2026-12-12', key);
+      assert.notEqual(retry.digest, first.digest);
+      assert.deepEqual((await applyMigrations(pool)).applied, []);
+    } finally { await pool.end(); }
   });
 
   it('preserves an existing F1 claim and a publication across the F2 upgrade', async () => {
