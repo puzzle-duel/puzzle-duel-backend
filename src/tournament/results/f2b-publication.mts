@@ -938,6 +938,7 @@ export class F2BPublicationService {
   readonly #manifests: PinnedManifestRegistry;
   readonly #enableUtcDailyManifests: boolean;
   readonly #hooks: F2BHooks;
+  readonly testOnlyAtomicCertificateCandidate: boolean;
 
   constructor(
     pool: pg.Pool,
@@ -946,6 +947,7 @@ export class F2BPublicationService {
       readonly manifests: PinnedManifestRegistry;
       readonly enableUtcDailyManifests?: boolean;
       readonly hooks?: F2BHooks;
+      readonly testOnlyAtomicCertificateCandidate?: boolean;
     },
   ) {
     if (
@@ -959,6 +961,7 @@ export class F2BPublicationService {
     this.#manifests = options.manifests;
     this.#enableUtcDailyManifests = options.enableUtcDailyManifests === true;
     this.#hooks = options.hooks ?? {};
+    this.testOnlyAtomicCertificateCandidate = options.testOnlyAtomicCertificateCandidate === true;
   }
 
   async migrate(): Promise<void> {
@@ -967,6 +970,7 @@ export class F2BPublicationService {
   }
 
   async publish(input: F2BPublishInput): Promise<F2BPublishResult> {
+    if (this.testOnlyAtomicCertificateCandidate) throw new Error('CERTIFICATE_UOW_REQUIRED');
     const prepared = this.#prepare(input);
     if ('outcome' in prepared) return prepared;
     const client = await this.#pool.connect();
@@ -1060,14 +1064,16 @@ export class F2BPublicationService {
   async publishOnOpenTransaction(
     client: pg.PoolClient,
     input: F2BPublishInput,
+    registerCertificateFinalizer?: (finalize: () => Promise<void>) => void,
   ): Promise<F2BPublishResult> {
+    if (this.testOnlyAtomicCertificateCandidate && !registerCertificateFinalizer) throw new Error('CERTIFICATE_UOW_REQUIRED');
     const prepared = this.#prepare(input);
     if ('outcome' in prepared) return prepared;
     let wrote = false;
     try {
       return await this.#writeVerified(client, prepared, () => {
         wrote = true;
-      });
+      }, registerCertificateFinalizer);
     } catch (err) {
       if (err instanceof PublicationRejection && !wrote) {
         return { outcome: 'rejected', reason: err.reason };
@@ -1113,6 +1119,7 @@ export class F2BPublicationService {
     client: pg.PoolClient,
     input: F2BPublishInput,
     onBeforeWrite: () => void,
+    registerCertificateFinalizer?: (finalize: () => Promise<void>) => void,
   ): Promise<F2BPublishResult> {
     await lockSeriesForTransaction(client, input.seriesId);
     await this.#step('after_lock', client);
@@ -1150,6 +1157,12 @@ export class F2BPublicationService {
       if ((closed.rowCount ?? 0) > 0) return { outcome: 'rejected', reason: 'PERIOD_CLOSED' };
     }
 
+    let certificateTransactionId: string | null = null;
+    if (this.testOnlyAtomicCertificateCandidate) {
+      const tx = await client.query("SELECT pg_current_xact_id()::text AS xid, current_setting('transaction_isolation') AS isolation");
+      if (tx.rows[0]?.isolation !== 'repeatable read' || typeof tx.rows[0]?.xid !== 'string') throw new Error('CERTIFICATE_SNAPSHOT_REQUIRED');
+      certificateTransactionId = tx.rows[0].xid;
+    }
     const proof = await timeAsync('publication_proof', () => loadProof(client, input.seriesId, this.#manifests, {
       playerId: input.playerId,
       writerGeneration: input.writerGeneration,
@@ -1271,6 +1284,21 @@ export class F2BPublicationService {
       proof.completedAtMs,
     );
 
+    if (certificateTransactionId !== null) {
+      if (!registerCertificateFinalizer || proof.subgames.some(game=>game.rulesVersion!==CELESTIAL_FLOW_RANKED_RULES)) throw new Error('CERTIFICATE_CELESTIAL_UOW_REQUIRED');
+      const transactionId = certificateTransactionId;
+      const verified = Object.freeze({
+        authorized: true as const, seriesId: proof.seriesId, playerId: proof.playerId,
+        originalUtcDate: proof.originalUtcDate, revision: 1, easy: proof.easy,
+        medium: proof.medium, hard: proof.hard, all: proof.all, onTimeAwarded: proof.onTimeAwarded,
+      });
+      // Closure captures the private replay result, same client and transaction.
+      // Never return it in the public F2B result or accept client authority.
+      registerCertificateFinalizer(async () => {
+        const { persistFreshPublicationCertificateCandidate } = await import('./verified-evidence-certificate.mts');
+        await persistFreshPublicationCertificateCandidate(client,transactionId,proof.h1AdmissionId,verified,this.#key);
+      });
+    }
     return { outcome: 'published', ...bodyFromProof(proof, input.commandIdempotencyKey, seal) };
   }
 
