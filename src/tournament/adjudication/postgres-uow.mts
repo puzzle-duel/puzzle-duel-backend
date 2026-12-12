@@ -98,9 +98,11 @@ export type AdjudicateMoveResult =
     };
 
 export type SixGamePublisher = {
+  readonly testOnlyAtomicCertificateCandidate?: boolean;
   publishOnOpenTransaction(
     client: pg.PoolClient,
     input: F2BPublishInput,
+    registerCertificateFinalizer?: (finalize: () => Promise<void>) => void,
   ): Promise<F2BPublishResult>;
 };
 
@@ -180,7 +182,9 @@ export class PostgresTrustedUnitOfWork {
       client.release(destroy);
     };
     try {
-      await client.query('BEGIN');
+      const publisherForMove = this.#sixGamePublisher;
+      const candidate = input.subgameOrdinal === 6 && publisherForMove?.testOnlyAtomicCertificateCandidate === true;
+      await client.query(candidate ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
       await timeAsync('weekly_lock_wait', () => lockWeeklySettlement(client));
       await timeAsync('series_lock_wait', () => lockSeriesForTransaction(client, input.seriesKey));
       await this.#fault('after_lock');
@@ -443,8 +447,9 @@ export class PostgresTrustedUnitOfWork {
         originalUtcDate: string;
         completedAtMs: number;
       } | null = null;
-      if (this.#sixGamePublisher && terminal && input.subgameOrdinal === 6) {
-        const publisher = this.#sixGamePublisher;
+      const certificateFinalizers: (() => Promise<void>)[] = [];
+      if (publisherForMove && terminal && input.subgameOrdinal === 6) {
+        const publisher = publisherForMove;
         const published = await timeAsync('publication', () => publisher.publishOnOpenTransaction(
           client,
           {
@@ -454,6 +459,7 @@ export class PostgresTrustedUnitOfWork {
             commandIdempotencyKey: `h1:${input.admissionId}`,
             event: 'h1_terminal_move',
           },
+          candidate ? (finalize) => { certificateFinalizers.push(finalize); } : undefined,
         ));
         if (published.outcome === 'rejected') {
           throw new Error(`F2B_PUBLICATION_REJECTED:${published.reason}`);
@@ -499,6 +505,8 @@ export class PostgresTrustedUnitOfWork {
       await this.#fault('before_outcome');
       await this.#writeOutcome(client, input.admissionId, 'applied', result);
       await this.#fault('after_outcome');
+      if (candidate && badgeCompletion && certificateFinalizers.length !== 1) throw new Error('CERTIFICATE_FINALIZER_REQUIRED');
+      for (const finalize of certificateFinalizers) await finalize();
 
       await this.#fault('before_commit');
       await client.query('COMMIT');
