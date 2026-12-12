@@ -958,6 +958,12 @@ export class F2BPublicationService {
     if ('outcome' in prepared) return prepared;
     const client = await this.#pool.connect();
     let committed = false;
+    let released = false;
+    const release = (destroy = false): void => {
+      if (released) return;
+      released = true;
+      client.release(destroy);
+    };
     try {
       await client.query('BEGIN');
       await lockWeeklySettlement(client);
@@ -965,6 +971,8 @@ export class F2BPublicationService {
       await this.#step('before_commit', client);
       await client.query('COMMIT');
       committed = true;
+      // Post-commit hooks and award operations can acquire their own clients.
+      release();
       if (this.#hooks.afterCommit) await this.#hooks.afterCommit();
       if (result.outcome === 'published') {
         try {
@@ -1001,8 +1009,10 @@ export class F2BPublicationService {
         try {
           await client.query('ROLLBACK');
         } catch {
-          // The transaction may already be aborted.
+          release(true);
         }
+        // Duplicate reconciliation also uses the pool; never hold the old slot.
+        release();
       }
       if (!committed && isUniqueViolation(err)) {
         try {
@@ -1025,7 +1035,7 @@ export class F2BPublicationService {
       }
       throw err;
     } finally {
-      client.release();
+      release();
     }
   }
 
