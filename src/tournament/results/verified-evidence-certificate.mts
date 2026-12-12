@@ -1,5 +1,5 @@
 /** PZD-66 F2a prototype. NOT wired into any runtime read/write authority.
- * PostgreSQL 18 evidence encoding v1; a major/encoding change requires re-certification.
+ * PostgreSQL 18 evidence encoding v2; a major/encoding change requires re-certification.
  * Issue only after strict replay in the same repeatable-read snapshot. */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type pg from 'pg';
@@ -8,7 +8,7 @@ import type { LeaderboardReadEligibility } from './f2a-publication-schema.mts';
 
 type Eligible = Extract<LeaderboardReadEligibility, { authorized: true }>;
 type Db = pg.Pool | pg.PoolClient;
-type Certificate = Readonly<{ version: 1; keyId: 'prototype-v1'; evidence: string; result: Eligible; seal: string }>;
+type Certificate = Readonly<{ version: 2; keyId: 'prototype-v1'; evidence: string; result: Eligible; seal: string }>;
 const HEX = /^[0-9a-f]{64}$/;
 
 // Single SQL statement snapshot; exact ordered durable read evidence, not a
@@ -17,10 +17,27 @@ const HEX = /^[0-9a-f]{64}$/;
 // Include full selected row JSON for ledger/snapshot/binding/publication and
 // explicit journal fields used by loadProof. Hex encode binary plans independent
 // of bytea_output. This prototype supports durable Celestial manifests only.
-export async function verifiedEvidenceDigest(db: Db, seriesId: string): Promise<string | null> {
-  const response = await db.query<{ digest: string }>(`
-    SELECT encode(sha256(convert_to(jsonb_build_object(
-      'encoding', 'pzd-evidence-pg18-v1',
+export async function verifiedEvidenceDigests(db: Db, seriesIds: readonly string[]): Promise<Map<string, string>> {
+  if (seriesIds.length > 1000 || new Set(seriesIds).size !== seriesIds.length) throw new Error('CERTIFICATE_BATCH_INVALID');
+  if (seriesIds.length === 0) return new Map();
+  const response = await db.query<{ series_id: string; digest: string }>(`
+    WITH selected AS MATERIALIZED (
+      SELECT series_id, player_id, original_utc_date, started_at_ms, manifest_digest, status
+      FROM public.tournament_daily_claim WHERE series_id=ANY($1::uuid[]) AND status='COMPLETED'
+    ), distinct_manifests AS MATERIALIZED (
+      SELECT DISTINCT manifest_digest FROM selected
+    ), shared_evidence AS MATERIALIZED (
+      SELECT d.manifest_digest, encode(sha256(convert_to(jsonb_build_object(
+        'encoding', 'pzd-shared-manifest-pg18-v1',
+        'manifest', (SELECT jsonb_agg(jsonb_build_array(m.manifest_digest,m.content_version,m.manifest_text) ORDER BY m.utc_date) FROM public.tournament_utc_daily_manifest m WHERE m.manifest_digest=d.manifest_digest),
+        'plans', (SELECT jsonb_agg(jsonb_build_array(p.subgame_ordinal,p.manifest_id,p.row_plan_version,p.board_size,p.move_limit,p.row_capacity,encode(p.row_payload,'hex'),p.row_plan_digest) ORDER BY p.subgame_ordinal) FROM public.tournament_celestial_row_plan p WHERE p.manifest_digest=d.manifest_digest)
+      )::text,'UTF8')), 'hex') AS digest
+      FROM distinct_manifests d
+      WHERE (SELECT count(*) FROM public.tournament_utc_daily_manifest m WHERE m.manifest_digest=d.manifest_digest)=1
+        AND (SELECT count(*) FROM public.tournament_celestial_row_plan p WHERE p.manifest_digest=d.manifest_digest)=6
+    )
+    SELECT c.series_id::text AS series_id, encode(sha256(convert_to(jsonb_build_object(
+      'encoding', 'pzd-evidence-pg18-v2',
       'claim', jsonb_build_array(c.series_id, c.player_id, to_char(c.original_utc_date,'YYYY-MM-DD'), c.started_at_ms, c.manifest_digest, c.status),
       'fence', (SELECT jsonb_build_array(f.status, f.writer_generation, f.score, f.results_published) FROM public.series_fence_state f WHERE f.series_key=c.series_id::text),
       'bindings', (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.subgame_ordinal) FROM public.trusted_challenge_binding b WHERE b.series_key=c.series_id::text AND b.player_id=c.player_id),
@@ -29,28 +46,32 @@ export async function verifiedEvidenceDigest(db: Db, seriesId: string): Promise<
       'journal', (SELECT jsonb_agg(jsonb_build_array(j.admission_id,j.outcome,j.command_type,j.admission_seq,j.player_id,j.series_key,j.trusted_received_at_ms) ORDER BY j.admission_id)
         FROM public.command_admission_journal j WHERE j.series_key=c.series_id::text AND j.admission_id IN
           (SELECT l.admission_id FROM public.accepted_move_ledger l WHERE l.series_key=c.series_id::text AND l.player_id=c.player_id)),
-      'manifest', (SELECT jsonb_agg(jsonb_build_array(m.manifest_digest,m.content_version,m.manifest_text) ORDER BY m.utc_date) FROM public.tournament_utc_daily_manifest m WHERE m.manifest_digest=c.manifest_digest),
-      'plans', (SELECT jsonb_agg(jsonb_build_array(p.subgame_ordinal,p.manifest_id,p.row_plan_version,p.board_size,p.move_limit,p.row_capacity,encode(p.row_payload,'hex'),p.row_plan_digest) ORDER BY p.subgame_ordinal) FROM public.tournament_celestial_row_plan p WHERE p.manifest_digest=c.manifest_digest),
+      'shared_manifest_evidence', shared.digest,
       'completion', (SELECT to_jsonb(x) FROM public.tournament_daily_series_completion x WHERE x.series_id=c.series_id),
       'scores', (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.subgame_ordinal) FROM public.tournament_verified_subgame_score x WHERE x.series_id=c.series_id),
       'categories', (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.category) FROM public.tournament_daily_result_category x WHERE x.series_id=c.series_id),
       'badge', (SELECT to_jsonb(x) FROM public.tournament_on_time_badge x WHERE x.series_id=c.series_id),
       'provenance', (SELECT to_jsonb(x) FROM public.tournament_f2b_trusted_provenance x WHERE x.series_id=c.series_id)
     )::text,'UTF8')), 'hex') AS digest
-    FROM public.tournament_daily_claim c
-    WHERE c.series_id=$1 AND c.status='COMPLETED'
-      AND EXISTS (SELECT 1 FROM public.tournament_utc_daily_manifest m WHERE m.manifest_digest=c.manifest_digest)
-      AND (SELECT count(*) FROM public.tournament_celestial_row_plan p WHERE p.manifest_digest=c.manifest_digest)=6
-  `, [seriesId]);
-  const digest = response.rows[0]?.digest;
-  return response.rowCount === 1 && typeof digest === 'string' && HEX.test(digest) ? digest : null;
+    FROM selected c JOIN shared_evidence shared ON shared.manifest_digest=c.manifest_digest
+  `, [seriesIds]);
+  const digests = new Map<string,string>();
+  const requested = new Set(seriesIds);
+  for (const row of response.rows) {
+    if (!requested.has(row.series_id) || digests.has(row.series_id) || typeof row.digest !== 'string' || !HEX.test(row.digest)) throw new Error('CERTIFICATE_BATCH_INVALID');
+    digests.set(row.series_id,row.digest);
+  }
+  return digests;
+}
+export async function verifiedEvidenceDigest(db: Db, seriesId: string): Promise<string | null> {
+  return (await verifiedEvidenceDigests(db,[seriesId])).get(seriesId) ?? null;
 }
 
 function seal(key: string, evidence: string, result: Eligible): string {
   if (key.length < 32 || !HEX.test(evidence)) throw new Error('CERTIFICATE_INVALID');
   // Fixed ordered tuple, versioned domain; no reliance on object key order.
   return createHmac('sha256', key).update(JSON.stringify([
-    'pzd-verified-evidence-certificate', 1, 'prototype-v1', evidence,
+    'pzd-verified-evidence-certificate', 2, 'prototype-v1', evidence,
     result.seriesId,result.playerId,result.originalUtcDate,result.revision,
     result.easy,result.medium,result.hard,result.all,result.onTimeAwarded,
   ]), 'utf8').digest('hex');
@@ -66,7 +87,7 @@ export async function issuePrototypeCertificate(pool: pg.Pool, seriesId: string,
     const result = await authorizePublishedSeries(client, seriesId, key);
     const evidence = result.authorized ? await verifiedEvidenceDigest(client, seriesId) : null;
     const certificate = result.authorized && evidence ? Object.freeze({
-      version: 1 as const, keyId: 'prototype-v1' as const, evidence,
+      version: 2 as const, keyId: 'prototype-v1' as const, evidence,
       result: Object.freeze(result), seal: seal(key, evidence, result),
     }) : null;
     await client.query('COMMIT');
@@ -80,10 +101,33 @@ export async function issuePrototypeCertificate(pool: pg.Pool, seriesId: string,
 /** Test-only verification. Never use as public ranking authority yet. */
 export async function verifyPrototypeCertificate(db: Db, seriesId: string, key: string, cert: Certificate): Promise<boolean> {
   try {
-    if (cert.version !== 1 || cert.keyId !== 'prototype-v1' || cert.result.authorized !== true ||
+    if (cert.version !== 2 || cert.keyId !== 'prototype-v1' || cert.result.authorized !== true ||
         cert.result.seriesId !== seriesId || !HEX.test(cert.seal) || !HEX.test(cert.evidence)) return false;
     const expected = seal(key, cert.evidence, cert.result);
     if (!timingSafeEqual(Buffer.from(cert.seal,'hex'), Buffer.from(expected,'hex'))) return false;
     return (await verifiedEvidenceDigest(db, seriesId)) === cert.evidence;
   } catch { return false; }
+}
+
+/** Prototype batch verification; one coherent statement for all signed
+ * evidence. No certificate can authorize another series; absent rows deny.
+ * The caller must not treat this as ranking authority until rollout gates. */
+export async function verifyPrototypeCertificates(db: Db, key: string, certs: readonly Certificate[]): Promise<Map<string, boolean>> {
+  const results = new Map<string, boolean>();
+  try {
+    if (certs.length > 1000) throw new Error('CERTIFICATE_BATCH_INVALID');
+    const valid = new Map<string, Certificate>();
+    for (const cert of certs) {
+      const id = cert.result.seriesId;
+      if (results.has(id)) return new Map();
+      results.set(id,false);
+      if (cert.version !== 2 || cert.keyId !== 'prototype-v1' || cert.result.authorized !== true ||
+          !HEX.test(cert.seal) || !HEX.test(cert.evidence)) continue;
+      const expected = seal(key,cert.evidence,cert.result);
+      if (timingSafeEqual(Buffer.from(cert.seal,'hex'),Buffer.from(expected,'hex'))) valid.set(id,cert);
+    }
+    const digests = await verifiedEvidenceDigests(db,[...valid.keys()]);
+    for (const [id,cert] of valid) results.set(id,digests.get(id) === cert.evidence);
+    return results;
+  } catch { return new Map(); }
 }
