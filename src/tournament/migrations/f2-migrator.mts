@@ -254,21 +254,64 @@ export async function assertMigrationStartupReady(
   pool: Queryable,
   files = loadMigrationFiles(),
 ): Promise<void> {
+  await assertMigrationReadyWithTriggers(pool, files, REQUIRED_SECURITY_TRIGGERS);
+}
+
+async function assertMigrationReadyWithTriggers(
+  pool: Queryable, files: MigrationFile[], triggers: readonly string[],
+): Promise<void> {
   await assertPostgres18(pool);
   await verifyMigrations(pool, files);
   const found = await pool.query(
     `SELECT tgname, tgenabled::text AS enabled
      FROM pg_trigger
      WHERE NOT tgisinternal AND tgname = ANY($1::text[])`,
-    [REQUIRED_SECURITY_TRIGGERS],
+    [triggers],
   );
   const enabledByName = new Map(found.rows.map((row) => [String(row.tgname), String(row.enabled)]));
-  for (const name of REQUIRED_SECURITY_TRIGGERS) {
+  for (const name of triggers) {
     const enabled = enabledByName.get(name);
     if (enabled !== 'O' && enabled !== 'A') {
       throw new MigrationRefusal('SECURITY_TRIGGER_DISABLED', `${name} is not an enabled security trigger`);
     }
   }
+}
+
+/** Explicit, staging-only, disabled-feature transition. Strictly verify
+ * either the complete canonical schema or the exact predecessor; never
+ * tolerate an unknown version, partial DDL, checksum error, or missing
+ * predecessor trigger. Other startup callers retain the full guard.
+ */
+export async function assertStagingCelestialMigrationReady(pool: Queryable): Promise<void> {
+  const files = loadMigrationFiles();
+  const env = process.env;
+  const bridge = env.PZD_RUNTIME_PROFILE === 'staging' &&
+    env.PZD_STAGING_TOURNAMENT_ENABLED === 'true' &&
+    env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED === 'true' &&
+    env.NODE_ENV?.trim() !== 'production' && env.NODE_ENV?.trim() !== 'prod' &&
+    !env.PZD_RANKED_CELESTIAL_FLOW_RULES && !env.PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE;
+  if (!bridge) return assertMigrationStartupReady(pool, files);
+  if (files.length !== 14 || files.at(-1)?.id !== '0015_celestial_row_plan') {
+    throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Unexpected Celestial bridge build');
+  }
+  const identity = await pool.query(
+    `SELECT current_database() AS db, pg_is_in_recovery() AS recovery,
+       (inet_server_addr() IS NULL OR inet_server_addr() IN ('127.0.0.1'::inet,'::1'::inet)) AS local`);
+  if (identity.rows[0]?.db !== 'pzd_staging' ||
+      identity.rows[0]?.recovery !== false || identity.rows[0]?.local !== true) {
+    throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Celestial bridge requires local staging primary');
+  }
+  const history = await readHistoryStrict(pool);
+  if (history.has('0015_celestial_row_plan')) return assertMigrationStartupReady(pool, files);
+  // Refuse half-applied DDL; the approved wrapper is transactional.
+  const objects = await pool.query(
+    `SELECT to_regclass('public.tournament_celestial_row_plan') AS plan,
+       to_regprocedure('public.pzd_reject_celestial_row_plan_mutation()') AS fn`);
+  if (objects.rows[0]?.plan !== null || objects.rows[0]?.fn !== null) {
+    throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Partial Celestial migration');
+  }
+  await assertMigrationReadyWithTriggers(pool, files.slice(0,-1),
+    REQUIRED_SECURITY_TRIGGERS.filter(name=>name!=='trg_pzd_celestial_row_plan_immutable'));
 }
 
 async function assertPostgres18(pool: Queryable): Promise<void> {
