@@ -134,22 +134,18 @@ function validateManifest(manifest: PinnedDailyManifest): void {
 /** Server-only load: verifies the persisted bytes and manifest binding.
  * No secret required after publication; rotation cannot change a pinned plan.
  */
-export async function loadCelestialPlan(
-  db: pg.Pool | pg.PoolClient, manifest: PinnedDailyManifest, ordinal: number,
-): Promise<PrivateCelestialRowPlan> {
-  validateManifest(manifest);
+type CelestialPlanRow = {
+  manifest_id: string; row_plan_version: string; board_size: number; move_limit: number;
+  row_capacity: number; row_payload: Buffer; row_plan_digest: string;
+};
+
+function validateStoredPlan(
+  manifest: PinnedDailyManifest, ordinal: number, row: CelestialPlanRow,
+): PrivateCelestialRowPlan {
   const difficulty = difficultyAt(ordinal);
-  const subgame = manifest.subgames[ordinal - 1]!;
-  const initial = subgame.initialState as Record<string, unknown>;
-  const result = await db.query<{
-    manifest_id: string; row_plan_version: string; board_size: number; move_limit: number;
-    row_capacity: number; row_payload: Buffer; row_plan_digest: string;
-  }>(`SELECT manifest_id, row_plan_version, board_size, move_limit, row_capacity,
-        row_payload, row_plan_digest FROM public.tournament_celestial_row_plan
-      WHERE manifest_digest=$1 AND subgame_ordinal=$2`, [manifest.digest, ordinal]);
-  const row = result.rows[0];
+  const initial = manifest.subgames[ordinal - 1]!.initialState as Record<string, unknown>;
   const balance = CELESTIAL_RANKED_BALANCE[difficulty];
-  if (result.rowCount !== 1 || !row || row.manifest_id !== manifest.contentVersion ||
+  if (row.manifest_id !== manifest.contentVersion ||
       row.row_plan_version !== CELESTIAL_PRIVATE_ROW_PLAN_VERSION ||
       row.board_size !== balance.boardSize || row.move_limit !== balance.moveLimit ||
       row.row_capacity !== celestialRankedRowCapacity(balance.moveLimit) ||
@@ -161,6 +157,40 @@ export async function loadCelestialPlan(
   const engine = bindCelestialRankedEngine(plan, String(initial.rowPlanDigest), difficulty);
   engine.restore(initial, true);
   return plan;
+}
+
+export async function loadCelestialPlan(
+  db: pg.Pool | pg.PoolClient, manifest: PinnedDailyManifest, ordinal: number,
+): Promise<PrivateCelestialRowPlan> {
+  validateManifest(manifest);
+  difficultyAt(ordinal);
+  const result = await db.query<CelestialPlanRow>(
+    `SELECT manifest_id, row_plan_version, board_size, move_limit, row_capacity,
+        row_payload, row_plan_digest FROM public.tournament_celestial_row_plan
+      WHERE manifest_digest=$1 AND subgame_ordinal=$2`, [manifest.digest, ordinal]);
+  const row = result.rows[0];
+  if (result.rowCount !== 1 || !row) throw new Error('CELESTIAL_PLAN_BINDING_INVALID');
+  return validateStoredPlan(manifest, ordinal, row);
+}
+
+/** Proof-local batch, not a cache. All six durable rows must be present,
+ * ordered, and individually validated with the same checks as a single load. */
+export async function loadCelestialPlansForProof(
+  db: pg.Pool | pg.PoolClient, manifest: PinnedDailyManifest,
+): Promise<readonly PrivateCelestialRowPlan[]> {
+  validateManifest(manifest);
+  const result = await db.query<CelestialPlanRow & { subgame_ordinal: number }>(
+    `SELECT subgame_ordinal, manifest_id, row_plan_version, board_size, move_limit,
+        row_capacity, row_payload, row_plan_digest FROM public.tournament_celestial_row_plan
+      WHERE manifest_digest=$1 ORDER BY subgame_ordinal`, [manifest.digest]);
+  if (result.rowCount !== 6 || result.rows.length !== 6) {
+    throw new Error('CELESTIAL_PLAN_BINDING_INVALID');
+  }
+  return Object.freeze(result.rows.map((row, index) => {
+    const ordinal = index + 1;
+    if (row.subgame_ordinal !== ordinal) throw new Error('CELESTIAL_PLAN_BINDING_INVALID');
+    return validateStoredPlan(manifest, ordinal, row);
+  }));
 }
 
 /** Server-only lookup. Returns null only for a genuinely absent day.
