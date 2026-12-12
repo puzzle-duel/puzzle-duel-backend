@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createServer } from 'node:http';
+import { performance } from 'node:perf_hooks';
+import { createRequestPerformance, withRequestPerformance, finishRequestPerformance } from '../../../src/diagnostics/request-performance.mts';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -195,8 +197,22 @@ async function boot(celestial = false) {
       }),
   });
 
+  // Test-only measurement: fixed categories and numeric timings, never URLs,
+  // player IDs, request bodies, keys or SQL. No production handler changes.
+  const profiles: { kind: 'command' | 'board' | 'results'; elapsedMs: number; stages: ReturnType<typeof finishRequestPerformance> }[] = [];
   const server = createServer((req, res) => {
-    void handler(req, res);
+    const path = (req.url ?? '').split('?')[0]!;
+    const kind = req.method === 'POST' && path.endsWith('/commands') ? 'command' :
+      req.method === 'GET' && path.endsWith('/board') ? 'board' :
+      req.method === 'GET' && path.endsWith('/results') ? 'results' : null;
+    if (!celestial || !kind) { void handler(req, res); return; }
+    const context = createRequestPerformance();
+    const start = performance.now();
+    res.once('finish', () => {
+      const stages = finishRequestPerformance(context);
+      if (res.statusCode === 200) profiles.push({ kind, elapsedMs: performance.now() - start, stages });
+    });
+    void withRequestPerformance(context, () => handler(req, res));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -207,6 +223,7 @@ async function boot(celestial = false) {
     base,
     bearer,
     today,
+    profiles,
     close: async () => {
       await new Promise<void>((resolve, reject) =>
         server.close((e) => (e ? reject(e) : resolve())),
@@ -377,6 +394,30 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       }
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,2);
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_celestial_row_plan')).rows[0].n,6);
+      // CI-host profiling baseline, not a staging SLO or load test. Separate
+      // finalization from ordinary commands by the publication timing marker.
+      const summarize = (values: number[]) => {
+        const sorted = [...values].sort((a,b) => a-b);
+        const quantile = (q: number) => sorted.length ? Math.round(sorted[Math.ceil(q*sorted.length)-1]!) : null;
+        return { count: sorted.length, p50: quantile(.5), p95: quantile(.95), p99: quantile(.99) };
+      };
+      const groups = {
+        ordinaryCommand: env.profiles.filter(p => p.kind === 'command' && !p.stages.publication),
+        publicationCommand: env.profiles.filter(p => p.kind === 'command' && p.stages.publication),
+        board: env.profiles.filter(p => p.kind === 'board'),
+        results: env.profiles.filter(p => p.kind === 'results'),
+      };
+      for (const [kind, samples] of Object.entries(groups)) {
+        assert.ok(samples.length > 0, 'missing profiling group: '+kind);
+        const stages = Object.fromEntries(['command','board_projection','publication','publication_proof','post_commit_awards','engine_replay','pool_acquire','weekly_lock_wait','series_lock_wait','results_authorization'].map(stage => {
+          const values = samples.flatMap(p => {
+            const metric = p.stages[stage as keyof typeof p.stages];
+            return metric ? [metric.durationMs] : [];
+          });
+          return [stage, summarize(values)];
+        }));
+        console.log('PZD66_CI_PROFILE '+JSON.stringify({kind, elapsedMs:summarize(samples.map(p=>p.elapsedMs)),stages}));
+      }
       // Count actual SQL calls without replacing the durable database or replay.
       // Each proof must load its owned manifest once and all six private plans.
       const counts = { manifest: 0, plan: 0, redundantClaim: 0 };
