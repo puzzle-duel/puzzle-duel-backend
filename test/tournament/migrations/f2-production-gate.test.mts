@@ -30,6 +30,7 @@ import {
   applyMigrations,
   applyRollback,
   assertMigrationStartupReady,
+  assertStagingCelestialMigrationReady,
   loadMigrationFiles,
   MigrationRefusal,
   rollbackDisposition,
@@ -457,7 +458,20 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       await applyMigrations(pool,canonicalFiles.slice(0,-1));
       const client=await pool.connect();
       const checksum=createHash('sha256').update(wrapper).digest('hex');
+      const bridgeEnv:Record<string,string|undefined>={NODE_ENV:'test',PZD_RUNTIME_PROFILE:'staging',PZD_STAGING_TOURNAMENT_ENABLED:'true',PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED:'true',PZD_STAGING_DATABASE_URL:urlFor('pzd_staging'),PZD_RANKED_CELESTIAL_FLOW_RULES:undefined,PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE:undefined};
+      const previousEnv=Object.fromEntries(Object.keys(bridgeEnv).map(key=>[key,process.env[key]]));
+      function setEnv(values:Record<string,string|undefined>){for(const [key,value] of Object.entries(values)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
       try{
+        setEnv(bridgeEnv);
+        await assertStagingCelestialMigrationReady(client);
+        await assert.rejects(assertMigrationStartupReady(client),/0015_celestial_row_plan is not applied/);
+        process.env.PZD_RANKED_CELESTIAL_FLOW_RULES='core-001.v3.celestial-flow.v1';
+        await assert.rejects(assertStagingCelestialMigrationReady(client),/0015_celestial_row_plan is not applied/);
+        setEnv(bridgeEnv);
+        await client.query('BEGIN');
+        await client.query('CREATE TABLE public.tournament_celestial_row_plan(id int)');
+        await assert.rejects(assertStagingCelestialMigrationReady(client),/Partial Celestial migration/);
+        await client.query('ROLLBACK');
         // Refuse a superuser executing the staging wrapper directly.
         await client.query('BEGIN');
         await assert.rejects(client.query(wrapper),/CELESTIAL_STAGING_IDENTITY_REQUIRED/);
@@ -479,6 +493,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
         await client.query('INSERT INTO pzd_staging_migration_history(migration_id,sha256) VALUES ($1,$2)',[target.id,checksum]);
         await client.query('COMMIT');
         await assertMigrationStartupReady(client);
+        await assertStagingCelestialMigrationReady(client);
         await client.query('BEGIN READ ONLY');
         await client.query('SET LOCAL ROLE pzd_migration_owner');
         const checked=await client.query(verify);
@@ -491,7 +506,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
         await client.query('SET LOCAL ROLE pzd_migration_owner');
         await assert.rejects(client.query(wrapper),/CELESTIAL_F2_HISTORY_CONFLICT/);
         await client.query('ROLLBACK');
-      }finally{await client.query('ROLLBACK');client.release();}
+      }finally{setEnv(previousEnv);await client.query('ROLLBACK');client.release();}
     }finally{
       if(pool)await pool.end();
       if(created)await admin.query('DROP DATABASE pzd_staging');
