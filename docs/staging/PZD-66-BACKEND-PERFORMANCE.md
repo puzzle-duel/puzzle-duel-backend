@@ -31,3 +31,7 @@ Provisional targets (not measured yet): normal command p95 <=50 ms, series p95 <
 ## Gate
 
 Phase A code and tests authored; tests, CI and physical staging UAT NOT_RUN at initial commit. No merge, deployment, migration or staging modification. CI and real-device Log Gönder exact correlation required before acceptance. 
+
+## Phase B — request-scoped instrumentation candidate
+
+Fixed stage allowlist, monotonic elapsed time, bounded count and duration, AsyncLocalStorage only around staging tournament HTTP, attached to existing HTTP event. Inspector emits only numeric stage metrics indexed by HTTP row; no client report contract change. Nested timings overlap; pool_acquire measures explicit UoW checkouts only, not every implicit pool.query; publication_proof includes database and replay. No standalone SQL timing or benchmark yet. CI and live staging UAT pending.
