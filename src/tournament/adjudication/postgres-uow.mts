@@ -172,6 +172,12 @@ export class PostgresTrustedUnitOfWork {
     input: AdjudicateMoveInput,
   ): Promise<AdjudicateMoveResult> {
     const client = await this.#pool.connect();
+    let released = false;
+    const release = (destroy = false): void => {
+      if (released) return;
+      released = true;
+      client.release(destroy);
+    };
     try {
       await client.query('BEGIN');
       await lockWeeklySettlement(client);
@@ -494,6 +500,9 @@ export class PostgresTrustedUnitOfWork {
 
       await this.#fault('before_commit');
       await client.query('COMMIT');
+      // The durable outcome (including any XP outbox) is committed. Do not
+      // reserve a pool slot while post-commit work acquires its own clients.
+      release();
 
       if (this.#faults.afterCommitBeforeResponse) {
         await this.#faults.afterCommitBeforeResponse();
@@ -533,15 +542,18 @@ export class PostgresTrustedUnitOfWork {
         ...(progressionAward === undefined ? {} : { progressionAward }),
       };
     } catch (err) {
-      try {
-        await client.query('ROLLBACK');
-      } catch {
-        // ignore
+      if (!released) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          release(true);
+        }
       }
       // Do NOT mark rejected — leave pending so retry can complete atomically.
+      // A post-commit fault must not touch the released connection.
       throw err;
     } finally {
-      client.release();
+      release();
     }
   }
 
