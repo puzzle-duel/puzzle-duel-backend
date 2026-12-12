@@ -11,25 +11,44 @@ import { privateCelestialPlanDigest } from '../../engine/dynamic-fun/celestial-r
 import { loadCelestialPlan } from '../uat/celestial-manifest-store.mts';
 import { findUtcDailyManifestByDigest } from '../uat/postgres-utc-daily-manifests.mts';
 import type { TrustedChallengeBinding } from './trusted-challenge.mts';
+import type { PinnedDailyManifest } from '../claims/pinned-manifest-registry.mts';
 
 /** Read within the caller's transaction; immutable plan and manifest. */
 export async function loadBoundCelestialEngine(
   db: pg.Pool | pg.PoolClient, binding: TrustedChallengeBinding,
 ): Promise<BoundCelestialRankedEngine> {
+  assertBindingShape(binding);
+  const claim = await db.query<{ manifest_digest: string }>(
+    'SELECT manifest_digest FROM public.tournament_daily_claim WHERE series_id=$1 AND player_id=$2',
+    [binding.seriesKey, binding.playerId],
+  );
+  if (claim.rowCount !== 1) throw new Error('CELESTIAL_CLAIM_UNBOUND');
+  const digest = claim.rows[0]!.manifest_digest.trim();
+  const manifest = await findUtcDailyManifestByDigest(db, digest);
+  if (!manifest) throw new Error('CELESTIAL_MANIFEST_BINDING_INVALID');
+  return loadCelestialEngineFromClaimManifest(db, binding, digest, manifest);
+}
+
+function assertBindingShape(binding: TrustedChallengeBinding): void {
   if (binding.rulesVersion !== CELESTIAL_RANKED_RULES ||
       binding.generatorVersion !== CELESTIAL_RANKED_GENERATOR ||
       !Number.isInteger(binding.subgameOrdinal) || binding.subgameOrdinal < 1 ||
       binding.subgameOrdinal > 6 || !binding.rankedInitialJson) {
     throw new Error('CELESTIAL_CHALLENGE_INVALID');
   }
-  const claim = await db.query<{ manifest_digest: string }>(
-    'SELECT manifest_digest FROM public.tournament_daily_claim WHERE series_id=$1 AND player_id=$2',
-    [binding.seriesKey, binding.playerId],
-  );
-  if (claim.rowCount !== 1) throw new Error('CELESTIAL_CLAIM_UNBOUND');
-  const manifest = await findUtcDailyManifestByDigest(db, claim.rows[0]!.manifest_digest.trim());
-  const subgame = manifest?.subgames[binding.subgameOrdinal - 1];
-  if (!manifest || !subgame || subgame.ordinal !== binding.subgameOrdinal ||
+}
+
+/** Internal replay helper: caller must have read the exact owned claim and
+ * manifest from durable storage in this same proof. Never accepts client data,
+ * caches across requests, or grants authorization on its own. Each ordinal's
+ * persisted private plan and both initial-state hashes are still verified. */
+export async function loadCelestialEngineFromClaimManifest(
+  db: pg.Pool | pg.PoolClient, binding: TrustedChallengeBinding,
+  ownedClaimDigest: string, manifest: PinnedDailyManifest,
+): Promise<BoundCelestialRankedEngine> {
+  assertBindingShape(binding);
+  const subgame = manifest.subgames[binding.subgameOrdinal - 1];
+  if (manifest.digest !== ownedClaimDigest.trim() || !subgame || subgame.ordinal !== binding.subgameOrdinal ||
       subgame.challengeId !== binding.challengeId || subgame.generatorVersion !== binding.generatorVersion ||
       subgame.contentVersion !== binding.contentVersion) {
     throw new Error('CELESTIAL_MANIFEST_BINDING_INVALID');
