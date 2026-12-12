@@ -8,6 +8,7 @@
  * MemoryVerifiedAuthorizationGateway is never used on these routes.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { timeAsync } from '../../diagnostics/request-performance.mts';
 import { DiagnosticReportStore } from '../../diagnostics/report-store.mts';
 import { safeDiagnosticErrorCode } from '../../diagnostics/http-correlation.mts';
 import {
@@ -862,11 +863,11 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             : validated.command.commandType === 'device_handoff'
               ? validated.command.expectedWriterGeneration
               : undefined;
-        const decision = await gameplay.handleClientCommand(validated.command, {
+        const decision = await timeAsync('command', () => gameplay.handleClientCommand(validated.command, {
           seriesKeyHint: seriesId,
           playerIdHint: session.playerId,
           writerGenerationHint: writerHint,
-        });
+        }));
         if (decision.decision === 'unavailable') {
           send(res, 503, { error: decision.reason });
           return;
@@ -890,9 +891,9 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         let authoritativeBoard: Record<string, unknown> | null = null;
         if (validated.command.commandType === 'move') {
           try {
-            const latest = await loadOwnedBoard(
+            const latest = await timeAsync('board_projection', () => loadOwnedBoard(
               deps, session.playerId, seriesId, session.sessionId, declaredRankedRules(req),
-            );
+            ));
             if (latest.status === 200 &&
                 latest.body.boardRevision === decision.boardRevision &&
                 latest.body.stateHash === decision.stateHash) {
@@ -1059,7 +1060,7 @@ async function sendOwnedBoard(
   sessionId: string,
   clientRankedRules: readonly string[] = [],
 ): Promise<void> {
-  const result = await loadOwnedBoard(deps, playerId, seriesId, sessionId, clientRankedRules);
+  const result = await timeAsync('board_projection', () => loadOwnedBoard(deps, playerId, seriesId, sessionId, clientRankedRules));
   send(res, result.status, result.body);
 }
 
@@ -1248,9 +1249,10 @@ async function sendOwnedResults(
     send(res, 404, { error: 'NOT_FOUND' });
     return;
   }
-  const eligibility = await evaluateLeaderboardReadEligibility(deps.pool, seriesId, {
-    provenanceKey: deps.provenanceKey,
-  });
+  const provenanceKey = deps.provenanceKey;
+  const eligibility = await timeAsync('results_authorization', () => evaluateLeaderboardReadEligibility(deps.pool, seriesId, {
+    provenanceKey,
+  }));
   if (!eligibility.authorized) {
     send(res, 409, { error: eligibility.reason });
     return;
@@ -1331,9 +1333,10 @@ async function sendLeaderboard(
     send(res, 400, { error: 'MALFORMED_REQUEST' });
     return;
   }
-  const result = board === 'daily'
-    ? await deps.rankings.readDaily({ date: period, category, pageSize, cursor })
-    : await deps.rankings.readWeekly({ weekStart: period, category, pageSize, cursor });
+  const rankings = deps.rankings;
+  const result = await timeAsync('ranking_read', () => board === 'daily'
+    ? rankings.readDaily({ date: period, category, pageSize, cursor })
+    : rankings.readWeekly({ weekStart: period, category, pageSize, cursor }));
   if (!result.ok) {
     send(res, result.reason === 'SNAPSHOT_CHANGED' ? 409 : 400, { error: result.reason });
     return;
@@ -1347,7 +1350,7 @@ async function sendLeaderboard(
     onTimeAwarded: row.onTimeAwarded,
     self: row.playerId === playerId,
   }));
-  const rows = await enrichLeaderboardRows(deps.pool, playerId, plainRows, includeIdentity);
+  const rows = await timeAsync('ranking_enrichment', () => enrichLeaderboardRows(deps.pool, playerId, plainRows, includeIdentity));
   send(res, 200, {
     board: result.board,
     period: result.period,
