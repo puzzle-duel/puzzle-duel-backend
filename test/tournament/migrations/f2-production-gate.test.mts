@@ -12,6 +12,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
+import { assertPreparedCelestialWeek, celestialWeekDates, prepareCelestialWeek } from '../../../src/tournament/uat/celestial-week-preparation.mts';
+import { rankedCelestialActivation } from '../../../src/tournament/ruleset/ranked-celestial-flag.mts';
 import { publishCelestialManifest, loadCelestialPlan, encodeCelestialRows, decodeCelestialRows } from '../../../src/tournament/uat/celestial-manifest-store.mts';
 import { bindTrustedChallenge } from '../../../src/tournament/adjudication/trusted-challenge.mts';
 import { PostgresTrustedChallengeStore, PostgresAuthoritativeSnapshotStore, PostgresAcceptedMoveLedger } from '../../../src/tournament/adjudication/postgres-stores.mts';
@@ -428,6 +430,63 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       assert.notEqual(retry.digest, first.digest);
       assert.deepEqual((await applyMigrations(pool)).applied, []);
     } finally { await pool.end(); }
+  });
+
+  it('prepares a future whole UTC week atomically, refuses mixed or incomplete cutover, and preserves plans on retry', async () => {
+    await recreate(CELESTIAL);
+    const pool = new pg.Pool({connectionString:urlFor(CELESTIAL)});
+    try {
+      await applyMigrations(pool);
+      const time=await pool.query("SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint AS ms");
+      const day=new Date(Number(time.rows[0].ms));
+      day.setUTCHours(0,0,0,0);
+      day.setUTCDate(day.getUTCDate()+((8-day.getUTCDay())%7||7)+14);
+      const monday=day.toISOString().slice(0,10);
+      const dates=celestialWeekDates(monday);
+      const key=Buffer.alloc(32,41);
+      const baseEnv={NODE_ENV:'test',PZD_RUNTIME_PROFILE:'staging',PZD_STAGING_TOURNAMENT_ENABLED:'true',
+        PZD_RANKED_CELESTIAL_FLOW_RULES:'core-001.v3.celestial-flow.v1',PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE:monday};
+      assert.equal(rankedCelestialActivation(baseEnv).enabled,true);
+      assert.equal(rankedCelestialActivation({...baseEnv,NODE_ENV:'production'}).enabled,false);
+      assert.equal(rankedCelestialActivation({...baseEnv,PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE:dates[1]}).enabled,false);
+      assert.equal(rankedCelestialActivation({...baseEnv,PZD_RANKED_CELESTIAL_FLOW_RULES:''}).enabled,false);
+      await assert.rejects(prepareCelestialWeek(pool,dates[1]!,key),/CELESTIAL_CUTOVER_NOT_MONDAY/);
+      async function verify(start:string) {
+        const client=await pool.connect();
+        try{
+          await client.query('BEGIN');
+          return await assertPreparedCelestialWeek(client,start);
+        }finally{await client.query('ROLLBACK');client.release();}
+      }
+      await assert.rejects(verify(monday),/CELESTIAL_WEEK_NOT_PREPARED/);
+      await pool.query(`CREATE FUNCTION public.test_week_fail() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN IF NEW.subgame_ordinal=4 AND NEW.manifest_id LIKE '%${dates[5]}' THEN
+          RAISE EXCEPTION 'TEST_WEEK_FAILURE'; END IF; RETURN NEW; END; $$`);
+      await pool.query(`CREATE TRIGGER test_week_fail BEFORE INSERT ON public.tournament_celestial_row_plan
+        FOR EACH ROW EXECUTE FUNCTION public.test_week_fail()`);
+      await assert.rejects(prepareCelestialWeek(pool,monday,key),/TEST_WEEK_FAILURE/);
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM tournament_utc_daily_manifest')).rows[0].n,0);
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM tournament_celestial_row_plan')).rows[0].n,0);
+      await pool.query('DROP TRIGGER test_week_fail ON tournament_celestial_row_plan');
+      await pool.query('DROP FUNCTION test_week_fail()');
+      const [first,second]=await Promise.all([
+        prepareCelestialWeek(pool,monday,key),prepareCelestialWeek(pool,monday,Buffer.alloc(32,42)),
+      ]);
+      assert.deepEqual(first,second);
+      assert.equal(first.length,7);
+      assert.equal((await verify(monday)).size,7);
+      const totals=await pool.query('SELECT count(*)::int AS n,sum(octet_length(row_payload))::int AS bytes FROM tournament_celestial_row_plan');
+      assert.deepEqual(totals.rows[0],{n:42,bytes:329000});
+      const next=new Date(day.getTime()+7*86400000).toISOString().slice(0,10);
+      const legacyDay=celestialWeekDates(next)[3]!;
+      const legacy=generateUtcDailyManifest(legacyDay);
+      await pool.query('INSERT INTO tournament_utc_daily_manifest (utc_date,manifest_digest,content_version,manifest_text) VALUES ($1,$2,$3,$4)',
+        [legacyDay,legacy.digest,legacy.contentVersion,JSON.stringify(legacy)]);
+      await assert.rejects(prepareCelestialWeek(pool,next,key));
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM tournament_utc_daily_manifest')).rows[0].n,8);
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM tournament_celestial_row_plan')).rows[0].n,42);
+      assert.deepEqual(await prepareCelestialWeek(pool,monday,Buffer.alloc(32,99)),first);
+    }finally{await pool.end();}
   });
 
   it('preserves an existing F1 claim and a publication across the F2 upgrade', async () => {
