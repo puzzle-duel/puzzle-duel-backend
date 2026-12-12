@@ -22,6 +22,7 @@ import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR } from '../../engine
 import { parseUtcDateMs, utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import { evaluateLeaderboardReadEligibility } from './f2a-publication-schema.mts';
+import { readVerifiedCertificateBatchCandidate } from './verified-evidence-certificate.mts';
 
 export const F2C_CATEGORIES = ['EASY', 'MEDIUM', 'HARD', 'ALL'] as const;
 export type F2CCategory = (typeof F2C_CATEGORIES)[number];
@@ -453,13 +454,15 @@ function intOf(value: unknown, reason: F2CProvisionalReason): number {
 export class F2CRankingService {
   readonly #pool: pg.Pool;
   readonly #key: string;
+  readonly #certifiedCandidate: boolean;
 
-  constructor(pool: pg.Pool, options: { readonly provenanceKey: string }) {
+  constructor(pool: pg.Pool, options: { readonly provenanceKey: string; readonly testOnlyCertifiedProvisionalCandidate?: boolean }) {
     if (typeof options.provenanceKey !== 'string' || options.provenanceKey.length < 32) {
       throw new Error('F2B_PROVENANCE_KEY_UNCONFIGURED');
     }
     this.#pool = pool;
     this.#key = options.provenanceKey;
+    this.#certifiedCandidate = options.testOnlyCertifiedProvisionalCandidate === true;
   }
 
   async migrate(): Promise<void> {
@@ -623,6 +626,27 @@ export class F2CRankingService {
     pageSize: number;
     cursor?: string;
   }): Promise<F2CReadResult> {
+    if (!this.#certifiedCandidate) return this.#readSnapshot(args,this.#pool,null);
+    const client = await this.#pool.connect();
+    let destroy = false;
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const result = await this.#readSnapshot(args,client,client);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      try { await client.query('ROLLBACK'); } catch { destroy = true; }
+      throw err;
+    } finally { client.release(destroy); }
+  }
+
+  async #readSnapshot(args: {
+    board: F2CBoard;
+    period: string;
+    category: F2CCategory;
+    pageSize: number;
+    cursor?: string;
+  }, db: Queryable, certifiedClient: pg.PoolClient | null): Promise<F2CReadResult> {
     if (!isCategory(args.category)) return { ok: false, reason: 'INVALID_PERIOD' };
     if (pageSizeError(args.pageSize)) return { ok: false, reason: 'INVALID_PAGE_SIZE' };
     const periodMs = parseUtcDateMs(args.period);
@@ -647,10 +671,10 @@ export class F2CRankingService {
     }
     let frozen: { ok: true; settlementId: string; rows: F2CRankRow[] } | F2CReadResult | null;
     try {
-      const now = await dbNowMs(this.#pool);
+      const now = await dbNowMs(db);
       const visible = new Set(visibleWeekStarts(now));
       if (!visible.has(weekStart)) return { ok: false, reason: 'PERIOD_NOT_VISIBLE' };
-      frozen = await this.#frozenBoard(args.board, args.period, weekStart, args.category);
+      frozen = await this.#frozenBoard(db, args.board, args.period, weekStart, args.category);
     } catch (err) {
       if (err instanceof SettlementClosed) return { ok: false, reason: 'INCOMPLETE_SNAPSHOT' };
       throw err;
@@ -667,9 +691,11 @@ export class F2CRankingService {
       const dates = args.board === 'daily' ? [args.period] : weekDates(weekStart);
       let authorized: readonly AuthorizedDaily[];
       try {
-        const claims = await timeAsync('ranking_claims', () => this.#loadClaims(this.#pool, dates));
-        await timeAsync('ranking_epoch', () => this.#assertCelestialEpochHomogeneous(this.#pool, claims));
-        authorized = await timeAsync('ranking_authorization', () => this.#authorizeCompleted(this.#pool, claims, false));
+        const claims = await timeAsync('ranking_claims', () => this.#loadClaims(db, dates));
+        await timeAsync('ranking_epoch', () => this.#assertCelestialEpochHomogeneous(db, claims));
+        authorized = await timeAsync('ranking_authorization', () => certifiedClient
+          ? this.#authorizeCertifiedCandidate(certifiedClient,claims)
+          : this.#authorizeCompleted(db, claims, false));
       } catch (err) {
         if (err instanceof SettlementClosed && err.reason === 'DUPLICATE_DAILY_CREDIT') {
           return { ok: false, reason: 'DUPLICATE_DAILY_CREDIT' };
@@ -740,25 +766,26 @@ export class F2CRankingService {
   }
 
   async #frozenBoard(
+    db: Queryable,
     board: F2CBoard,
     period: string,
     weekStart: string,
     category: F2CCategory,
   ): Promise<{ ok: true; settlementId: string; rows: F2CRankRow[] } | F2CReadResult | null> {
-    const settlement = await this.#pool.query(
+    const settlement = await db.query(
       `SELECT settlement_id::text AS settlement_id
        FROM tournament_f2c_settlement WHERE week_start = $1::date`,
       [weekStart],
     );
     if (settlement.rows.length !== 1) return null;
     const settlementId = String(settlement.rows[0]!.settlement_id);
-    const header = await this.#pool.query(
+    const header = await db.query(
       `SELECT row_count FROM tournament_f2c_board_header
        WHERE settlement_id = $1 AND board = $2 AND period_start = $3::date AND category = $4`,
       [settlementId, board, period, category],
     );
     if (header.rows.length !== 1) return { ok: false, reason: 'INCOMPLETE_SNAPSHOT' };
-    const stored = await this.#pool.query(
+    const stored = await db.query(
       `SELECT player_id, score, rank, display_position, on_time_awarded
        FROM tournament_f2c_rank_snapshot
        WHERE settlement_id = $1 AND board = $2 AND period_start = $3::date AND category = $4
@@ -824,6 +851,30 @@ export class F2CRankingService {
       if (Number(row.subgame_ordinal) === 1) first.add(String(row.series_key));
     }
     if (first.size !== claims.length) throw new SettlementClosed('AUTHORIZATION_FAILED');
+  }
+
+  /** Explicit test-only candidate. No runtime caller opts in. FINAL settlement
+   * continues to use strict replay; no fallback on missing certificates. */
+  async #authorizeCertifiedCandidate(client: pg.PoolClient, claims: readonly {seriesId:string;playerId:string;originalUtcDate:string;status:string}[]): Promise<AuthorizedDaily[]> {
+    const completed = claims.filter(c=>c.status==='COMPLETED');
+    const byId = new Map(completed.map(c=>[c.seriesId,c]));
+    if (byId.size !== completed.length) throw new SettlementClosed('AUTHORIZATION_FAILED');
+    const seen = new Set<string>();
+    const authorized: AuthorizedDaily[] = [];
+    for (let offset=0;offset<completed.length;offset+=1000) {
+      const batch = completed.slice(offset,offset+1000);
+      const results = await readVerifiedCertificateBatchCandidate(client,batch.map(c=>c.seriesId),this.#key);
+      for (const result of results) {
+        const claim = byId.get(result.seriesId);
+        if (!claim || claim.playerId!==result.playerId || claim.originalUtcDate!==result.originalUtcDate) continue;
+        const key = `${claim.playerId}|${claim.originalUtcDate}`;
+        if (seen.has(key)) throw new SettlementClosed('DUPLICATE_DAILY_CREDIT');
+        seen.add(key);
+        authorized.push({seriesId:result.seriesId,playerId:result.playerId,originalUtcDate:result.originalUtcDate,
+          easy:result.easy,medium:result.medium,hard:result.hard,all:result.all,onTimeAwarded:result.onTimeAwarded});
+      }
+    }
+    return authorized;
   }
 
   async #authorizeCompleted(
