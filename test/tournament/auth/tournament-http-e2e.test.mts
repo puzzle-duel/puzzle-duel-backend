@@ -39,7 +39,7 @@ import { F2CRankingService, formatUtcDate } from '../../../src/tournament/result
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
 import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
-import { issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
+import { issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
 import { resolveActiveSubgameOrdinal } from '../../../src/tournament/claims/active-ordinal.mts';
 
 const url = process.env.PZD_INGRESS_DATABASE_URL;
@@ -520,6 +520,24 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       await assert.rejects(env.pool.query('TRUNCATE public.tournament_verified_evidence_certificate'),/IMMUTABLE_VERIFIED_EVIDENCE_CERTIFICATE/);
       assert.equal(await storedCount(),2);
       console.log('PZD66_CERTIFICATE_PERSISTENCE '+JSON.stringify({count:2,duplicate:'verified',immutability:'verified'}));
+      const reader = await env.pool.connect();
+      try {
+        const ids = certificates.map(cert=>cert.result.seriesId);
+        await assert.rejects(readVerifiedCertificateBatchCandidate(reader,ids,certificateKey),/CERTIFICATE_SNAPSHOT_REQUIRED/);
+        await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const started = performance.now();
+        const persisted = await readVerifiedCertificateBatchCandidate(reader,ids,certificateKey);
+        const elapsedMs = Math.round(performance.now()-started);
+        assert.deepEqual(persisted.sort((a,b)=>a.seriesId.localeCompare(b.seriesId)),
+          certificates.map(cert=>cert.result).sort((a,b)=>a.seriesId.localeCompare(b.seriesId)));
+        assert.deepEqual(await readVerifiedCertificateBatchCandidate(reader,ids,'wrong-key-'.repeat(4)),[]);
+        assert.deepEqual(await readVerifiedCertificateBatchCandidate(reader,[randomUUID()],certificateKey),[]);
+        await assert.rejects(readVerifiedCertificateBatchCandidate(reader,[ids[0]!,ids[0]!],certificateKey),/CERTIFICATE_BATCH_INVALID/);
+        await reader.query('COMMIT');
+        console.log('PZD66_CERTIFICATE_STORED_BATCH '+JSON.stringify({count:persisted.length,elapsedMs}));
+      } finally {
+        try { await reader.query('ROLLBACK'); } finally { reader.release(); }
+      }
       // Count actual SQL calls without replacing the durable database or replay.
       // Each proof must load its owned manifest once and all six private plans.
       const counts = { manifest: 0, plan: 0, redundantClaim: 0 };
