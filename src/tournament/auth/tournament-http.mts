@@ -19,6 +19,9 @@ import type { PostgresSameDeviceRecovery } from './postgres-same-device-recovery
 import type { PostgresUnanchoredWriterReclaim } from './unanchored-writer-reclaim.mts';
 import type { DeviceRecoveryProofInput } from './device-recovery-proof.mts';
 import type { AtomicDailyClaimBootstrap } from '../claims/atomic-claim-bootstrap.mts';
+import { loadCelestialPublicBoard } from '../adjudication/celestial-public-board.mts';
+import { CELESTIAL_FLOW_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
+import { stagingCelestialWireEnabled } from '../ruleset/ranked-celestial-flag.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
 import type { PostgresSeriesWriterStore } from './series-writer-binding.mts';
 import { SessionAuthorizationGateway, type WriterDenialCategory } from './session-authorization-gateway.mts';
@@ -142,9 +145,11 @@ function declaredRankedRules(req: IncomingMessage): readonly string[] {
 function rankedStateRequiresCapability(
   stateJson: unknown,
   declared: readonly string[],
+  celestialWire = false,
 ): boolean {
   if (stateJson === null || typeof stateJson !== 'object' || Array.isArray(stateJson)) return false;
   const contract = (stateJson as { contract?: unknown }).contract;
+  if (contract === CELESTIAL_FLOW_RANKED_RULES && !celestialWire) return true;
   if (contract === undefined) return false;
   return typeof contract !== 'string' || !declared.includes(contract);
 }
@@ -239,6 +244,8 @@ export interface TournamentHttpDeps {
    */
   diagnosticSink?: (line: string) => void;
   rankedHttpGate?: RankedHttpGateConfig;
+  /** Test harness only; not wired to staging or production bootstraps. */
+  celestialWireTestEnabled?: boolean;
   /**
    * Optional injected runtime env that may ONLY tighten denial (P0-FG02).
    * Never overrides a real `process.env.NODE_ENV=production|prod` veto.
@@ -246,6 +253,22 @@ export interface TournamentHttpDeps {
    * env to force deny, but cannot use NODE_ENV=test to enable under prod.
    */
   actualRuntimeEnv?: NodeJS.ProcessEnv;
+}
+
+function celestialWireEnabled(deps: TournamentHttpDeps): boolean {
+  // Real staging config must satisfy both independent server gates.
+  if (deps.rankedHttpGate?.runtimeProfile === 'staging' &&
+      stagingCelestialWireEnabled() &&
+      resolveRankedHttpFeatureGate(deps.rankedHttpGate, { injectedRuntimeEnv: deps.actualRuntimeEnv }).enabled) {
+    return true;
+  }
+  // Explicit test harness opt-in, never from an HTTP header or public config.
+  return deps.celestialWireTestEnabled === true &&
+    deps.rankedHttpGate?.runtimeProfile === 'test' &&
+    deps.actualRuntimeEnv?.NODE_ENV === 'test' &&
+    process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'prod' &&
+    process.env.PZD_RUNTIME_PROFILE !== 'production' && process.env.PZD_RUNTIME_PROFILE !== 'staging' &&
+    resolveRankedHttpFeatureGate(deps.rankedHttpGate, { injectedRuntimeEnv: deps.actualRuntimeEnv }).enabled;
 }
 
 type RateBucket = { count: number; resetAt: number };
@@ -730,6 +753,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           session,
           originalUtcDate,
           clientRankedRules: declaredRankedRules(req),
+          celestialWireTestAllowed: celestialWireEnabled(deps),
         });
         if (!result.ok) {
           const status =
@@ -804,6 +828,20 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         const validated = validateUntrustedClientCommand(parsed);
         if (!validated.ok) {
           send(res, 400, { error: validated.reason });
+          return;
+        }
+
+        // A client header cannot enable Celestial. An owned Celestial series
+        // is rejected before command admission unless the test gate and
+        // capability both hold. Non-owned series retain existing auth behavior.
+        const celestialClaim = await deps.pool.query(
+          `SELECT 1 FROM trusted_challenge_binding
+           WHERE series_key=$1 AND player_id=$2 AND rules_version=$3 LIMIT 1`,
+          [seriesId, session.playerId, CELESTIAL_FLOW_RANKED_RULES],
+        );
+        if (celestialClaim.rowCount &&
+            (!celestialWireEnabled(deps) || !declaredRankedRules(req).includes(CELESTIAL_FLOW_RANKED_RULES))) {
+          send(res, 426, { error: 'CLIENT_UPGRADE_REQUIRED' });
           return;
         }
 
@@ -972,8 +1010,24 @@ async function loadOwnedBoard(
     return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
   }
   const row = snap.rows[0]!;
-  if (rankedStateRequiresCapability(row.state_json, clientRankedRules)) {
+  if (rankedStateRequiresCapability(row.state_json, clientRankedRules, celestialWireEnabled(deps))) {
     return { status: 426, body: { error: 'CLIENT_UPGRADE_REQUIRED' } };
+  }
+  let publicState: unknown = row.state_json;
+  if (row.state_json?.contract === CELESTIAL_FLOW_RANKED_RULES) {
+    // Fence and checkpoint must be from the same revision; never fall back to
+    // a raw private state when a concurrent write or integrity check fails.
+    if (Number(row.board_revision) !== fence.boardRevision) {
+      return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
+    }
+    try {
+      publicState = await loadCelestialPublicBoard(deps.pool, {
+        seriesKey: seriesId, playerId, ordinal,
+        expectedRevision: Number(row.board_revision), expectedHash: String(row.state_hash),
+      });
+    } catch {
+      return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
+    }
   }
   return { status: 200, body: {
     seriesId,
@@ -987,7 +1041,7 @@ async function loadOwnedBoard(
     gameStatus: String(row.status),
     terminalReason: row.terminal_reason === null ? null : String(row.terminal_reason),
     stateHash: String(row.state_hash),
-    state: row.state_json,
+    state: publicState,
     writerGeneration: writer.writerGeneration,
     writerSessionMatches: writer.sessionId === sessionId && writer.playerId === playerId,
     idleDeadlineAtMs: fence.idleDeadlineAt.getTime(),

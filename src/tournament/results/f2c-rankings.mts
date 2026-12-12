@@ -17,6 +17,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { parseUtcDateMs, utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import { evaluateLeaderboardReadEligibility } from './f2a-publication-schema.mts';
@@ -551,6 +552,7 @@ export class F2CRankingService {
       const seriesIds = claims.map((claim) => claim.seriesId).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
       for (const seriesId of seriesIds) await lockSeriesForTransaction(client, seriesId);
       const lockedClaims = await this.#loadClaims(client, dates);
+      await this.#assertCelestialEpochHomogeneous(client, lockedClaims);
       await this.#assertSessionsSettled(client, lockedClaims, now);
       const watermark = await this.#pendingBarrier(client, lockedClaims.map((claim) => claim.seriesId), cutoffMs);
       const authorized = await this.#authorizeCompleted(client, lockedClaims, true);
@@ -665,10 +667,14 @@ export class F2CRankingService {
       let authorized: readonly AuthorizedDaily[];
       try {
         const claims = await this.#loadClaims(this.#pool, dates);
+        await this.#assertCelestialEpochHomogeneous(this.#pool, claims);
         authorized = await this.#authorizeCompleted(this.#pool, claims, false);
       } catch (err) {
         if (err instanceof SettlementClosed && err.reason === 'DUPLICATE_DAILY_CREDIT') {
           return { ok: false, reason: 'DUPLICATE_DAILY_CREDIT' };
+        }
+        if (err instanceof SettlementClosed && err.reason === 'AUTHORIZATION_FAILED') {
+          return { ok: false, reason: 'INCOMPLETE_SNAPSHOT' };
         }
         throw err;
       }
@@ -787,6 +793,36 @@ export class F2CRankingService {
       originalUtcDate: String(row.original_utc_date),
       status: String(row.status),
     }));
+  }
+
+  /** Celestial changes the scoring opportunity and board budgets. Never
+   * aggregate it with another rules epoch in a daily or weekly ranking.
+   * Use the exact owned binding for every loaded claim, including active
+   * claims, so a later completion cannot silently change a mixed board.
+   * Legacy-only behavior and already frozen FINAL boards stay unchanged.
+   */
+  async #assertCelestialEpochHomogeneous(
+    db: Queryable,
+    claims: readonly { seriesId: string; playerId: string }[],
+  ): Promise<void> {
+    if (claims.length === 0) return;
+    const result = await db.query(
+      `SELECT series_key, player_id, subgame_ordinal, rules_version, generator_version
+       FROM trusted_challenge_binding WHERE series_key = ANY($1::text[])`,
+      [claims.map(claim => claim.seriesId)],
+    );
+    const bySeries = new Map(claims.map(claim => [claim.seriesId, claim.playerId]));
+    const owned = result.rows.filter(row => bySeries.get(String(row.series_key)) === String(row.player_id));
+    if (!owned.some(row => row.rules_version === CELESTIAL_RANKED_RULES)) return;
+    const first = new Set<string>();
+    for (const row of owned) {
+      if (row.rules_version !== CELESTIAL_RANKED_RULES ||
+          row.generator_version !== CELESTIAL_RANKED_GENERATOR) {
+        throw new SettlementClosed('AUTHORIZATION_FAILED');
+      }
+      if (Number(row.subgame_ordinal) === 1) first.add(String(row.series_key));
+    }
+    if (first.size !== claims.length) throw new SettlementClosed('AUTHORIZATION_FAILED');
   }
 
   async #authorizeCompleted(

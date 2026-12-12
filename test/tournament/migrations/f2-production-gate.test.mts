@@ -4,7 +4,7 @@
  * This file does not enable ranked HTTP and does not connect to a production database.
  */
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -12,12 +12,25 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
+import { assertPreparedCelestialWeek, celestialWeekDates, prepareCelestialWeek } from '../../../src/tournament/uat/celestial-week-preparation.mts';
+import { rankedCelestialActivation } from '../../../src/tournament/ruleset/ranked-celestial-flag.mts';
+import { publishCelestialManifest, loadCelestialPlan, encodeCelestialRows, decodeCelestialRows } from '../../../src/tournament/uat/celestial-manifest-store.mts';
+import { bindTrustedChallenge } from '../../../src/tournament/adjudication/trusted-challenge.mts';
+import { PostgresTrustedChallengeStore, PostgresAuthoritativeSnapshotStore, PostgresAcceptedMoveLedger } from '../../../src/tournament/adjudication/postgres-stores.mts';
+import { PostgresTrustedUnitOfWork, type AdjudicateMoveInput } from '../../../src/tournament/adjudication/postgres-uow.mts';
+import { loadCelestialPublicBoard } from '../../../src/tournament/adjudication/celestial-public-board.mts';
+import { loadBoundCelestialEngine } from '../../../src/tournament/adjudication/celestial-plan-binding.mts';
+import { replayRanked } from '../../../src/tournament/ruleset/ranked-ruleset.mts';
+import { clientSupportsRankedRules } from '../../../src/tournament/claims/atomic-claim-bootstrap.mts';
+import { privateCelestialPlanDigest } from '../../../src/engine/dynamic-fun/celestial-row-plan.mts';
+import { generateUtcDailyManifest } from '../../../src/tournament/uat/utc-daily-manifest.mts';
 import { evaluateLeaderboardReadEligibility } from '../../../src/tournament/results/f2a-publication-schema.mts';
 import { F2CRankingService } from '../../../src/tournament/results/f2c-rankings.mts';
 import {
   applyMigrations,
   applyRollback,
   assertMigrationStartupReady,
+  assertStagingCelestialMigrationReady,
   loadMigrationFiles,
   MigrationRefusal,
   rollbackDisposition,
@@ -28,6 +41,7 @@ import {
 
 const databaseUrl = process.env.PZD_INGRESS_DATABASE_URL?.trim();
 const GATE = 'pzd_f2_migration_gate';
+const CELESTIAL = 'pzd_f2_celestial_plan_gate';
 const UPGRADE = 'pzd_f2_migration_upgrade';
 const BROKEN = 'pzd_f2_migration_broken';
 const PROBE = 'pzd_f2_migration_probe';
@@ -87,7 +101,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
 
   after(async () => {
     if (!databaseUrl) return;
-    for (const name of [GATE, UPGRADE, BROKEN, PROBE, RESTORE, DUMP, PRIV, ABSENT]) {
+    for (const name of [GATE, UPGRADE, BROKEN, PROBE, RESTORE, DUMP, PRIV, ABSENT, CELESTIAL]) {
       await dropDatabase(name);
     }
     const admin = new pg.Client({ connectionString: urlFor('postgres') });
@@ -122,6 +136,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       '0010_f2_privileges',
       '0011_journal_receipt_immutable',
       '0012_utc_daily_manifest',
+      '0015_celestial_row_plan',
     ]);
     for (const file of files) {
       assert.equal(file.reversible, false, file.id);
@@ -152,11 +167,11 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       const version = await pool.query('SHOW server_version_num');
       assert.ok(Number(version.rows[0].server_version_num) >= 180000);
       const first = await applyMigrations(pool);
-      assert.equal(first.applied.length, 13);
+      assert.equal(first.applied.length, 14);
       assert.equal(first.skipped.length, 0);
       const second = await applyMigrations(pool);
       assert.deepEqual(second.applied, []);
-      assert.equal(second.skipped.length, 13);
+      assert.equal(second.skipped.length, 14);
       await verifyMigrations(pool);
       const settlements = await pool.query(`SELECT count(*)::int AS n FROM tournament_f2c_settlement`);
       assert.equal(Number(settlements.rows[0].n), 0, 'migration does not publish FINAL');
@@ -198,6 +213,362 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
     } finally {
       await pool.end();
     }
+  });
+
+  it('pins six private row plans atomically and preserves legacy manifests across migration', async () => {
+    await recreate(CELESTIAL);
+    const pool = new pg.Pool({ connectionString: urlFor(CELESTIAL) });
+    try {
+      const files = loadMigrationFiles();
+      await applyMigrations(pool, files.slice(0, -1));
+      const legacy = generateUtcDailyManifest('2026-12-10');
+      await pool.query(
+        'INSERT INTO public.tournament_utc_daily_manifest (utc_date,manifest_digest,content_version,manifest_text) VALUES ($1,$2,$3,$4)',
+        ['2026-12-10', legacy.digest, legacy.contentVersion, JSON.stringify(legacy)],
+      );
+      const migrated = await applyMigrations(pool, files);
+      assert.deepEqual(migrated.applied, ['0015_celestial_row_plan']);
+      await assertMigrationStartupReady(pool);
+      const legacyRow = await pool.query(
+        "SELECT manifest_text FROM public.tournament_utc_daily_manifest WHERE utc_date='2026-12-10'",
+      );
+      assert.equal(legacyRow.rows[0].manifest_text, JSON.stringify(legacy));
+      const key = Buffer.alloc(32, 17);
+      await assert.rejects(publishCelestialManifest(pool, '2026-12-10', key));
+      const [first, second] = await Promise.all([
+        publishCelestialManifest(pool, '2026-12-11', key),
+        publishCelestialManifest(pool, '2026-12-11', Buffer.alloc(32, 18)),
+      ]);
+      assert.deepEqual(first, second);
+      const count = await pool.query(
+        'SELECT count(*)::int AS n, sum(octet_length(row_payload))::int AS bytes FROM public.tournament_celestial_row_plan WHERE manifest_digest=$1',
+        [first.digest],
+      );
+      assert.equal(count.rows[0].n, 6);
+      assert.equal(count.rows[0].bytes, 47000);
+      for (let ordinal = 1; ordinal <= 6; ordinal++) {
+        const plan = await loadCelestialPlan(pool, first, ordinal);
+        const raw = first.subgames[ordinal - 1]!.initialState as Record<string, unknown>;
+        assert.equal(privateCelestialPlanDigest(plan), raw.rowPlanDigest);
+        const packed = encodeCelestialRows(plan);
+        const { rows: _rows, ...meta } = plan;
+        assert.deepEqual(decodeCelestialRows(packed, meta), plan);
+        packed[0] = 255;
+        assert.throws(() => decodeCelestialRows(packed, meta));
+      }
+      // Internal real UoW proof. Public claim activation intentionally stays OFF.
+      const subgame = first.subgames[0]!;
+      const snapshots = new PostgresAuthoritativeSnapshotStore(pool);
+      const challenges = new PostgresTrustedChallengeStore(pool);
+      const ledger = new PostgresAcceptedMoveLedger(pool);
+      const uow = new PostgresTrustedUnitOfWork(pool);
+      const now = Date.parse('2026-12-11T12:00:00Z');
+      const assignedAt = new Date(now);
+      async function seedOwnedGame(playerId: string) {
+        const seriesKey = randomUUID();
+        await pool.query(
+          'INSERT INTO tournament_daily_claim (series_id,player_id,original_utc_date,started_at_ms,manifest_digest) VALUES ($1,$2,$3,$4,$5)',
+          [seriesKey, playerId, '2026-12-11', now, first.digest]);
+        const binding = bindTrustedChallenge({
+          seriesKey, playerId, subgameOrdinal: 1, challengeId: subgame.challengeId,
+          generatorVersion: subgame.generatorVersion, contentVersion: subgame.contentVersion,
+          initialStateRaw: subgame.initialState, assignedAt,
+        });
+        await challenges.put(binding);
+        await snapshots.put({
+          seriesKey, playerId, subgameOrdinal: 1, challengeId: binding.challengeId,
+          boardRevision: 0, moveCursor: 0, stateHash: binding.initialStateDigest, score: 0,
+          status: 'in_progress', terminalReason: null, state: binding.initialState,
+          rankedStateJson: binding.rankedInitialJson!, ledgerAdmissionSeq: 0,
+          writerGeneration: 1, producedByAdmissionId: null,
+        });
+        await pool.query(
+          "INSERT INTO series_fence_state (series_key,board_revision,writer_generation,status,idle_deadline_at_ms,hard_cutoff_at_ms,score) VALUES ($1,0,1,'ACTIVE',$2,$3,0)",
+          [seriesKey, now + 600000, now + 3600000]);
+        return binding;
+      }
+      const a = await seedOwnedGame('celestial-a');
+      const b = await seedOwnedGame('celestial-b');
+      assert.equal(clientSupportsRankedRules([a.rulesVersion], a.rulesVersion), false);
+      assert.equal(a.initialStateDigest, b.initialStateDigest);
+      const engine = await loadBoundCelestialEngine(pool, a);
+      await assert.rejects(loadBoundCelestialEngine(pool, { ...a, playerId: b.playerId }));
+      await assert.rejects(loadBoundCelestialEngine(pool, { ...a, initialStateDigest: '0'.repeat(64) }));
+      const initial = engine.restore(a.rankedInitialJson!, true);
+      const initialB = (await loadBoundCelestialEngine(pool, b)).restore(b.rankedInitialJson!, true);
+      assert.deepEqual(engine.publicSnapshot(initial), engine.publicSnapshot(initialB));
+      // Find a real scoring move using the exact shared pinned state.
+      let selected: AdjudicateMoveInput['move'] | undefined;
+      for (const offerIndex of [0, 1, 2] as const) {
+        for (let row = 0; row < initial.board.boardSize && !selected; row++) {
+          for (let column = 0; column < initial.board.boardSize && !selected; column++) {
+            const trial = engine.apply(initial, { offerIndex, tap: { row, column } });
+            if (trial.result.kind === 'applied' && trial.comboCount > 0) {
+              selected = { offerIndex, tap: [row, column], expectedBoardRevision: 0, writerGeneration: 1 };
+            }
+          }
+        }
+        if (selected) break;
+      }
+      assert.ok(selected, 'pinned fixture has a scoring move');
+      async function admit(binding: typeof a, move: AdjudicateMoveInput['move'], seq: number): Promise<AdjudicateMoveInput> {
+        const admissionId = randomUUID();
+        await pool.query(
+          "INSERT INTO command_admission_journal (admission_id,series_key,player_id,command_type,idempotency_key,payload_hash,trusted_received_at_ms,db_trusted_received_at_ms,admission_seq,expected_board_revision,writer_generation) VALUES ($1,$2,$3,'move',$1::uuid::text,$4,$5,$5,$6,$7,$8)",
+          [admissionId,binding.seriesKey,binding.playerId,'a'.repeat(64),now,seq,move.expectedBoardRevision,move.writerGeneration]);
+        return { seriesKey: binding.seriesKey, playerId: binding.playerId, subgameOrdinal: 1,
+          admissionId, admissionSeq: seq, trustedReceivedAt: assignedAt, move };
+      }
+      const commandA = await admit(a, selected, 1);
+      const commandB = await admit(b, selected, 1);
+      uow.setFaultHooks({ inject: point => { if (point === 'after_snapshot') throw new Error('TEST_CELESTIAL_TX'); } });
+      await assert.rejects(uow.adjudicateAcceptedMove(commandA), /TEST_CELESTIAL_TX/);
+      uow.clearFaultHooks();
+      assert.equal((await snapshots.get(a.seriesKey,a.playerId,1))?.stateHash,a.initialStateDigest);
+      assert.equal((await ledger.list(a.seriesKey,a.playerId,1)).length,0);
+      const resultA = await uow.adjudicateAcceptedMove(commandA);
+      const resultB = await uow.adjudicateAcceptedMove(commandB);
+      assert.equal(resultA.decision,'apply');
+      assert.equal(resultB.decision,'apply');
+      if (resultA.decision !== 'apply' || resultB.decision !== 'apply') throw new Error('celestial UoW failed');
+      assert.equal(resultA.result.stateHash,resultB.result.stateHash);
+      const presentation = resultA.result.celestialPresentation!;
+      assert.ok(presentation.comboCount > 0);
+      assert.deepEqual(presentation,resultB.result.celestialPresentation);
+      assert.equal(presentation.snapshot.preview.length,4);
+      assert.equal(presentation.snapshot.cursor,presentation.comboCount);
+      const readArgs = {seriesKey:a.seriesKey,playerId:a.playerId,ordinal:1,
+        expectedRevision:resultA.result.boardRevision,expectedHash:resultA.result.stateHash};
+      assert.deepEqual(await loadCelestialPublicBoard(pool,readArgs),presentation.snapshot);
+      await assert.rejects(loadCelestialPublicBoard(pool,{...readArgs,playerId:b.playerId}));
+      await assert.rejects(loadCelestialPublicBoard(pool,{...readArgs,expectedHash:'0'.repeat(64)}));
+      await assert.rejects(loadCelestialPublicBoard(pool,{...readArgs,expectedRevision:0}));
+
+      const serialized = JSON.stringify(presentation);
+      for (const privateField of ['"supply"', '"remainingPool"', '"sessionSeed"', '"futurePieces"', '"row_payload"', '"rows"']) {
+        assert.ok(!serialized.includes(privateField), privateField);
+      }
+      const duplicate = await uow.adjudicateAcceptedMove(commandA);
+      assert.equal(duplicate.decision,'apply');
+      if (duplicate.decision !== 'apply') throw new Error('duplicate failed');
+      assert.equal(duplicate.duplicateReplay,true);
+      assert.deepEqual(duplicate.result,resultA.result);
+      assert.equal((await ledger.list(a.seriesKey,a.playerId,1)).length,1);
+      const stale = await uow.adjudicateAcceptedMove(await admit(a,selected,2));
+      assert.equal(stale.decision,'reject');
+      assert.equal((await snapshots.get(a.seriesKey,a.playerId,1))?.stateHash,resultA.result.stateHash);
+      const history = await ledger.list(a.seriesKey,a.playerId,1);
+      const replay = replayRanked(a.rulesVersion,a.rankedInitialJson,history.map(entry=>entry.move),engine);
+      assert.equal(replay.ok,true);
+      if (replay.ok) assert.equal(replay.stateHash,resultA.result.stateHash);
+      assert.deepEqual(replayRanked(a.rulesVersion,a.rankedInitialJson,history.map(entry=>entry.move)),{ok:false});
+      // Continue from the persisted checkpoint, then retry the old admission.
+      const checkpoint = (await snapshots.get(a.seriesKey,a.playerId,1))!;
+      const current = engine.restore(checkpoint.rankedStateJson!);
+      assert.equal(current.board.status,'in_progress');
+      let secondMove: AdjudicateMoveInput['move'] | undefined;
+      for (const offerIndex of [0,1,2] as const) {
+        for (let row=0;row<current.board.boardSize && !secondMove;row++) {
+          for (let column=0;column<current.board.boardSize && !secondMove;column++) {
+            if (engine.apply(current,{offerIndex,tap:{row,column}}).result.kind==='applied') {
+              secondMove={offerIndex,tap:[row,column],expectedBoardRevision:1,writerGeneration:1};
+            }
+          }
+        }
+        if (secondMove) break;
+      }
+      assert.ok(secondMove);
+      const continued = await uow.adjudicateAcceptedMove(await admit(a,secondMove,3));
+      assert.equal(continued.decision,'apply');
+      if (continued.decision !== 'apply') throw new Error('checkpoint resume failed');
+      const lateRetry = await uow.adjudicateAcceptedMove(commandA);
+      assert.equal(lateRetry.decision,'apply');
+      if (lateRetry.decision !== 'apply') throw new Error('late retry failed');
+      assert.deepEqual(lateRetry.result,resultA.result);
+      await assert.rejects(loadCelestialPublicBoard(pool,readArgs));
+      const latestPublic = await loadCelestialPublicBoard(pool,{
+        ...readArgs,expectedRevision:continued.result.boardRevision,expectedHash:continued.result.stateHash,
+      });
+      assert.deepEqual(latestPublic,continued.result.celestialPresentation!.snapshot);
+
+      assert.equal((await snapshots.get(a.seriesKey,a.playerId,1))?.stateHash,continued.result.stateHash);
+      const finalHistory = await ledger.list(a.seriesKey,a.playerId,1);
+      assert.equal(finalHistory.length,2);
+      const finalReplay = replayRanked(a.rulesVersion,a.rankedInitialJson,finalHistory.map(entry=>entry.move),engine);
+      assert.equal(finalReplay.ok,true);
+      if (finalReplay.ok) assert.equal(finalReplay.stateHash,continued.result.stateHash);
+
+
+      // A new pool and rotated key must use the stored plan, never regenerate.
+      const restarted = new pg.Pool({ connectionString: urlFor(CELESTIAL) });
+      try {
+        assert.deepEqual(await publishCelestialManifest(restarted, '2026-12-11', Buffer.alloc(32, 99)), first);
+      } finally { await restarted.end(); }
+      for (const command of [
+        'UPDATE public.tournament_celestial_row_plan SET row_capacity=row_capacity',
+        'DELETE FROM public.tournament_celestial_row_plan',
+        'TRUNCATE public.tournament_celestial_row_plan',
+      ]) await assert.rejects(pool.query(command), /IMMUTABLE_CELESTIAL_ROW_PLAN/);
+      const privileges = await pool.query(`
+        SELECT has_table_privilege('pzd_app_runtime','public.tournament_celestial_row_plan','SELECT') AS app_read,
+               has_table_privilege('pzd_app_runtime','public.tournament_celestial_row_plan','INSERT') AS app_insert,
+               has_table_privilege('pzd_app_runtime','public.tournament_celestial_row_plan','UPDATE') AS app_update,
+               has_table_privilege('pzd_leaderboard_reader','public.tournament_celestial_row_plan','SELECT') AS leaderboard_read
+      `);
+      assert.deepEqual(privileges.rows[0], { app_read: true, app_insert: true, app_update: false, leaderboard_read: false });
+      await pool.query(`CREATE FUNCTION public.test_celestial_fail() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN IF NEW.subgame_ordinal = 4 THEN RAISE EXCEPTION 'TEST_PLAN_FAILURE'; END IF; RETURN NEW; END; $$`);
+      await pool.query(`CREATE TRIGGER test_celestial_fail BEFORE INSERT ON public.tournament_celestial_row_plan
+        FOR EACH ROW EXECUTE FUNCTION public.test_celestial_fail()`);
+      await assert.rejects(publishCelestialManifest(pool, '2026-12-12', key), /TEST_PLAN_FAILURE/);
+      const absent = await pool.query("SELECT count(*)::int AS n FROM public.tournament_utc_daily_manifest WHERE utc_date='2026-12-12'");
+      assert.equal(absent.rows[0].n, 0);
+      const remaining = await pool.query('SELECT count(*)::int AS n FROM public.tournament_celestial_row_plan');
+      assert.equal(remaining.rows[0].n, 6);
+      await pool.query('DROP TRIGGER test_celestial_fail ON public.tournament_celestial_row_plan');
+      await pool.query('DROP FUNCTION public.test_celestial_fail()');
+      const retry = await publishCelestialManifest(pool, '2026-12-12', key);
+      assert.notEqual(retry.digest, first.digest);
+      assert.deepEqual((await applyMigrations(pool)).applied, []);
+    } finally { await pool.end(); }
+  });
+
+  it('staging 0015 preserves canonical bytes/checksums, rejects wrong database and atomically advances both histories', async () => {
+    const canonicalFiles = loadMigrationFiles();
+    const target = canonicalFiles.at(-1)!;
+    assert.equal(target.id,'0015_celestial_row_plan');
+    const wrapper = readFileSync(new URL('../../../migrations/staging/0015_celestial_row_plan.sql',import.meta.url),'utf8');
+    const verify = readFileSync(new URL('../../../migrations/staging/0015_celestial_row_plan.verify.sql',import.meta.url),'utf8');
+    const embedded = wrapper.split('-- BEGIN CANONICAL F2 0015\n')[1]!.split('-- END CANONICAL F2 0015')[0]!;
+    assert.equal(embedded,target.sql);
+    for(const file of canonicalFiles){
+      assert.ok(wrapper.includes("('"+file.id+"','"+file.checksum+"'"),file.id);
+      assert.ok(verify.includes("('"+file.id+"','"+file.checksum+"'"),file.id);
+    }
+    // Never drop an existing DB by this name. A pre-existing DB blocks this
+    // isolated CI fixture instead of being reused or overwritten.
+    const admin=new pg.Client({connectionString:urlFor('postgres')});
+    await admin.connect();
+    let created=false;
+    let pool:pg.Pool|undefined;
+    try{
+      await admin.query('CREATE DATABASE pzd_staging');
+      created=true;
+      pool=new pg.Pool({connectionString:urlFor('pzd_staging')});
+      await applyMigrations(pool,canonicalFiles.slice(0,-1));
+      const client=await pool.connect();
+      const checksum=createHash('sha256').update(wrapper).digest('hex');
+      const bridgeEnv:Record<string,string|undefined>={NODE_ENV:'test',PZD_RUNTIME_PROFILE:'staging',PZD_STAGING_TOURNAMENT_ENABLED:'true',PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED:'true',PZD_STAGING_DATABASE_URL:urlFor('pzd_staging'),PZD_RANKED_CELESTIAL_FLOW_RULES:undefined,PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE:undefined};
+      const previousEnv=Object.fromEntries(Object.keys(bridgeEnv).map(key=>[key,process.env[key]]));
+      function setEnv(values:Record<string,string|undefined>){for(const [key,value] of Object.entries(values)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+      try{
+        setEnv(bridgeEnv);
+        await assertStagingCelestialMigrationReady(client);
+        await assert.rejects(assertMigrationStartupReady(client),/0015_celestial_row_plan is not applied/);
+        process.env.PZD_RANKED_CELESTIAL_FLOW_RULES='core-001.v3.celestial-flow.v1';
+        await assert.rejects(assertStagingCelestialMigrationReady(client),/0015_celestial_row_plan is not applied/);
+        setEnv(bridgeEnv);
+        await client.query('BEGIN');
+        await client.query('CREATE TABLE public.tournament_celestial_row_plan(id int)');
+        await assert.rejects(assertStagingCelestialMigrationReady(client),/Partial Celestial migration/);
+        await client.query('ROLLBACK');
+        // Refuse a superuser executing the staging wrapper directly.
+        await client.query('BEGIN');
+        await assert.rejects(client.query(wrapper),/CELESTIAL_STAGING_IDENTITY_REQUIRED/);
+        await client.query('ROLLBACK');
+        await client.query('BEGIN');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        await client.query('CREATE TABLE public.pzd_staging_migration_history(migration_id TEXT PRIMARY KEY,sha256 CHAR(64) NOT NULL,applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())');
+        await client.query(wrapper);
+        await client.query('INSERT INTO pzd_staging_migration_history(migration_id,sha256) VALUES ($1,$2)',[target.id,checksum]);
+        // Simulate a late runner failure; both histories and table roll back.
+        await client.query('ROLLBACK');
+        assert.equal((await client.query("SELECT to_regclass('public.tournament_celestial_row_plan') AS t")).rows[0].t,null);
+        assert.equal((await client.query("SELECT count(*)::int AS n FROM pzd_schema_migration")).rows[0].n,13);
+        assert.equal((await client.query("SELECT to_regclass('public.pzd_staging_migration_history') AS t")).rows[0].t,null);
+        await client.query('BEGIN');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        await client.query('CREATE TABLE public.pzd_staging_migration_history(migration_id TEXT PRIMARY KEY,sha256 CHAR(64) NOT NULL,applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())');
+        await client.query(wrapper);
+        await client.query('INSERT INTO pzd_staging_migration_history(migration_id,sha256) VALUES ($1,$2)',[target.id,checksum]);
+        await client.query('COMMIT');
+        await assertMigrationStartupReady(client);
+        await assertStagingCelestialMigrationReady(client);
+        await client.query('BEGIN READ ONLY');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        const checked=await client.query(verify);
+        const results=Array.isArray(checked)?checked:[checked];
+        assert.equal(results.at(-1)?.rows[0]?.['?column?'],'PASS');
+        await client.query('ROLLBACK');
+        assert.equal((await client.query('SELECT checksum FROM pzd_schema_migration WHERE migration_id=$1',[target.id])).rows[0].checksum,target.checksum);
+        assert.equal((await client.query('SELECT sha256 FROM pzd_staging_migration_history WHERE migration_id=$1',[target.id])).rows[0].sha256,checksum);
+        await client.query('BEGIN');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        await assert.rejects(client.query(wrapper),/CELESTIAL_F2_HISTORY_CONFLICT/);
+        await client.query('ROLLBACK');
+      }finally{setEnv(previousEnv);await client.query('ROLLBACK');client.release();}
+    }finally{
+      if(pool)await pool.end();
+      if(created)await admin.query('DROP DATABASE pzd_staging');
+      await admin.end();
+    }
+  });
+
+  it('prepares a future whole UTC week atomically, refuses mixed or incomplete cutover, and preserves plans on retry', async () => {
+    await recreate(CELESTIAL);
+    const pool = new pg.Pool({connectionString:urlFor(CELESTIAL)});
+    try {
+      await applyMigrations(pool);
+      const time=await pool.query("SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint AS ms");
+      const day=new Date(Number(time.rows[0].ms));
+      day.setUTCHours(0,0,0,0);
+      day.setUTCDate(day.getUTCDate()+((8-day.getUTCDay())%7||7)+14);
+      const monday=day.toISOString().slice(0,10);
+      const dates=celestialWeekDates(monday);
+      const key=Buffer.alloc(32,41);
+      const baseEnv={NODE_ENV:'test',PZD_RUNTIME_PROFILE:'staging',PZD_STAGING_TOURNAMENT_ENABLED:'true',
+        PZD_RANKED_CELESTIAL_FLOW_RULES:'core-001.v3.celestial-flow.v1',PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE:monday};
+      assert.equal(rankedCelestialActivation(baseEnv).enabled,true);
+      assert.equal(rankedCelestialActivation({...baseEnv,NODE_ENV:'production'}).enabled,false);
+      assert.equal(rankedCelestialActivation({...baseEnv,PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE:dates[1]}).enabled,false);
+      assert.equal(rankedCelestialActivation({...baseEnv,PZD_RANKED_CELESTIAL_FLOW_RULES:''}).enabled,false);
+      await assert.rejects(prepareCelestialWeek(pool,dates[1]!,key),/CELESTIAL_CUTOVER_NOT_MONDAY/);
+      async function verify(start:string) {
+        const client=await pool.connect();
+        try{
+          await client.query('BEGIN');
+          return await assertPreparedCelestialWeek(client,start);
+        }finally{await client.query('ROLLBACK');client.release();}
+      }
+      await assert.rejects(verify(monday),/CELESTIAL_WEEK_NOT_PREPARED/);
+      await pool.query(`CREATE FUNCTION public.test_week_fail() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN IF NEW.subgame_ordinal=4 AND NEW.manifest_id LIKE '%${dates[5]}' THEN
+          RAISE EXCEPTION 'TEST_WEEK_FAILURE'; END IF; RETURN NEW; END; $$`);
+      await pool.query(`CREATE TRIGGER test_week_fail BEFORE INSERT ON public.tournament_celestial_row_plan
+        FOR EACH ROW EXECUTE FUNCTION public.test_week_fail()`);
+      await assert.rejects(prepareCelestialWeek(pool,monday,key),/TEST_WEEK_FAILURE/);
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM tournament_utc_daily_manifest')).rows[0].n,0);
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM tournament_celestial_row_plan')).rows[0].n,0);
+      await pool.query('DROP TRIGGER test_week_fail ON tournament_celestial_row_plan');
+      await pool.query('DROP FUNCTION test_week_fail()');
+      const [first,second]=await Promise.all([
+        prepareCelestialWeek(pool,monday,key),prepareCelestialWeek(pool,monday,Buffer.alloc(32,42)),
+      ]);
+      assert.deepEqual(first,second);
+      assert.equal(first.length,7);
+      assert.equal((await verify(monday)).size,7);
+      const totals=await pool.query('SELECT count(*)::int AS n,sum(octet_length(row_payload))::int AS bytes FROM tournament_celestial_row_plan');
+      assert.deepEqual(totals.rows[0],{n:42,bytes:329000});
+      const next=new Date(day.getTime()+7*86400000).toISOString().slice(0,10);
+      const legacyDay=celestialWeekDates(next)[3]!;
+      const legacy=generateUtcDailyManifest(legacyDay);
+      await pool.query('INSERT INTO tournament_utc_daily_manifest (utc_date,manifest_digest,content_version,manifest_text) VALUES ($1,$2,$3,$4)',
+        [legacyDay,legacy.digest,legacy.contentVersion,JSON.stringify(legacy)]);
+      await assert.rejects(prepareCelestialWeek(pool,next,key));
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM tournament_utc_daily_manifest')).rows[0].n,8);
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM tournament_celestial_row_plan')).rows[0].n,42);
+      assert.deepEqual(await prepareCelestialWeek(pool,monday,Buffer.alloc(32,99)),first);
+    }finally{await pool.end();}
   });
 
   it('preserves an existing F1 claim and a publication across the F2 upgrade', async () => {
@@ -560,7 +931,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
         (err: { code?: string }) => err.code === '42501',
       );
       const auditRows = await audit.query(`SELECT count(*)::int AS n FROM pzd_schema_migration`);
-      assert.equal(Number(auditRows.rows[0].n), 13);
+      assert.equal(Number(auditRows.rows[0].n), 14);
       await assert.rejects(
         audit.query(`DELETE FROM tournament_f2c_rank_snapshot`),
         (err: { code?: string }) => err.code === '42501',

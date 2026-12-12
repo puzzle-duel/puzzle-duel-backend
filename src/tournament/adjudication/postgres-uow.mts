@@ -14,6 +14,9 @@
 import type pg from 'pg';
 import type { Move } from '../../engine/core001v3/index.mts';
 import { prepareRankedMove } from './ranked-move-core.mts';
+import { buildCelestialPresentation } from './celestial-presentation.mts';
+import { loadBoundCelestialEngine } from './celestial-plan-binding.mts';
+import { CELESTIAL_FLOW_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import type {
   F2BPublishInput,
@@ -254,6 +257,8 @@ export class PostgresTrustedUnitOfWork {
       const pre = mapFence(fenceRow.rows[0]);
 
       if (pre.lastAppliedAdmissionId === input.admissionId) {
+        // Never fabricate a lost Celestial receipt from a newer board.
+        if (challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES) throw new Error('CELESTIAL_RECEIPT_MISSING');
         // Already applied via fence but result missing — reconstruct from snapshot.
         const snap = await snapshots.get(
           input.seriesKey,
@@ -314,11 +319,16 @@ export class PostgresTrustedUnitOfWork {
         input.playerId,
         input.subgameOrdinal,
       );
+      // Resolve the shared plan only after authorization, writer/revision checks
+      // and under the existing locked transaction. A failed load cannot consume rows.
+      const celestialEngine = challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES
+        ? await loadBoundCelestialEngine(client, challenge) : undefined;
       const prepared = prepareRankedMove({
         challenge,
         history,
         snapshot: snap,
         move: engineMove,
+        ...(celestialEngine ? { celestialEngine } : {}),
       });
       if (!prepared.ok) {
         if (prepared.reason === 'MOVE_REJECTED' || prepared.reason === 'MOVE_UNSAFE') {
@@ -462,6 +472,7 @@ export class PostgresTrustedUnitOfWork {
       }
 
       const result = freezeAdmissionResult({
+        ...(celestialEngine ? { celestialPresentation: buildCelestialPresentation(celestialEngine, engineMove, prepared) } : {}),
         admissionId: input.admissionId,
         playerId: input.playerId,
         seriesKey: input.seriesKey,

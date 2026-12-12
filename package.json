@@ -18,7 +18,7 @@
     "sim:gen001v2": "node --experimental-strip-types tools/gen001v2-sim.mts",
     "sim:pzd64-balance": "node --experimental-strip-types tools/pzd64-balance-sim.mts",
     "sim:pzd64-occupancy": "node --experimental-strip-types tools/pzd64-occupancy-sweep.mts",
-    "test:dynamic-fun": "node --experimental-strip-types --test --test-concurrency=1 'test/engine/dynamic-fun/**/*.test.mts' test/tournament/ruleset/ranked-dynamic-fun.test.mts",
+    "test:dynamic-fun": "node --experimental-strip-types --test --test-concurrency=1 'test/engine/dynamic-fun/**/*.test.mts' test/tournament/ruleset/ranked-dynamic-fun.test.mts test/tournament/ruleset/celestial-row-plan.test.mts test/tournament/ruleset/celestial-ranked.test.mts",
     "test:gameplay2-capability": "node --experimental-strip-types --test test/tournament/ruleset/gameplay2-capability.test.mts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:stage-d-parity": "python3 tools/stage_d/parity/run_parity.py",

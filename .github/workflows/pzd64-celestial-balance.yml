@@ -1,0 +1,54 @@
+name: PZD-64 Celestial ranked balance study
+on:
+  pull_request:
+    paths:
+      - 'tools/pzd64-celestial-balance-sim.mts'
+      - '.github/workflows/pzd64-celestial-balance.yml'
+      - 'src/engine/dynamic-fun/**'
+      - 'src/engine/core001v3/**'
+      - 'src/generator.mts'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: celestial-balance-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  balance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [easy, medium, hard]
+        policy: [random_legal, greedy_visible_match]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Smoke test with exact candidate engine
+        run: |
+          node --experimental-strip-types tools/pzd64-celestial-balance-sim.mts --profile=${{ matrix.profile }} --policy=${{ matrix.policy }} --start=0 --count=5 --out=smoke.json
+      - name: Run 5000 distinct synthetic seeds per policy and profile
+        shell: bash
+        run: |
+          start=0
+          if [[ "${{ matrix.policy }}" == "greedy_visible_match" ]]; then start=5000; fi
+          node --experimental-strip-types tools/pzd64-celestial-balance-sim.mts --profile=${{ matrix.profile }} --policy=${{ matrix.policy }} --start="$start" --count=5000 --out=celestial-simulation.json
+      - name: Publish aggregate metrics to job summary
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f celestial-simulation.json ]]; then
+            node --input-type=module -e 'import fs from "node:fs";const {report}=JSON.parse(fs.readFileSync("celestial-simulation.json","utf8"));console.log("### Celestial balance metrics\n\n\x60\x60\x60json\n"+JSON.stringify(report,null,2)+"\n\x60\x60\x60")' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: celestial-balance-${{ matrix.profile }}-${{ matrix.policy }}
+          path: |
+            smoke.json
+            celestial-simulation.json
+          if-no-files-found: warn
+          retention-days: 14

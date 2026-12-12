@@ -17,7 +17,7 @@ import { resolveActiveSubgameOrdinal } from '../tournament/claims/active-ordinal
 import { SystemUtcClock } from '../tournament/ingress/clock.mts';
 import { PostgresAdmissionJournal } from '../tournament/ingress/postgres-journal.mts';
 import { PostgresSeriesFenceStore } from '../tournament/ingress/series-fence.mts';
-import { assertMigrationStartupReady } from '../tournament/migrations/f2-migrator.mts';
+import { assertStagingCelestialMigrationReady } from '../tournament/migrations/f2-migrator.mts';
 import { F2BPublicationService } from '../tournament/results/f2b-publication.mts';
 import { F2CRankingService } from '../tournament/results/f2c-rankings.mts';
 import { loadUatManifest } from '../tournament/uat/uat-manifest.mts';
@@ -74,7 +74,7 @@ export async function createStagingTournamentHandler(
     throw new Error('Staging tournament opt-in required');
   }
   if (provenanceKey.length < 32) throw new Error('Staging provenance key required');
-  await assertMigrationStartupReady(pool);
+  await assertStagingCelestialMigrationReady(pool);
   const verifier = new PinnedRs256JwtVerifier({
     issuer: GUEST_ISSUER, audience: GUEST_AUDIENCE,
     keys: [{ keyId: kid, rsaPublicKeyPem: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString() }],
