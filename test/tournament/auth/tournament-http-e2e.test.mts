@@ -415,11 +415,11 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       // Eight board reads, two completed players per board, six plans per proof.
       assert.deepEqual(counts, { manifest: 16, plan: 96, redundantClaim: 0 });
       // A new read must still authorize from durable evidence, never a warm cache.
-      const denied = await new F2CRankingService(countedPool, {
+      const deniedRanking = await new F2CRankingService(countedPool, {
         provenanceKey: 'wrong-test-only-celestial-provenance-key',
       }).readWeekly({weekStart,category:'ALL',pageSize:10});
-      assert.equal(denied.ok, true);
-      if (denied.ok) assert.equal(denied.rows.length, 0);
+      assert.equal(deniedRanking.ok, true);
+      if (deniedRanking.ok) assert.equal(deniedRanking.rows.length, 0);
       assert.deepEqual(counts, { manifest: 18, plan: 108, redundantClaim: 0 });
       for (const player of players) {
         const snapshot = await loadPersonalRecordsSnapshot(env.pool,player.playerId);
