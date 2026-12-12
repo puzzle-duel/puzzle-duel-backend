@@ -159,9 +159,9 @@ function validateStoredPlan(
   return { plan, engine };
 }
 
-export async function loadCelestialPlan(
+async function loadValidatedCelestialPlan(
   db: pg.Pool | pg.PoolClient, manifest: PinnedDailyManifest, ordinal: number,
-): Promise<PrivateCelestialRowPlan> {
+): Promise<{ plan: PrivateCelestialRowPlan; engine: BoundCelestialRankedEngine }> {
   validateManifest(manifest);
   difficultyAt(ordinal);
   const result = await db.query<CelestialPlanRow>(
@@ -170,7 +170,20 @@ export async function loadCelestialPlan(
       WHERE manifest_digest=$1 AND subgame_ordinal=$2`, [manifest.digest, ordinal]);
   const row = result.rows[0];
   if (result.rowCount !== 1 || !row) throw new Error('CELESTIAL_PLAN_BINDING_INVALID');
-  return validateStoredPlan(manifest, ordinal, row).plan;
+  return validateStoredPlan(manifest, ordinal, row);
+}
+
+export async function loadCelestialPlan(
+  db: pg.Pool | pg.PoolClient, manifest: PinnedDailyManifest, ordinal: number,
+): Promise<PrivateCelestialRowPlan> {
+  return (await loadValidatedCelestialPlan(db, manifest, ordinal)).plan;
+}
+
+/** Reuse the engine constructed by the exact same durable single-row checks. */
+export async function loadValidatedCelestialEngine(
+  db: pg.Pool | pg.PoolClient, manifest: PinnedDailyManifest, ordinal: number,
+): Promise<BoundCelestialRankedEngine> {
+  return (await loadValidatedCelestialPlan(db, manifest, ordinal)).engine;
 }
 
 /** Proof-local batch, not a cache. All six durable rows must be present,
