@@ -262,7 +262,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.equal((await fetch(path(players[0]!,'/board'),{headers:legacyHeaders})).status,426);
       type WireBoard = {ordinal:number;boardRevision:number;writerGeneration:number;stateHash:string;
         resultsPublished:boolean;awaitAdvance:boolean;seriesScore:number;state:{cursor:number;preview:unknown[];board:{turnsUsed:number;score:number;status:string;boardSize:number;moveLimit:number}}};
-      type WireMove = {decision:string;stateHash:string;scoreDelta:number;duplicateReplay:boolean;terminal:boolean;
+      type WireMove = {decision:string;stateHash:string;scoreDelta:number;duplicateReplay:boolean;terminal:boolean;authoritativeBoard?:WireBoard;
         admissionResult:{celestialPresentation:{snapshot:WireBoard['state'];comboCount:number;events:unknown[]}}};
       function assertPublic(value:unknown) {
         const json=JSON.stringify(value);
@@ -339,6 +339,13 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           boards=await Promise.all(players.map(read));
           assert.deepEqual(boards[0]!.state,boards[1]!.state);
           assert.deepEqual(boards[0]!.state,presentation.snapshot);
+          for (let i = 0; i < receipts.length; i++) {
+            const projected = receipts[i]!.authoritativeBoard;
+            assert.ok(projected, 'committed move must include its owned projection in this isolated test');
+            assert.equal(projected.boardRevision, boards[i]!.boardRevision);
+            assert.equal(projected.stateHash, boards[i]!.stateHash);
+            assert.deepEqual(projected.state, boards[i]!.state);
+          }
           if(acceptedMoves===1 || (ordinal===6 && state.board.status==='ended')){
             const duplicate=await command(first,bodies[0]);
             assert.equal(duplicate.duplicateReplay,true);
