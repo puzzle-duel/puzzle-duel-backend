@@ -71,6 +71,22 @@ export function bindCelestialEngineFromProofPlan(
   const difficulty: CelestialDifficulty = binding.subgameOrdinal <= 3 ? 'easy' :
     binding.subgameOrdinal <= 5 ? 'medium' : 'hard';
   const engine = bindCelestialRankedEngine(plan, expectedDigest, difficulty);
+  return verifyCelestialProofEngine(binding, ownedClaimDigest, manifest, engine);
+}
+
+/** The proof engine must be the ordinal-specific engine just built from the
+ * durable batch. No cached or client-supplied engine is accepted by callers. */
+export function verifyCelestialProofEngine(
+  binding: TrustedChallengeBinding, ownedClaimDigest: string,
+  manifest: PinnedDailyManifest, engine: BoundCelestialRankedEngine,
+): BoundCelestialRankedEngine {
+  assertBindingShape(binding);
+  const subgame = manifest.subgames[binding.subgameOrdinal - 1];
+  if (manifest.digest !== ownedClaimDigest.trim() || !subgame || subgame.ordinal !== binding.subgameOrdinal ||
+      subgame.challengeId !== binding.challengeId || subgame.generatorVersion !== binding.generatorVersion ||
+      subgame.contentVersion !== binding.contentVersion) {
+    throw new Error('CELESTIAL_MANIFEST_BINDING_INVALID');
+  }
   const pinned = engine.restore(subgame.initialState, true);
   const bound = engine.restore(binding.rankedInitialJson, true);
   if (celestialRankedStateHash(pinned) !== binding.initialStateDigest ||
