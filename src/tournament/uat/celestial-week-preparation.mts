@@ -36,6 +36,25 @@ export async function assertPreparedCelestialWeek(
     if (!day) throw new Error('CELESTIAL_WEEK_NOT_PREPARED');
     manifests.set(date, day);
   }
+  // Even the cheaper claim-time path checks existence and digest of every
+  // private row plan. The claimed day's six payloads are decoded and hashed
+  // separately by atomic bootstrap before any entitlement write.
+  if (!verifyAllPlans) {
+    const plans = await client.query<{manifest_digest:string;subgame_ordinal:number;manifest_id:string;row_plan_digest:string}>(
+      `SELECT manifest_digest,subgame_ordinal,manifest_id,row_plan_digest
+       FROM tournament_celestial_row_plan WHERE manifest_digest=ANY($1::bpchar[])`,
+      [[...manifests.values()].map(day=>day.digest)]);
+    const byDigest = new Map([...manifests.values()].map(day=>[day.digest,day]));
+    if (plans.rowCount !== 42) throw new Error('CELESTIAL_WEEK_PLAN_MISSING');
+    for (const row of plans.rows) {
+      const day = byDigest.get(row.manifest_digest.trim());
+      const game = day?.subgames[row.subgame_ordinal-1];
+      if (!day || !game || row.manifest_id !== day.contentVersion ||
+          (game.initialState as {rowPlanDigest?:unknown}).rowPlanDigest !== row.row_plan_digest.trim()) {
+        throw new Error('CELESTIAL_WEEK_PLAN_BINDING_INVALID');
+      }
+    }
+  }
   const claims = await client.query<{date:string;manifest_digest:string}>(
     `SELECT DISTINCT to_char(original_utc_date,'YYYY-MM-DD') AS date, manifest_digest
      FROM tournament_daily_claim WHERE original_utc_date=ANY($1::date[])`, [dates]);
