@@ -1196,6 +1196,78 @@ describe('PZD-41 F2-B atomic six-game publication', () => {
     });
   }
 
+  it('PZD-66 releases the publication client before post-commit pool work', async () => {
+    const row = await seed();
+    const single = new pg.Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 3000 });
+    try {
+      let hookRan = false;
+      const publisher = new F2BPublicationService(single, {
+        provenanceKey: KEY,
+        manifests,
+        hooks: {
+          afterCommit: async () => {
+            assert.equal(single.totalCount - single.idleCount, 0);
+            const visible = await single.query(
+              'SELECT 1 FROM tournament_daily_series_completion WHERE series_id=$1',
+              [row.seriesId],
+            );
+            assert.equal(visible.rowCount, 1);
+            hookRan = true;
+          },
+        },
+      });
+      const result = publishedScores(await publisher.publish({
+        seriesId: row.seriesId,
+        playerId: row.playerId,
+        writerGeneration: 1,
+        commandIdempotencyKey: 'pool-release-publication',
+        event: 'h1_terminal_move',
+      }));
+      assert.equal(result.outcome, 'published');
+      assert.equal(hookRan, true);
+      assert.equal(single.waitingCount, 0);
+      assert.equal((await counts(row.seriesId)).completion, 1);
+    } finally {
+      await single.end();
+    }
+  });
+
+  it('PZD-66 releases the H1 adjudication client before post-commit pool work', async () => {
+    const open = await seed({ mode: 'h1_open' });
+    const single = new pg.Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 3000 });
+    try {
+      const uow = new PostgresTrustedUnitOfWork(single);
+      uow.setSixGamePublisher(new F2BPublicationService(single, { provenanceKey: KEY, manifests }));
+      let hookRan = false;
+      uow.setFaultHooks({
+        afterCommitBeforeResponse: async () => {
+          assert.equal(single.totalCount - single.idleCount, 0);
+          const visible = await single.query(
+            'SELECT 1 FROM tournament_daily_series_completion WHERE series_id=$1',
+            [open.seriesId],
+          );
+          assert.equal(visible.rowCount, 1);
+          hookRan = true;
+        },
+      });
+      const result = await uow.adjudicateAcceptedMove({
+        seriesKey: open.seriesId,
+        playerId: open.playerId,
+        subgameOrdinal: 6,
+        admissionId: open.h1AdmissionId,
+        admissionSeq: 6,
+        trustedReceivedAt: new Date(open.h1ReceivedAtMs),
+        move: { offerIndex: 0, tap: [0, 0], expectedBoardRevision: 5, writerGeneration: 1 },
+      });
+      assert.equal(result.decision, 'apply');
+      assert.equal(hookRan, true);
+      assert.equal(single.waitingCount, 0);
+      assert.equal((await counts(open.seriesId)).completion, 1);
+    } finally {
+      await single.end();
+    }
+  });
+
   it('reconciles the original publication after the response is lost', async () => {
     const row = await seed();
     await assert.rejects(

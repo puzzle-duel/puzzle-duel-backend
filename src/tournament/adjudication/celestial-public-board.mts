@@ -19,9 +19,8 @@ export async function loadCelestialPublicBoard(
   }
   const engine = await loadBoundCelestialEngine(db, binding);
   const state = engine.restore(snapshot.rankedStateJson, snapshot.moveCursor === 0);
-  const history = await new PostgresAcceptedMoveLedger(db).list(seriesKey, playerId, ordinal);
-  const last = history[history.length - 1];
-  if (snapshot.moveCursor !== history.length || state.board.turnsUsed !== history.length ||
+  const { count, last } = await new PostgresAcceptedMoveLedger(db).projectionCheckpoint(seriesKey, playerId, ordinal);
+  if (snapshot.moveCursor !== count || state.board.turnsUsed !== count ||
       state.board.status !== snapshot.status || state.board.terminalReason !== snapshot.terminalReason ||
       celestialRankedStateHash(state) !== expectedHash ||
       (last ? last.rulesVersion !== binding.rulesVersion || last.challengeId !== binding.challengeId ||

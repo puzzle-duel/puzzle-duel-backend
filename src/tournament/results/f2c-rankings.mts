@@ -17,6 +17,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import { timeAsync, timeSync } from '../../diagnostics/request-performance.mts';
 import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { parseUtcDateMs, utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
@@ -666,9 +667,9 @@ export class F2CRankingService {
       const dates = args.board === 'daily' ? [args.period] : weekDates(weekStart);
       let authorized: readonly AuthorizedDaily[];
       try {
-        const claims = await this.#loadClaims(this.#pool, dates);
-        await this.#assertCelestialEpochHomogeneous(this.#pool, claims);
-        authorized = await this.#authorizeCompleted(this.#pool, claims, false);
+        const claims = await timeAsync('ranking_claims', () => this.#loadClaims(this.#pool, dates));
+        await timeAsync('ranking_epoch', () => this.#assertCelestialEpochHomogeneous(this.#pool, claims));
+        authorized = await timeAsync('ranking_authorization', () => this.#authorizeCompleted(this.#pool, claims, false));
       } catch (err) {
         if (err instanceof SettlementClosed && err.reason === 'DUPLICATE_DAILY_CREDIT') {
           return { ok: false, reason: 'DUPLICATE_DAILY_CREDIT' };
@@ -679,9 +680,9 @@ export class F2CRankingService {
         throw err;
       }
       try {
-        ranked = args.board === 'daily'
+        ranked = timeSync('ranking_compute', () => args.board === 'daily'
           ? rankDaily(authorized, args.period, args.category)
-          : rankWeekly(authorized, dates, args.category);
+          : rankWeekly(authorized, dates, args.category));
       } catch (err) {
         if (err instanceof RangeError && err.message === 'WEEKLY_SCORE_OVERFLOW') {
           return { ok: false, reason: 'WEEKLY_SCORE_OVERFLOW' };

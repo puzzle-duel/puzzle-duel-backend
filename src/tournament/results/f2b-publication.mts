@@ -23,6 +23,7 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type pg from 'pg';
+import { timeAsync } from '../../diagnostics/request-performance.mts';
 import {
   DYNAMIC_FUN_RANKED_RULES,
   CELESTIAL_FLOW_RANKED_RULES,
@@ -36,7 +37,8 @@ import {
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import type { PinnedManifestRegistry } from '../claims/pinned-manifest-registry.mts';
 import type { PinnedDailyManifest } from '../claims/pinned-manifest-registry.mts';
-import { loadBoundCelestialEngine } from '../adjudication/celestial-plan-binding.mts';
+import { verifyCelestialProofEngine } from '../adjudication/celestial-plan-binding.mts';
+import { loadCelestialEnginesForProof } from '../uat/celestial-manifest-store.mts';
 import type { BoundCelestialRankedEngine } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { findUtcDailyManifestByDigest } from '../uat/postgres-utc-daily-manifests.mts';
 import { computeFourCategoryScores } from './four-category-scores.mts';
@@ -489,6 +491,10 @@ async function loadProof(
   const seenSeq = new Set<number>();
   // One ruleset per series: rules never switch between subgames.
   let seriesRules: RankedRulesVersion | null = null;
+  // Proof-local only: the owned claim above already pins this manifest. Read
+  // the durable manifest once, not once per ordinal. Never cache across proofs.
+  let celestialManifest: PinnedDailyManifest | null = null;
+  let celestialEngines: readonly BoundCelestialRankedEngine[] | null = null;
 
   for (let index = 0; index < 6; index += 1) {
     const ordinal = index + 1;
@@ -542,7 +548,14 @@ async function loadProof(
     let celestialEngine: BoundCelestialRankedEngine | undefined;
     if (rules === CELESTIAL_FLOW_RANKED_RULES) {
       try {
-        celestialEngine = await loadBoundCelestialEngine(db as pg.PoolClient, {
+        if (!celestialManifest) {
+          celestialManifest = await findUtcDailyManifestByDigest(db as pg.PoolClient, manifestDigest.trim());
+          if (!celestialManifest) fail('CHALLENGE_DIGEST_MISMATCH');
+        }
+        celestialEngines ??= await loadCelestialEnginesForProof(db as pg.PoolClient, celestialManifest);
+        const engine = celestialEngines[index];
+        if (!engine) fail('CHALLENGE_DIGEST_MISMATCH');
+        celestialEngine = verifyCelestialProofEngine({
           seriesKey: seriesId, playerId, subgameOrdinal: ordinal,
           challengeId: String(binding.challenge_id), rulesVersion: rules,
           generatorVersion: String(binding.generator_version),
@@ -550,7 +563,7 @@ async function loadProof(
           initialStateDigest: initialDigest, initialState: initialState.board,
           rankedInitialJson: initialJson as Record<string, unknown>,
           assignedAt: new Date(claimStartedAtMs),
-        });
+        }, manifestDigest, celestialManifest, engine);
       } catch { fail('CHALLENGE_DIGEST_MISMATCH'); }
     }
 
@@ -765,7 +778,7 @@ async function readCommittedBody(
   manifests: PinnedManifestRegistry | null,
   enableUtcDailyManifests = false,
 ): Promise<F2BPublishedBody> {
-  const proof = await loadProof(db, seriesId, manifests, undefined, enableUtcDailyManifests);
+  const proof = await timeAsync('publication_proof', () => loadProof(db, seriesId, manifests, undefined, enableUtcDailyManifests));
   const completionRes = await db.query(
     `SELECT player_id,
             to_char(original_utc_date, 'YYYY-MM-DD') AS original_utc_date,
@@ -958,6 +971,12 @@ export class F2BPublicationService {
     if ('outcome' in prepared) return prepared;
     const client = await this.#pool.connect();
     let committed = false;
+    let released = false;
+    const release = (destroy = false): void => {
+      if (released) return;
+      released = true;
+      client.release(destroy);
+    };
     try {
       await client.query('BEGIN');
       await lockWeeklySettlement(client);
@@ -965,6 +984,8 @@ export class F2BPublicationService {
       await this.#step('before_commit', client);
       await client.query('COMMIT');
       committed = true;
+      // Post-commit hooks and award operations can acquire their own clients.
+      release();
       if (this.#hooks.afterCommit) await this.#hooks.afterCommit();
       if (result.outcome === 'published') {
         try {
@@ -1001,8 +1022,10 @@ export class F2BPublicationService {
         try {
           await client.query('ROLLBACK');
         } catch {
-          // The transaction may already be aborted.
+          release(true);
         }
+        // Duplicate reconciliation also uses the pool; never hold the old slot.
+        release();
       }
       if (!committed && isUniqueViolation(err)) {
         try {
@@ -1025,7 +1048,7 @@ export class F2BPublicationService {
       }
       throw err;
     } finally {
-      client.release();
+      release();
     }
   }
 
@@ -1127,10 +1150,10 @@ export class F2BPublicationService {
       if ((closed.rowCount ?? 0) > 0) return { outcome: 'rejected', reason: 'PERIOD_CLOSED' };
     }
 
-    const proof = await loadProof(client, input.seriesId, this.#manifests, {
+    const proof = await timeAsync('publication_proof', () => loadProof(client, input.seriesId, this.#manifests, {
       playerId: input.playerId,
       writerGeneration: input.writerGeneration,
-    }, this.#enableUtcDailyManifests);
+    }, this.#enableUtcDailyManifests));
     const seal = sealProof(this.#key, proof, 1, input.commandIdempotencyKey);
     const idempotencyKey = publicationIdempotencyKey(input.seriesId);
     onBeforeWrite();

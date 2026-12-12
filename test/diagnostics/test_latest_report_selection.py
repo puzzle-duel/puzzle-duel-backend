@@ -63,5 +63,24 @@ class LatestReportsTest(unittest.TestCase):
         self.assertEqual(self.select(self.folder), names)
 
 
+class PerformanceMetadataTest(unittest.TestCase):
+    def test_allowlist_and_numeric_bounds(self):
+        import textwrap
+        source = WORKFLOW.read_text(encoding="utf-8")
+        match = re.search(r"^          def safe_performance\(.*?\n(?=          print\('### Backend performance)", source, re.M | re.S)
+        self.assertIsNotNone(match)
+        namespace = {}
+        exec(textwrap.dedent(match.group(0)), namespace)
+        safe = namespace["safe_performance"]
+        self.assertEqual(safe({
+            "pool_acquire": {"durationMs": 12, "count": 1, "secret": "never"},
+            "ranking_read": {"durationMs": True, "count": 1},
+            "engine_replay": {"durationMs": 120001, "count": 1},
+            "publication": {"durationMs": 1, "count": 0},
+            "unknown_token": {"durationMs": 1, "count": 1},
+        }), [("pool_acquire", 12, 1)])
+        self.assertEqual(safe(None), [])
+
+
 if __name__ == "__main__":
     unittest.main()

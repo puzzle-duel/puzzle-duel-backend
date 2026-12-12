@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createServer } from 'node:http';
+import { performance } from 'node:perf_hooks';
+import { createRequestPerformance, withRequestPerformance, finishRequestPerformance } from '../../../src/diagnostics/request-performance.mts';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +33,7 @@ import type { SessionAuthorizationGateway } from '../../../src/tournament/auth/s
 import { applyMigrations } from '../../../src/tournament/migrations/f2-migrator.mts';
 import { publishCelestialManifest } from '../../../src/tournament/uat/celestial-manifest-store.mts';
 import { loadBoundCelestialEngine } from '../../../src/tournament/adjudication/celestial-plan-binding.mts';
+import { replayRanked, applyRankedMove, parseRankedInitial, rankedHash } from '../../../src/tournament/ruleset/ranked-ruleset.mts';
 import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR } from '../../../src/engine/dynamic-fun/celestial-ranked.mts';
 import { F2CRankingService, formatUtcDate } from '../../../src/tournament/results/f2c-rankings.mts';
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
@@ -195,8 +198,22 @@ async function boot(celestial = false) {
       }),
   });
 
+  // Test-only measurement: fixed categories and numeric timings, never URLs,
+  // player IDs, request bodies, keys or SQL. No production handler changes.
+  const profiles: { kind: 'command' | 'board' | 'results'; elapsedMs: number; stages: ReturnType<typeof finishRequestPerformance> }[] = [];
   const server = createServer((req, res) => {
-    void handler(req, res);
+    const path = (req.url ?? '').split('?')[0]!;
+    const kind = req.method === 'POST' && path.endsWith('/commands') ? 'command' :
+      req.method === 'GET' && path.endsWith('/board') ? 'board' :
+      req.method === 'GET' && path.endsWith('/results') ? 'results' : null;
+    if (!celestial || !kind) { void handler(req, res); return; }
+    const context = createRequestPerformance();
+    const start = performance.now();
+    res.once('finish', () => {
+      const stages = finishRequestPerformance(context);
+      if (res.statusCode === 200) profiles.push({ kind, elapsedMs: performance.now() - start, stages });
+    });
+    void withRequestPerformance(context, () => handler(req, res));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -207,6 +224,7 @@ async function boot(celestial = false) {
     base,
     bearer,
     today,
+    profiles,
     close: async () => {
       await new Promise<void>((resolve, reject) =>
         server.close((e) => (e ? reject(e) : resolve())),
@@ -262,7 +280,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.equal((await fetch(path(players[0]!,'/board'),{headers:legacyHeaders})).status,426);
       type WireBoard = {ordinal:number;boardRevision:number;writerGeneration:number;stateHash:string;
         resultsPublished:boolean;awaitAdvance:boolean;seriesScore:number;state:{cursor:number;preview:unknown[];board:{turnsUsed:number;score:number;status:string;boardSize:number;moveLimit:number}}};
-      type WireMove = {decision:string;stateHash:string;scoreDelta:number;duplicateReplay:boolean;terminal:boolean;
+      type WireMove = {decision:string;stateHash:string;scoreDelta:number;duplicateReplay:boolean;terminal:boolean;authoritativeBoard?:WireBoard;
         admissionResult:{celestialPresentation:{snapshot:WireBoard['state'];comboCount:number;events:unknown[]}}};
       function assertPublic(value:unknown) {
         const json=JSON.stringify(value);
@@ -287,6 +305,9 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         return json;
       }
       const store=new PostgresTrustedChallengeStore(env.pool);
+      const projectionLedger = new PostgresAcceptedMoveLedger(env.pool);
+      const initialCheckpoint = await projectionLedger.projectionCheckpoint(players[0]!.seriesId, players[0]!.playerId, 1);
+      assert.deepEqual(initialCheckpoint, { count: 0, last: null });
       const scores:number[]=[];
       let acceptedMoves=0;
       let totalRows=0;
@@ -339,6 +360,13 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           boards=await Promise.all(players.map(read));
           assert.deepEqual(boards[0]!.state,boards[1]!.state);
           assert.deepEqual(boards[0]!.state,presentation.snapshot);
+          for (let i = 0; i < receipts.length; i++) {
+            const projected = receipts[i]!.authoritativeBoard;
+            assert.ok(projected, 'committed move must include its owned projection in this isolated test');
+            assert.equal(projected.boardRevision, boards[i]!.boardRevision);
+            assert.equal(projected.stateHash, boards[i]!.stateHash);
+            assert.deepEqual(projected.state, boards[i]!.state);
+          }
           if(acceptedMoves===1 || (ordinal===6 && state.board.status==='ended')){
             const duplicate=await command(first,bodies[0]);
             assert.equal(duplicate.duplicateReplay,true);
@@ -348,6 +376,31 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           assert.ok(acceptedMoves<=114,'move budget exceeded');
         }
         scores.push(state.board.score);
+        for (const player of players) {
+          const full = await projectionLedger.list(player.seriesId, player.playerId, ordinal);
+          const checkpoint = await projectionLedger.projectionCheckpoint(player.seriesId, player.playerId, ordinal);
+          const last = full[full.length - 1]!;
+          assert.equal(checkpoint.count, full.length);
+          const moves = full.map(entry => entry.move);
+          const replay = replayRanked(CELESTIAL_RANKED_RULES, binding.rankedInitialJson, moves, engine);
+          assert.ok(replay.ok);
+          let reference = parseRankedInitial(CELESTIAL_RANKED_RULES, binding.rankedInitialJson);
+          for (let i = 0; i < moves.length; i++) {
+            const before = rankedHash(reference);
+            const step = applyRankedMove(reference, moves[i]!, engine);
+            assert.equal(step.kind, 'applied');
+            if (step.kind !== 'applied') throw new Error('reference replay rejected');
+            assert.deepEqual(replay.steps[i], { applied: step.applied, beforeHash: before, afterHash: rankedHash(step.next) });
+            reference = step.next;
+          }
+          assert.equal(replay.stateHash, rankedHash(reference));
+          assert.deepEqual(replay.finalState, reference);
+          assert.deepEqual(checkpoint.last, {
+            rulesVersion:last.rulesVersion, challengeId:last.challengeId, stateHashAfter:last.stateHashAfter,
+            boardRevisionAfter:last.boardRevisionAfter, scoreAfter:last.scoreAfter,
+            admissionSeq:last.admissionSeq, admissionId:last.admissionId,
+          });
+        }
         if(ordinal<6){
           assert.equal(boards[0]!.awaitAdvance,true);
           assert.equal(boards[0]!.resultsPublished,false);
@@ -370,7 +423,72 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       }
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,2);
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_celestial_row_plan')).rows[0].n,6);
-      const ranks = new F2CRankingService(env.pool, {
+      // CI-host profiling baseline, not a staging SLO or load test. Separate
+      // finalization from ordinary commands by the publication timing marker.
+      const summarize = (values: number[]) => {
+        const sorted = [...values].sort((a,b) => a-b);
+        const quantile = (q: number) => sorted.length ? Math.round(sorted[Math.ceil(q*sorted.length)-1]!) : null;
+        return { count: sorted.length, p50: quantile(.5), p95: quantile(.95), p99: quantile(.99) };
+      };
+      const groups = {
+        ordinaryCommand: env.profiles.filter(p => p.kind === 'command' && !p.stages.publication),
+        publicationCommand: env.profiles.filter(p => p.kind === 'command' && p.stages.publication),
+        board: env.profiles.filter(p => p.kind === 'board'),
+        results: env.profiles.filter(p => p.kind === 'results'),
+      };
+      for (const [kind, samples] of Object.entries(groups)) {
+        assert.ok(samples.length > 0, 'missing profiling group: '+kind);
+        const stages = Object.fromEntries(['command','board_projection','publication','publication_proof','post_commit_awards','engine_replay','pool_acquire','weekly_lock_wait','series_lock_wait','results_authorization'].map(stage => {
+          const values = samples.flatMap(p => {
+            const metric = p.stages[stage as keyof typeof p.stages];
+            return metric ? [metric.durationMs] : [];
+          });
+          return [stage, summarize(values)];
+        }));
+        console.log('PZD66_CI_PROFILE '+JSON.stringify({kind, elapsedMs:summarize(samples.map(p=>p.elapsedMs)),stages}));
+      }
+      // Count actual SQL calls without replacing the durable database or replay.
+      // Each proof must load its owned manifest once and all six private plans.
+      const counts = { manifest: 0, plan: 0, redundantClaim: 0 };
+      let proofFault: 'none' | 'missing' | 'duplicate' | 'digest' | 'payload' = 'none';
+      // Fault only the test query result, never mutate the immutable plan tables.
+      const faultedPlanRows = (result: pg.QueryResult) => {
+        const rows = [...result.rows];
+        if (proofFault === 'missing') rows.pop();
+        if (proofFault === 'duplicate') rows[5] = rows[0];
+        if (proofFault === 'digest') rows[0] = { ...rows[0], row_plan_digest: '0'.repeat(64) };
+        if (proofFault === 'payload') {
+          const payload = Buffer.from(rows[0].row_payload);
+          // Valid byte encoding but altered durable evidence; digest/row validation must fail.
+          const index = payload.findIndex(value => value > 0);
+          assert.ok(index >= 0);
+          payload[index] = payload[index]! % 4 === 0 ? payload[index]! - 1 : payload[index]! + 1;
+          rows[0] = { ...rows[0], row_payload: payload };
+        }
+        return { ...result, rows, rowCount: rows.length };
+      };
+      const countedPool = new Proxy(env.pool, {
+        get(target, property) {
+          const value: unknown = Reflect.get(target, property, target);
+          if (typeof value !== 'function') return value;
+          if (property !== 'query') return value.bind(target);
+          return (...args: unknown[]) => {
+            const sql = args[0];
+            if (typeof sql === 'string') {
+              if (sql.includes('FROM tournament_utc_daily_manifest WHERE manifest_digest=$1')) counts.manifest++;
+              if (sql.includes('FROM public.tournament_celestial_row_plan')) counts.plan++;
+              if (sql.includes('SELECT manifest_digest FROM public.tournament_daily_claim WHERE series_id=$1 AND player_id=$2')) counts.redundantClaim++;
+            }
+            const result = Reflect.apply(value, target, args);
+            if (proofFault !== 'none' && typeof sql === 'string' &&
+                sql.includes('FROM public.tournament_celestial_row_plan')) {
+              return Promise.resolve(result).then(faultedPlanRows);
+            }
+            return result;
+          };
+        },
+      });
+      const ranks = new F2CRankingService(countedPool, {
         provenanceKey: 'test-only-celestial-http-publication-key',
       });
       const weekStart = formatUtcDate(utcWeekMondayMs(Date.parse(env.today + 'T00:00:00Z')));
@@ -393,6 +511,26 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           assert.ok(board.rows.every(row=>row.rank===1 && row.score===total));
         }
       }
+      // Eight board reads, two completed players per board, one six-row batch per proof.
+      assert.deepEqual(counts, { manifest: 16, plan: 16, redundantClaim: 0 });
+      // A new read must still authorize from durable evidence, never a warm cache.
+      const deniedRanking = await new F2CRankingService(countedPool, {
+        provenanceKey: 'wrong-test-only-celestial-provenance-key',
+      }).readWeekly({weekStart,category:'ALL',pageSize:10});
+      assert.equal(deniedRanking.ok, true);
+      if (deniedRanking.ok) assert.equal(deniedRanking.rows.length, 0);
+      assert.deepEqual(counts, { manifest: 18, plan: 18, redundantClaim: 0 });
+      for (const fault of ['missing', 'duplicate', 'digest', 'payload'] as const) {
+        proofFault = fault;
+        const board = await ranks.readWeekly({weekStart,category:'ALL',pageSize:10});
+        if (!board.ok) throw new Error('Unexpected ranking response: '+board.reason);
+        assert.equal(board.rows.length, 0, fault);
+      }
+      proofFault = 'none';
+      const recoveredBoard = await ranks.readWeekly({weekStart,category:'ALL',pageSize:10});
+      if (!recoveredBoard.ok) throw new Error('Ranking recovery denied: '+recoveredBoard.reason);
+      assert.equal(recoveredBoard.rows.length, 2);
+      assert.deepEqual(counts, { manifest: 28, plan: 28, redundantClaim: 0 });
       for (const player of players) {
         const snapshot = await loadPersonalRecordsSnapshot(env.pool,player.playerId);
         const records = snapshot.records.filter(row=>row.source==='tournament');
