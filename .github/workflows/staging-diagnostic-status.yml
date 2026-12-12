@@ -232,6 +232,25 @@ jobs:
                      safe(e.get('writerDenial'),{'SESSION_MISMATCH','DEVICE_MISMATCH','GENERATION_MISMATCH'})))
           if not http: print('| — | — | — | — | — | — | Not retained | — |')
           print()
+          def safe_performance(value):
+              if not isinstance(value, dict): return []
+              stages='pool_acquire weekly_lock_wait series_lock_wait engine_replay publication publication_proof post_commit_awards board_projection command results_authorization ranking_claims ranking_epoch ranking_authorization ranking_compute ranking_read ranking_enrichment'.split()
+              rows=[]
+              for stage in stages:
+                  item=value.get(stage)
+                  if not isinstance(item,dict): continue
+                  duration=item.get('durationMs')
+                  count=item.get('count')
+                  if type(duration) is int and 0<=duration<=120000 and type(count) is int and 1<=count<=1000000:
+                      rows.append((stage,duration,count))
+              return rows
+          print('### Backend performance stages (nested, not additive)')
+          print('| HTTP # | Stage | Duration | Count |')
+          print('| ---: | --- | ---: | ---: |')
+          for n,e in enumerate(http[:10000],1):
+              for stage,duration,count in safe_performance(e.get('performance')):
+                  print('| %d | %s | %dms | %d |' % (n,stage,duration,count))
+          print()
           print('### HTTP status counts')
           for code,count in sorted(collections.Counter(e['status'] for e in http).items()):
               print('- HTTP %d: %d' % (code,count))
