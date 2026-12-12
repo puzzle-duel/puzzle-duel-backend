@@ -178,3 +178,59 @@ export async function persistVerifiedCertificateCandidate(pool: pg.Pool, seriesI
     throw err;
   } finally { client.release(destroy); }
 }
+
+/** Strictly decode persisted data, before doing any cryptographic work.
+ * Reject unknown/missing fields, wrong types, unsafe numbers and cross-row IDs.
+ * A parsed JSON object is never itself authorization. */
+function decodeStoredCertificate(row: Record<string,unknown>): Certificate | null {
+  const value = row.result_json;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const x = value as Record<string,unknown>;
+  const fields = ['authorized','seriesId','playerId','originalUtcDate','revision','easy','medium','hard','all','onTimeAwarded'];
+  if (Object.keys(x).length !== fields.length || fields.some(f=>!Object.hasOwn(x,f))) return null;
+  if (x.authorized !== true || typeof x.seriesId !== 'string' || x.seriesId !== row.series_id ||
+      typeof x.playerId !== 'string' || !x.playerId ||
+      typeof x.originalUtcDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(x.originalUtcDate) ||
+      x.revision !== 1 || String(row.revision) !== '1' || typeof x.onTimeAwarded !== 'boolean' ||
+      row.certificate_version !== 2 || row.key_id !== 'prototype-v1' ||
+      typeof row.evidence_digest !== 'string' || !HEX.test(row.evidence_digest) ||
+      typeof row.certificate_seal !== 'string' || !HEX.test(row.certificate_seal)) return null;
+  const nums = [x.easy,x.medium,x.hard,x.all];
+  if (nums.some(n=>typeof n !== 'number' || !Number.isSafeInteger(n) || n<0)) return null;
+  const total = Number(x.easy)+Number(x.medium)+Number(x.hard);
+  if (!Number.isSafeInteger(total) || total !== x.all) return null;
+  return {version:2,keyId:'prototype-v1',evidence:row.evidence_digest,
+    result:{authorized:true,seriesId:x.seriesId,playerId:x.playerId,originalUtcDate:x.originalUtcDate,
+      revision:1,easy:Number(x.easy),medium:Number(x.medium),hard:Number(x.hard),all:Number(x.all),onTimeAwarded:x.onTimeAwarded},
+    seal:row.certificate_seal};
+}
+
+/** F2b.2 candidate persisted read. Caller MUST own a coherent repeatable-read
+ * snapshot encompassing claim/epoch checks and all batches. No runtime use yet.
+ * Return only authenticated, freshly verified results; no strict fallback.
+ * Query failures propagate rather than masquerade as an empty leaderboard. */
+export async function readVerifiedCertificateBatchCandidate(client: pg.PoolClient, seriesIds: readonly string[], key: string): Promise<Eligible[]> {
+  if (key.length<32 || seriesIds.length>1000 || new Set(seriesIds).size!==seriesIds.length) throw new Error('CERTIFICATE_BATCH_INVALID');
+  if (!seriesIds.length) return [];
+  const isolation = await client.query("SELECT current_setting('transaction_isolation') AS isolation, current_setting('transaction_read_only') AS read_only");
+  if (isolation.rows[0]?.isolation!=='repeatable read' || isolation.rows[0]?.read_only!=='on') throw new Error('CERTIFICATE_SNAPSHOT_REQUIRED');
+  const requested = new Set(seriesIds);
+  const rows = await client.query(`
+    SELECT series_id::text,revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal
+    FROM public.tournament_verified_evidence_certificate
+    WHERE series_id=ANY($1::uuid[])
+  `,[seriesIds]);
+  const seen = new Set<string>();
+  const valid: Certificate[] = [];
+  for (const row of rows.rows) {
+    const id = row.series_id;
+    if (typeof id!=='string' || !requested.has(id) || seen.has(id)) throw new Error('CERTIFICATE_BATCH_INVALID');
+    seen.add(id);
+    const cert = decodeStoredCertificate(row);
+    if (!cert) continue;
+    const expected = seal(key,cert.evidence,cert.result);
+    if (timingSafeEqual(Buffer.from(cert.seal,'hex'),Buffer.from(expected,'hex'))) valid.push(cert);
+  }
+  const digests = await verifiedEvidenceDigests(client,valid.map(c=>c.result.seriesId));
+  return valid.filter(c=>digests.get(c.result.seriesId)===c.evidence).map(c=>c.result);
+}
