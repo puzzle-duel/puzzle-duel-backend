@@ -622,6 +622,32 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       if (!recoveredBoard.ok) throw new Error('Ranking recovery denied: '+recoveredBoard.reason);
       assert.equal(recoveredBoard.rows.length, 2);
       assert.deepEqual(counts, { manifest: 28, plan: 28, redundantClaim: 0 });
+      // Candidate is only explicitly enabled on this disposable migrated DB.
+      const fastRanks = new F2CRankingService(env.pool,{provenanceKey:certificateKey,testOnlyCertifiedProvisionalCandidate:true});
+      const strictRanks = new F2CRankingService(env.pool,{provenanceKey:certificateKey});
+      const timing: {strictMs:number;candidateMs:number}[] = [];
+      for (const [category] of categories) {
+        for (const board of ['daily','weekly'] as const) {
+          const read = (service:F2CRankingService, cursor?:string) => board==='daily'
+            ? service.readDaily({date:env.today,category,pageSize:1,cursor})
+            : service.readWeekly({weekStart,category,pageSize:1,cursor});
+          const startStrict=performance.now();
+          const strict=await read(strictRanks);
+          const strictMs=Math.round(performance.now()-startStrict);
+          const startCandidate=performance.now();
+          const fast=await read(fastRanks);
+          timing.push({strictMs,candidateMs:Math.round(performance.now()-startCandidate)});
+          assert.deepEqual(fast,strict);
+          if (!strict.ok || !strict.nextCursor) throw new Error('missing candidate parity pagination');
+          assert.deepEqual(await read(fastRanks,strict.nextCursor),await read(strictRanks,strict.nextCursor));
+        }
+      }
+      const fastDenied=await new F2CRankingService(env.pool,{provenanceKey:'wrong-key-'.repeat(4),testOnlyCertifiedProvisionalCandidate:true})
+        .readWeekly({weekStart,category:'ALL',pageSize:10});
+      assert.ok(fastDenied.ok);
+      assert.equal(fastDenied.rows.length,0);
+      console.log('PZD66_CERTIFIED_RANKING_CANDIDATE '+JSON.stringify(timing));
+
       for (const player of players) {
         const snapshot = await loadPersonalRecordsSnapshot(env.pool,player.playerId);
         const records = snapshot.records.filter(row=>row.source==='tournament');
