@@ -7,7 +7,7 @@ import {
   CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR,
   type BoundCelestialRankedEngine, type CelestialDifficulty,
 } from '../../engine/dynamic-fun/celestial-ranked.mts';
-import { privateCelestialPlanDigest } from '../../engine/dynamic-fun/celestial-row-plan.mts';
+import { privateCelestialPlanDigest, type PrivateCelestialRowPlan } from '../../engine/dynamic-fun/celestial-row-plan.mts';
 import { loadCelestialPlan } from '../uat/celestial-manifest-store.mts';
 import { findUtcDailyManifestByDigest } from '../uat/postgres-utc-daily-manifests.mts';
 import type { TrustedChallengeBinding } from './trusted-challenge.mts';
@@ -47,16 +47,30 @@ export async function loadCelestialEngineFromClaimManifest(
   ownedClaimDigest: string, manifest: PinnedDailyManifest,
 ): Promise<BoundCelestialRankedEngine> {
   assertBindingShape(binding);
+  const plan = await loadCelestialPlan(db, manifest, binding.subgameOrdinal);
+  return bindCelestialEngineFromProofPlan(binding, ownedClaimDigest, manifest, plan);
+}
+
+/** Only for durable plans loaded and verified within the current proof. */
+export function bindCelestialEngineFromProofPlan(
+  binding: TrustedChallengeBinding, ownedClaimDigest: string,
+  manifest: PinnedDailyManifest, plan: PrivateCelestialRowPlan,
+): BoundCelestialRankedEngine {
+  assertBindingShape(binding);
   const subgame = manifest.subgames[binding.subgameOrdinal - 1];
   if (manifest.digest !== ownedClaimDigest.trim() || !subgame || subgame.ordinal !== binding.subgameOrdinal ||
       subgame.challengeId !== binding.challengeId || subgame.generatorVersion !== binding.generatorVersion ||
       subgame.contentVersion !== binding.contentVersion) {
     throw new Error('CELESTIAL_MANIFEST_BINDING_INVALID');
   }
-  const plan = await loadCelestialPlan(db, manifest, binding.subgameOrdinal);
+  const expectedDigest = (subgame.initialState as Record<string, unknown>).rowPlanDigest;
+  if (plan.ordinal !== binding.subgameOrdinal || plan.manifestId !== manifest.contentVersion ||
+      typeof expectedDigest !== 'string' || privateCelestialPlanDigest(plan) !== expectedDigest) {
+    throw new Error('CELESTIAL_PLAN_BINDING_INVALID');
+  }
   const difficulty: CelestialDifficulty = binding.subgameOrdinal <= 3 ? 'easy' :
     binding.subgameOrdinal <= 5 ? 'medium' : 'hard';
-  const engine = bindCelestialRankedEngine(plan, privateCelestialPlanDigest(plan), difficulty);
+  const engine = bindCelestialRankedEngine(plan, expectedDigest, difficulty);
   const pinned = engine.restore(subgame.initialState, true);
   const bound = engine.restore(binding.rankedInitialJson, true);
   if (celestialRankedStateHash(pinned) !== binding.initialStateDigest ||
