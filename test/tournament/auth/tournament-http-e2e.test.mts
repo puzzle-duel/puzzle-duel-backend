@@ -166,9 +166,15 @@ async function boot(celestial = false) {
   const uow = new PostgresTrustedUnitOfWork(pool);
   if (!celestial) await uow.migrate();
   const provenanceKey = 'test-only-celestial-http-publication-key';
-  if (celestial) uow.setSixGamePublisher(new F2BPublicationService(pool, {
-    provenanceKey, manifests, enableUtcDailyManifests: true,
-  }));
+  function setCandidatePublisher(enabled: boolean) {
+    uow.setSixGamePublisher(new F2BPublicationService(pool,{
+      provenanceKey,manifests,enableUtcDailyManifests:true,testOnlyAtomicCertificateCandidate:enabled,
+    }));
+  }
+  if (celestial) {
+    await pool.query(readFileSync(join(__dirname,'../../../migrations/stage_f2/proposed/0016_verified_evidence_certificate.sql'),'utf8'));
+    setCandidatePublisher(false);
+  }
 
   const handoffUow = new AtomicDeviceHandoffUnitOfWork(pool);
   const handler = createTournamentHttpHandler({
@@ -226,6 +232,8 @@ async function boot(celestial = false) {
     bearer,
     today,
     profiles,
+    uow,
+    setCandidatePublisher,
     close: async () => {
       await new Promise<void>((resolve, reject) =>
         server.close((e) => (e ? reject(e) : resolve())),
@@ -347,7 +355,31 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             idempotencyKey:'celestial-'+ordinal+'-'+state.board.turnsUsed,
             move:{offerIndex:move.offerIndex,tap:[move.tap.row,move.tap.column],
               expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}}));
-          const receipts=await Promise.all(players.map((p,i)=>command(p,bodies[i])));
+          let receipts: WireMove[];
+          if (ordinal===6 && best.state.board.status==='ended') {
+            // Candidate only for first player; retain a true historical
+            // completion for strict backfill and same-run equality tests.
+            env.setCandidatePublisher(true);
+            env.uow.setFaultHooks({inject:point=>{
+              if(point==='before_commit') throw new Error('test certificate commit rollback');
+            }});
+            try {
+              const rejected=await fetch(path(first,'/commands'),{method:'POST',headers:first.headers,body:JSON.stringify(bodies[0])});
+              assert.equal(rejected.status,503);
+              const rolledBack=await env.pool.query(`
+                SELECT
+                  (SELECT count(*)::int FROM tournament_daily_series_completion WHERE series_id=$1) AS publications,
+                  (SELECT count(*)::int FROM tournament_verified_evidence_certificate WHERE series_id=$1) AS certificates
+              `,[first.seriesId]);
+              assert.deepEqual(rolledBack.rows[0],{publications:0,certificates:0});
+            } finally { env.uow.clearFaultHooks(); }
+            const candidateReceipt=await command(first,bodies[0]);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_verified_evidence_certificate WHERE series_id=$1',[first.seriesId])).rows[0].n,1);
+            env.setCandidatePublisher(false);
+            receipts=[candidateReceipt,await command(players[1]!,bodies[1])];
+          } else {
+            receipts=await Promise.all(players.map((p,i)=>command(p,bodies[i])));
+          }
           const result=receipts[0]!;
           assert.equal(result.stateHash,receipts[1]!.stateHash);
           assert.deepEqual(result.admissionResult.celestialPresentation,receipts[1]!.admissionResult.celestialPresentation);
@@ -495,14 +527,14 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       console.log('PZD66_CERTIFICATE_BATCH '+JSON.stringify({count:batch.size,batchMs,sharedManifestCount:1}));
       // F2b.1: exercise candidate migration only on this disposable PG DB.
       // The canonical migration manifest and runtime remain unchanged.
-      await env.pool.query(readFileSync(join(__dirname,'../../../migrations/stage_f2/proposed/0016_verified_evidence_certificate.sql'),'utf8'));
       const storedCount = async () => Number((await env.pool.query('SELECT count(*) AS n FROM public.tournament_verified_evidence_certificate')).rows[0].n);
-      assert.equal(await storedCount(),0);
+      assert.equal(await storedCount(),1);
       const first = certificates[0]!;
-      assert.equal(await persistVerifiedCertificateCandidate(env.pool,first.result.seriesId,'wrong-key-'.repeat(4)),'rejected');
-      assert.equal(await storedCount(),0);
+      const historical = certificates[1]!;
+      assert.equal(await persistVerifiedCertificateCandidate(env.pool,historical.result.seriesId,'wrong-key-'.repeat(4)),'rejected');
+      assert.equal(await storedCount(),1);
       for (const cert of certificates) {
-        assert.equal(await persistVerifiedCertificateCandidate(env.pool,cert.result.seriesId,certificateKey),'inserted');
+        assert.equal(await persistVerifiedCertificateCandidate(env.pool,cert.result.seriesId,certificateKey),cert===first?'duplicate':'inserted');
         assert.equal(await persistVerifiedCertificateCandidate(env.pool,cert.result.seriesId,certificateKey),'duplicate');
         const stored = await env.pool.query('SELECT revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal FROM public.tournament_verified_evidence_certificate WHERE series_id=$1',[cert.result.seriesId]);
         assert.equal(stored.rowCount,1);
