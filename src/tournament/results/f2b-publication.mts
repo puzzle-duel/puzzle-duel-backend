@@ -1296,7 +1296,7 @@ export class F2BPublicationService {
       // Never return it in the public F2B result or accept client authority.
       registerCertificateFinalizer(async () => {
         const { persistFreshPublicationCertificateCandidate } = await import('./verified-evidence-certificate.mts');
-        await persistFreshPublicationCertificateCandidate(client,transactionId,proof.h1AdmissionId,verified,this.#key);
+        await persistFreshPublicationCertificateCandidate(client,transactionId,proof.h1AdmissionId,verified,seal,this.#key);
       });
     }
     return { outcome: 'published', ...bodyFromProof(proof, input.commandIdempotencyKey, seal) };
