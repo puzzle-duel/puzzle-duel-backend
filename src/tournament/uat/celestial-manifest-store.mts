@@ -171,7 +171,7 @@ export async function readPinnedCelestialDay(
 ): Promise<PinnedDailyManifest | null> {
   requireDate(date);
   const result = await client.query<{ manifest_text: string; manifest_digest: string; content_version: string }>(
-    'SELECT manifest_text, manifest_digest, content_version FROM public.tournament_utc_daily_manifest WHERE utc_date=$1::date FOR SHARE',
+    'SELECT manifest_text, manifest_digest, content_version FROM public.tournament_utc_daily_manifest WHERE utc_date=$1::date',
     [date]);
   const row = result.rows[0];
   if (!row) return null;
