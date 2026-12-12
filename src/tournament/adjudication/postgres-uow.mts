@@ -514,29 +514,29 @@ export class PostgresTrustedUnitOfWork {
       if (badgeCompletion) {
         const completion = badgeCompletion;
         await timeAsync('post_commit_awards', async () => {
-        try {
-          await onTournamentSeriesCompleted(this.#pool, completion.playerId, {
-            originalUtcDate: completion.originalUtcDate,
-            completedAtMs: completion.completedAtMs,
-          });
-        } catch {
-          // Badge reconciliation must not fail committed gameplay.
-        }
-        try {
-          // Outbox is inserted inside F2-B publication TX when publisher is attached.
-          const xp = await awardOfficialSeriesXp(
-            this.#pool,
-            completion.playerId,
-            completion.seriesId,
-            {
-              awardedAtMs: completion.completedAtMs,
-              alreadyTrustedPublication: true,
-            },
-          );
-          progressionAward = progressionAwardWire(xp);
-        } catch {
-          // XP award must not fail committed gameplay; live recovery drains outbox.
-        }
+          try {
+            await onTournamentSeriesCompleted(this.#pool, completion.playerId, {
+              originalUtcDate: completion.originalUtcDate,
+              completedAtMs: completion.completedAtMs,
+            });
+          } catch {
+            // Badge reconciliation must not fail committed gameplay.
+          }
+          try {
+            // Outbox is inserted inside F2-B publication TX when publisher is attached.
+            const xp = await awardOfficialSeriesXp(
+              this.#pool,
+              completion.playerId,
+              completion.seriesId,
+              {
+                awardedAtMs: completion.completedAtMs,
+                alreadyTrustedPublication: true,
+              },
+            );
+            progressionAward = progressionAwardWire(xp);
+          } catch {
+            // XP award must not fail committed gameplay; live recovery drains outbox.
+          }
         });
       }
 
