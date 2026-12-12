@@ -31,7 +31,10 @@ import type { SessionAuthorizationGateway } from '../../../src/tournament/auth/s
 import { applyMigrations } from '../../../src/tournament/migrations/f2-migrator.mts';
 import { publishCelestialManifest } from '../../../src/tournament/uat/celestial-manifest-store.mts';
 import { loadBoundCelestialEngine } from '../../../src/tournament/adjudication/celestial-plan-binding.mts';
-import { CELESTIAL_RANKED_RULES } from '../../../src/engine/dynamic-fun/celestial-ranked.mts';
+import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR } from '../../../src/engine/dynamic-fun/celestial-ranked.mts';
+import { F2CRankingService, formatUtcDate } from '../../../src/tournament/results/f2c-rankings.mts';
+import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
+import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
 import { resolveActiveSubgameOrdinal } from '../../../src/tournament/claims/active-ordinal.mts';
 
@@ -367,6 +370,39 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       }
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,2);
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_celestial_row_plan')).rows[0].n,6);
+      const ranks = new F2CRankingService(env.pool, {
+        provenanceKey: 'test-only-celestial-http-publication-key',
+      });
+      const weekStart = formatUtcDate(utcWeekMondayMs(Date.parse(env.today + 'T00:00:00Z')));
+      const categories = [
+        ['EASY', scores.slice(0,3).reduce((a,b)=>a+b,0)],
+        ['MEDIUM', scores.slice(3,5).reduce((a,b)=>a+b,0)],
+        ['HARD', scores[5]!],
+        ['ALL', scores.reduce((a,b)=>a+b,0)],
+      ] as const;
+      for (const [category, total] of categories) {
+        const boards = await Promise.all([
+          ranks.readDaily({date:env.today,category,pageSize:10}),
+          ranks.readWeekly({weekStart,category,pageSize:10}),
+        ]);
+        for (const board of boards) {
+          if (!board.ok) throw new Error('Celestial ranking denied: '+board.reason);
+          assert.equal(board.ok,true);
+          assert.equal(board.rows.length,2);
+          assert.deepEqual(new Set(board.rows.map(row=>row.playerId)),new Set(players.map(p=>p.playerId)));
+          assert.ok(board.rows.every(row=>row.rank===1 && row.score===total));
+        }
+      }
+      for (const player of players) {
+        const snapshot = await loadPersonalRecordsSnapshot(env.pool,player.playerId);
+        const records = snapshot.records.filter(row=>row.source==='tournament');
+        assert.equal(records.length,3);
+        assert.ok(records.every(row=>row.rulesVersion===CELESTIAL_RANKED_RULES &&
+          row.generatorVersion===CELESTIAL_RANKED_GENERATOR));
+        const expected = {easy:Math.max(...scores.slice(0,3)),medium:Math.max(...scores.slice(3,5)),hard:scores[5]};
+        for (const record of records) assert.equal(record.score,expected[record.difficulty]);
+      }
+
     }finally{await env.close();}
   });
 

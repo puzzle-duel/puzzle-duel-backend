@@ -21,6 +21,7 @@ import type { DeviceRecoveryProofInput } from './device-recovery-proof.mts';
 import type { AtomicDailyClaimBootstrap } from '../claims/atomic-claim-bootstrap.mts';
 import { loadCelestialPublicBoard } from '../adjudication/celestial-public-board.mts';
 import { CELESTIAL_FLOW_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
+import { stagingCelestialWireEnabled } from '../ruleset/ranked-celestial-flag.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
 import type { PostgresSeriesWriterStore } from './series-writer-binding.mts';
 import { SessionAuthorizationGateway, type WriterDenialCategory } from './session-authorization-gateway.mts';
@@ -255,6 +256,12 @@ export interface TournamentHttpDeps {
 }
 
 function celestialWireEnabled(deps: TournamentHttpDeps): boolean {
+  // Real staging config must satisfy both independent server gates.
+  if (deps.rankedHttpGate?.runtimeProfile === 'staging' &&
+      stagingCelestialWireEnabled() &&
+      resolveRankedHttpFeatureGate(deps.rankedHttpGate, { injectedRuntimeEnv: deps.actualRuntimeEnv }).enabled) {
+    return true;
+  }
   // Explicit test harness opt-in, never from an HTTP header or public config.
   return deps.celestialWireTestEnabled === true &&
     deps.rankedHttpGate?.runtimeProfile === 'test' &&

@@ -3,6 +3,8 @@
  * private plans or initial supply state through public HTTP serializers.
  */
 import type pg from 'pg';
+import { lockWeeklySettlement } from '../ingress/series-fence.mts';
+import { lockUtcManifestPublication } from '../claims/manifest-publication-lock.mts';
 import { createHash } from 'node:crypto';
 import {
   digestManifestPayload, type PinnedDailyManifest, type PinnedSubgameChallenge,
@@ -161,10 +163,55 @@ export async function loadCelestialPlan(
   return plan;
 }
 
-/** Own transaction, isolated publication entrypoint (NOT called by live claims).
- * Existing days of ANY ruleset are never overwritten. Shared UTC date PK
- * resolves races even with legacy publishers; a losing transaction must reload.
+/** Server-only lookup. Returns null only for a genuinely absent day.
+ * A stored legacy day or corrupt manifest is never silently replaced.
  */
+export async function readPinnedCelestialDay(
+  client: pg.PoolClient, date: string, verifyPlans = true,
+): Promise<PinnedDailyManifest | null> {
+  requireDate(date);
+  const result = await client.query<{ manifest_text: string; manifest_digest: string; content_version: string }>(
+    'SELECT manifest_text, manifest_digest, content_version FROM public.tournament_utc_daily_manifest WHERE utc_date=$1::date',
+    [date]);
+  const row = result.rows[0];
+  if (!row) return null;
+  const manifest = JSON.parse(row.manifest_text) as PinnedDailyManifest;
+  validateManifest(manifest);
+  if (manifest.digest !== row.manifest_digest.trim() || manifest.contentVersion !== row.content_version ||
+      manifest.contentVersion !== VERSION + ':' + date) throw new Error('CELESTIAL_MANIFEST_BINDING_INVALID');
+  if (verifyPlans) for (let ordinal = 1; ordinal <= 6; ordinal++) await loadCelestialPlan(client, manifest, ordinal);
+  return manifest;
+}
+
+/** Caller owns transaction and publication locks. No commit here. */
+export async function insertCelestialDayInTransaction(
+  client: pg.PoolClient, date: string, secret: Uint8Array,
+): Promise<PinnedDailyManifest> {
+  const existing = await readPinnedCelestialDay(client, date);
+  if (existing) return existing;
+  const { manifest, plans } = createCelestialManifestCandidate(date, secret);
+  const inserted = await client.query(
+    `INSERT INTO public.tournament_utc_daily_manifest (utc_date, manifest_digest, content_version, manifest_text)
+     VALUES ($1::date,$2,$3,$4) ON CONFLICT (utc_date) DO NOTHING`,
+    [date, manifest.digest, manifest.contentVersion, JSON.stringify(manifest)]);
+  if (inserted.rowCount === 0) {
+    const winner = await readPinnedCelestialDay(client, date);
+    if (!winner) throw new Error('CELESTIAL_MANIFEST_RACE');
+    return winner;
+  }
+  for (const plan of plans) {
+    await client.query(
+      `INSERT INTO public.tournament_celestial_row_plan
+       (manifest_digest,subgame_ordinal,row_plan_version,manifest_id,board_size,move_limit,row_capacity,row_payload,row_plan_digest)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [manifest.digest, plan.ordinal, plan.version, plan.manifestId, plan.boardSize, plan.moveLimit,
+        plan.rows.length, encodeCelestialRows(plan), privateCelestialPlanDigest(plan)]);
+  }
+  return manifest;
+}
+
+/** Isolated single-day test publication. Staging operator uses the whole-week
+ * helper instead; no single-day production/staging activation path. */
 export async function publishCelestialManifest(
   pool: pg.Pool, date: string, secret: Uint8Array,
 ): Promise<PinnedDailyManifest> {
@@ -172,40 +219,9 @@ export async function publishCelestialManifest(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const find = async () => {
-      const result = await client.query<{ manifest_text: string; manifest_digest: string; content_version: string }>(
-        'SELECT manifest_text, manifest_digest, content_version FROM public.tournament_utc_daily_manifest WHERE utc_date=$1::date FOR SHARE',
-        [date]);
-      const row = result.rows[0];
-      if (!row) return null;
-      const manifest = JSON.parse(row.manifest_text) as PinnedDailyManifest;
-      validateManifest(manifest);
-      if (manifest.digest !== row.manifest_digest.trim() || manifest.contentVersion !== row.content_version ||
-          manifest.contentVersion !== VERSION + ':' + date) throw new Error('CELESTIAL_MANIFEST_BINDING_INVALID');
-      for (let ordinal = 1; ordinal <= 6; ordinal++) await loadCelestialPlan(client, manifest, ordinal);
-      return manifest;
-    };
-    const existing = await find();
-    if (existing) { await client.query('COMMIT'); return existing; }
-    const { manifest, plans } = createCelestialManifestCandidate(date, secret);
-    const inserted = await client.query(
-      `INSERT INTO public.tournament_utc_daily_manifest (utc_date, manifest_digest, content_version, manifest_text)
-       VALUES ($1::date,$2,$3,$4) ON CONFLICT (utc_date) DO NOTHING`,
-      [date, manifest.digest, manifest.contentVersion, JSON.stringify(manifest)]);
-    if (inserted.rowCount === 0) {
-      const winner = await find();
-      if (!winner) throw new Error('CELESTIAL_MANIFEST_RACE');
-      await client.query('COMMIT');
-      return winner;
-    }
-    for (const plan of plans) {
-      await client.query(
-        `INSERT INTO public.tournament_celestial_row_plan
-         (manifest_digest,subgame_ordinal,row_plan_version,manifest_id,board_size,move_limit,row_capacity,row_payload,row_plan_digest)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [manifest.digest, plan.ordinal, plan.version, plan.manifestId, plan.boardSize, plan.moveLimit,
-          plan.rows.length, encodeCelestialRows(plan), privateCelestialPlanDigest(plan)]);
-    }
+    await lockWeeklySettlement(client);
+    await lockUtcManifestPublication(client);
+    const manifest = await insertCelestialDayInTransaction(client, date, secret);
     await client.query('COMMIT');
     return manifest;
   } catch (error) {
