@@ -370,7 +370,26 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       }
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,2);
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_celestial_row_plan')).rows[0].n,6);
-      const ranks = new F2CRankingService(env.pool, {
+      // Count actual SQL calls without replacing the durable database or replay.
+      // Each proof must load its owned manifest once and all six private plans.
+      const counts = { manifest: 0, plan: 0, redundantClaim: 0 };
+      const countedPool = new Proxy(env.pool, {
+        get(target, property) {
+          const value: unknown = Reflect.get(target, property, target);
+          if (typeof value !== 'function') return value;
+          if (property !== 'query') return value.bind(target);
+          return (...args: unknown[]) => {
+            const sql = args[0];
+            if (typeof sql === 'string') {
+              if (sql.includes('FROM tournament_utc_daily_manifest WHERE manifest_digest=$1')) counts.manifest++;
+              if (sql.includes('FROM public.tournament_celestial_row_plan')) counts.plan++;
+              if (sql.includes('SELECT manifest_digest FROM public.tournament_daily_claim WHERE series_id=$1 AND player_id=$2')) counts.redundantClaim++;
+            }
+            return Reflect.apply(value, target, args);
+          };
+        },
+      });
+      const ranks = new F2CRankingService(countedPool, {
         provenanceKey: 'test-only-celestial-http-publication-key',
       });
       const weekStart = formatUtcDate(utcWeekMondayMs(Date.parse(env.today + 'T00:00:00Z')));
@@ -393,6 +412,15 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           assert.ok(board.rows.every(row=>row.rank===1 && row.score===total));
         }
       }
+      // Eight board reads, two completed players per board, six plans per proof.
+      assert.deepEqual(counts, { manifest: 16, plan: 96, redundantClaim: 0 });
+      // A new read must still authorize from durable evidence, never a warm cache.
+      const denied = await new F2CRankingService(countedPool, {
+        provenanceKey: 'wrong-test-only-celestial-provenance-key',
+      }).readWeekly({weekStart,category:'ALL',pageSize:10});
+      assert.equal(denied.ok, true);
+      if (denied.ok) assert.equal(denied.rows.length, 0);
+      assert.deepEqual(counts, { manifest: 18, plan: 108, redundantClaim: 0 });
       for (const player of players) {
         const snapshot = await loadPersonalRecordsSnapshot(env.pool,player.playerId);
         const records = snapshot.records.filter(row=>row.source==='tournament');
