@@ -373,13 +373,21 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       // Count actual SQL calls without replacing the durable database or replay.
       // Each proof must load its owned manifest once and all six private plans.
       const counts = { manifest: 0, plan: 0, redundantClaim: 0 };
-      let proofFault: 'none' | 'missing' | 'duplicate' | 'digest' = 'none';
+      let proofFault: 'none' | 'missing' | 'duplicate' | 'digest' | 'payload' = 'none';
       // Fault only the test query result, never mutate the immutable plan tables.
       const faultedPlanRows = (result: pg.QueryResult) => {
         const rows = [...result.rows];
         if (proofFault === 'missing') rows.pop();
         if (proofFault === 'duplicate') rows[5] = rows[0];
         if (proofFault === 'digest') rows[0] = { ...rows[0], row_plan_digest: '0'.repeat(64) };
+        if (proofFault === 'payload') {
+          const payload = Buffer.from(rows[0].row_payload);
+          // Valid byte encoding but altered durable evidence; digest/row validation must fail.
+          const index = payload.findIndex(value => value > 0);
+          assert.ok(index >= 0);
+          payload[index] = payload[index]! % 4 === 0 ? payload[index]! - 1 : payload[index]! + 1;
+          rows[0] = { ...rows[0], row_payload: payload };
+        }
         return { ...result, rows, rowCount: rows.length };
       };
       const countedPool = new Proxy(env.pool, {
@@ -435,7 +443,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.equal(deniedRanking.ok, true);
       if (deniedRanking.ok) assert.equal(deniedRanking.rows.length, 0);
       assert.deepEqual(counts, { manifest: 18, plan: 18, redundantClaim: 0 });
-      for (const fault of ['missing', 'duplicate', 'digest'] as const) {
+      for (const fault of ['missing', 'duplicate', 'digest', 'payload'] as const) {
         proofFault = fault;
         const board = await ranks.readWeekly({weekStart,category:'ALL',pageSize:10});
         if (!board.ok) throw new Error('Unexpected ranking response: '+board.reason);
@@ -445,7 +453,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       const recoveredBoard = await ranks.readWeekly({weekStart,category:'ALL',pageSize:10});
       if (!recoveredBoard.ok) throw new Error('Ranking recovery denied: '+recoveredBoard.reason);
       assert.equal(recoveredBoard.rows.length, 2);
-      assert.deepEqual(counts, { manifest: 26, plan: 26, redundantClaim: 0 });
+      assert.deepEqual(counts, { manifest: 28, plan: 28, redundantClaim: 0 });
       for (const player of players) {
         const snapshot = await loadPersonalRecordsSnapshot(env.pool,player.playerId);
         const records = snapshot.records.filter(row=>row.source==='tournament');
