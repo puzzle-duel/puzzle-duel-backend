@@ -23,6 +23,7 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type pg from 'pg';
+import { timeAsync } from '../../diagnostics/request-performance.mts';
 import {
   DYNAMIC_FUN_RANKED_RULES,
   CELESTIAL_FLOW_RANKED_RULES,
@@ -765,7 +766,7 @@ async function readCommittedBody(
   manifests: PinnedManifestRegistry | null,
   enableUtcDailyManifests = false,
 ): Promise<F2BPublishedBody> {
-  const proof = await loadProof(db, seriesId, manifests, undefined, enableUtcDailyManifests);
+  const proof = await timeAsync('publication_proof', () => loadProof(db, seriesId, manifests, undefined, enableUtcDailyManifests));
   const completionRes = await db.query(
     `SELECT player_id,
             to_char(original_utc_date, 'YYYY-MM-DD') AS original_utc_date,
@@ -1137,10 +1138,10 @@ export class F2BPublicationService {
       if ((closed.rowCount ?? 0) > 0) return { outcome: 'rejected', reason: 'PERIOD_CLOSED' };
     }
 
-    const proof = await loadProof(client, input.seriesId, this.#manifests, {
+    const proof = await timeAsync('publication_proof', () => loadProof(client, input.seriesId, this.#manifests, {
       playerId: input.playerId,
       writerGeneration: input.writerGeneration,
-    }, this.#enableUtcDailyManifests);
+    }, this.#enableUtcDailyManifests));
     const seal = sealProof(this.#key, proof, 1, input.commandIdempotencyKey);
     const idempotencyKey = publicationIdempotencyKey(input.seriesId);
     onBeforeWrite();
