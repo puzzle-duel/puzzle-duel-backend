@@ -1,5 +1,5 @@
 # PZD-66 Phase F1 — Verified leaderboard architecture
-Status: PROPOSED — owner architecture acceptance required before read-authority change. Staging only candidate; production blocked.
+Status: owner approved architecture direction; F2a prototype in progress. Production blocked; runtime read-authority cutover not approved until evidence/benchmark gates pass.
 Base: version/0.0.7, deployed efe8badff55c31bd9a436a2d43ab0e13849298e9.
 
 ## Measured problem
@@ -22,3 +22,7 @@ Use set-based read of eligible certificates and verified score rows for selected
 
 ## Delivery order
 F1 design review -> F2 evidence/certificate prototype and adversarial tests -> F3 batch ranking and measured indexes -> F4 concurrency/settlement/rollback tests -> F5 benchmark -> F6 staging deployment and iPhone UAT. Separate approval for any schema apply/flag activation; do not weaken current accepted read gate silently.
+
+## F2a — executable evidence prototype (owner approved direction)
+
+`verified-evidence-certificate.mts`: one PostgreSQL 18 statement returns only SHA-256 digest over ordered durable claim/fence/binding/snapshot/ledger/journal/manifest/plan/completion/score/category/badge/provenance evidence. Private plan bytes hex-encoded inside SQL, no transfer. Prototype issuance performs existing strict authorization and digest in one REPEATABLE READ READ ONLY transaction, signs fixed versioned/domain-separated result+fingerprint with existing server test key. Verification checks constant-time HMAC, series identity and fresh digest; fail closed. No persistence or production caller, keyId is prototype constant (rotation NOT_RUN). Not H1 atomic issuance yet: H1 journal is pending inside publication and applied later in UoW, so final certificate must be captured after the durable outcome write, before COMMIT, with the same evidence guarantee. Post-commit backfill needs guarded write and coverage gate. Writer-specific publication validation remains strict; mutable writer/session fields outside read proof intentionally excluded. SQL digest currently per series including manifest/plan; batch/shared manifest optimization still required. PostgreSQL encoding v1 must be pinned/re-certified if encoding changes. PG E2E adds actual valid issuance, same-run issue/verify timing, wrong key/other series/score mutation rejection, ledger mutation in rollback-only transaction and clean recovery. Existing strict read remains active. CI pending; no migration, activation, merge/deploy or measured speedup yet.
