@@ -37,9 +37,8 @@ import {
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import type { PinnedManifestRegistry } from '../claims/pinned-manifest-registry.mts';
 import type { PinnedDailyManifest } from '../claims/pinned-manifest-registry.mts';
-import { bindCelestialEngineFromProofPlan } from '../adjudication/celestial-plan-binding.mts';
-import { loadCelestialPlansForProof } from '../uat/celestial-manifest-store.mts';
-import type { PrivateCelestialRowPlan } from '../../engine/dynamic-fun/celestial-row-plan.mts';
+import { verifyCelestialProofEngine } from '../adjudication/celestial-plan-binding.mts';
+import { loadCelestialEnginesForProof } from '../uat/celestial-manifest-store.mts';
 import type { BoundCelestialRankedEngine } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { findUtcDailyManifestByDigest } from '../uat/postgres-utc-daily-manifests.mts';
 import { computeFourCategoryScores } from './four-category-scores.mts';
@@ -495,7 +494,7 @@ async function loadProof(
   // Proof-local only: the owned claim above already pins this manifest. Read
   // the durable manifest once, not once per ordinal. Never cache across proofs.
   let celestialManifest: PinnedDailyManifest | null = null;
-  let celestialPlans: readonly PrivateCelestialRowPlan[] | null = null;
+  let celestialEngines: readonly BoundCelestialRankedEngine[] | null = null;
 
   for (let index = 0; index < 6; index += 1) {
     const ordinal = index + 1;
@@ -553,10 +552,10 @@ async function loadProof(
           celestialManifest = await findUtcDailyManifestByDigest(db as pg.PoolClient, manifestDigest.trim());
           if (!celestialManifest) fail('CHALLENGE_DIGEST_MISMATCH');
         }
-        celestialPlans ??= await loadCelestialPlansForProof(db as pg.PoolClient, celestialManifest);
-        const plan = celestialPlans[index];
-        if (!plan) fail('CHALLENGE_DIGEST_MISMATCH');
-        celestialEngine = bindCelestialEngineFromProofPlan({
+        celestialEngines ??= await loadCelestialEnginesForProof(db as pg.PoolClient, celestialManifest);
+        const engine = celestialEngines[index];
+        if (!engine) fail('CHALLENGE_DIGEST_MISMATCH');
+        celestialEngine = verifyCelestialProofEngine({
           seriesKey: seriesId, playerId, subgameOrdinal: ordinal,
           challengeId: String(binding.challenge_id), rulesVersion: rules,
           generatorVersion: String(binding.generator_version),
@@ -564,7 +563,7 @@ async function loadProof(
           initialStateDigest: initialDigest, initialState: initialState.board,
           rankedInitialJson: initialJson as Record<string, unknown>,
           assignedAt: new Date(claimStartedAtMs),
-        }, manifestDigest, celestialManifest, plan);
+        }, manifestDigest, celestialManifest, engine);
       } catch { fail('CHALLENGE_DIGEST_MISMATCH'); }
     }
 
