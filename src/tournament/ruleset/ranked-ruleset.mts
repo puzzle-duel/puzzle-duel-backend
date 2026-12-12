@@ -188,12 +188,31 @@ export function replayRanked(
   let before = rankedHash(state);
   for (const move of moves) {
     if (state.board.status !== 'in_progress') return { ok: false };
-    const r = applyRankedMove(state, move, engine);
-    if (r.kind !== 'applied') return { ok: false };
-    const after = rankedHash(r.next);
-    steps.push({ applied: r.applied, beforeHash: before, afterHash: after });
-    before = after;
-    state = r.next;
+    // Celestial full replay starts with engine.restore above. Every following
+    // state is the immutable output of this same bound engine (which validates
+    // its final board and binding). Do not serialize and parse that trusted
+    // in-memory state again. External/persisted per-move inputs still use
+    // applyRankedMove and its strict restore path.
+    if (rules === CELESTIAL_FLOW_RANKED_RULES && engine && state.celestial) {
+      try {
+        const outcome = engine.apply(state.celestial, move);
+        if (outcome.result.kind !== 'applied') return { ok: false };
+        const next = celestial(outcome.state);
+        const after = rankedHash(next);
+        steps.push({ applied: outcome.result, beforeHash: before, afterHash: after });
+        before = after;
+        state = next;
+      } catch {
+        return { ok: false };
+      }
+    } else {
+      const r = applyRankedMove(state, move, engine);
+      if (r.kind !== 'applied') return { ok: false };
+      const after = rankedHash(r.next);
+      steps.push({ applied: r.applied, beforeHash: before, afterHash: after });
+      before = after;
+      state = r.next;
+    }
   }
   return { ok: true, finalState: state, stateHash: before, steps };
 }
