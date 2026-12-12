@@ -39,7 +39,7 @@ import { F2CRankingService, formatUtcDate } from '../../../src/tournament/result
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
 import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
-import { issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests } from '../../../src/tournament/results/verified-evidence-certificate.mts';
+import { issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
 import { resolveActiveSubgameOrdinal } from '../../../src/tournament/claims/active-ordinal.mts';
 
 const url = process.env.PZD_INGRESS_DATABASE_URL;
@@ -493,6 +493,33 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.equal(mixed.get(forged.result.seriesId),false);
       assert.equal(mixed.get(certificates[1]!.result.seriesId),true);
       console.log('PZD66_CERTIFICATE_BATCH '+JSON.stringify({count:batch.size,batchMs,sharedManifestCount:1}));
+      // F2b.1: exercise candidate migration only on this disposable PG DB.
+      // The canonical migration manifest and runtime remain unchanged.
+      await env.pool.query(readFileSync(join(__dirname,'../../../migrations/stage_f2/proposed/0016_verified_evidence_certificate.sql'),'utf8'));
+      const storedCount = async () => Number((await env.pool.query('SELECT count(*) AS n FROM public.tournament_verified_evidence_certificate')).rows[0].n);
+      assert.equal(await storedCount(),0);
+      const first = certificates[0]!;
+      assert.equal(await persistVerifiedCertificateCandidate(env.pool,first.result.seriesId,'wrong-key-'.repeat(4)),'rejected');
+      assert.equal(await storedCount(),0);
+      for (const cert of certificates) {
+        assert.equal(await persistVerifiedCertificateCandidate(env.pool,cert.result.seriesId,certificateKey),'inserted');
+        assert.equal(await persistVerifiedCertificateCandidate(env.pool,cert.result.seriesId,certificateKey),'duplicate');
+        const stored = await env.pool.query('SELECT revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal FROM public.tournament_verified_evidence_certificate WHERE series_id=$1',[cert.result.seriesId]);
+        assert.equal(stored.rowCount,1);
+        const row = stored.rows[0];
+        assert.equal(Number(row.revision),cert.result.revision);
+        assert.equal(row.certificate_version,cert.version);
+        assert.equal(row.key_id,cert.keyId);
+        assert.equal(row.evidence_digest,cert.evidence);
+        assert.deepEqual(row.result_json,cert.result);
+        assert.equal(row.certificate_seal,cert.seal);
+      }
+      assert.equal(await storedCount(),2);
+      await assert.rejects(env.pool.query('UPDATE public.tournament_verified_evidence_certificate SET certificate_seal=$1 WHERE series_id=$2',['0'.repeat(64),first.result.seriesId]),/IMMUTABLE_VERIFIED_EVIDENCE_CERTIFICATE/);
+      await assert.rejects(env.pool.query('DELETE FROM public.tournament_verified_evidence_certificate WHERE series_id=$1',[first.result.seriesId]),/IMMUTABLE_VERIFIED_EVIDENCE_CERTIFICATE/);
+      await assert.rejects(env.pool.query('TRUNCATE public.tournament_verified_evidence_certificate'),/IMMUTABLE_VERIFIED_EVIDENCE_CERTIFICATE/);
+      assert.equal(await storedCount(),2);
+      console.log('PZD66_CERTIFICATE_PERSISTENCE '+JSON.stringify({count:2,duplicate:'verified',immutability:'verified'}));
       // Count actual SQL calls without replacing the durable database or replay.
       // Each proof must load its owned manifest once and all six private plans.
       const counts = { manifest: 0, plan: 0, redundantClaim: 0 };
