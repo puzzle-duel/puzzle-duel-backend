@@ -37,7 +37,7 @@ import {
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import type { PinnedManifestRegistry } from '../claims/pinned-manifest-registry.mts';
 import type { PinnedDailyManifest } from '../claims/pinned-manifest-registry.mts';
-import { loadBoundCelestialEngine } from '../adjudication/celestial-plan-binding.mts';
+import { loadCelestialEngineFromClaimManifest } from '../adjudication/celestial-plan-binding.mts';
 import type { BoundCelestialRankedEngine } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { findUtcDailyManifestByDigest } from '../uat/postgres-utc-daily-manifests.mts';
 import { computeFourCategoryScores } from './four-category-scores.mts';
@@ -490,6 +490,9 @@ async function loadProof(
   const seenSeq = new Set<number>();
   // One ruleset per series: rules never switch between subgames.
   let seriesRules: RankedRulesVersion | null = null;
+  // Proof-local only: the owned claim above already pins this manifest. Read
+  // the durable manifest once, not once per ordinal. Never cache across proofs.
+  let celestialManifest: PinnedDailyManifest | null = null;
 
   for (let index = 0; index < 6; index += 1) {
     const ordinal = index + 1;
@@ -543,7 +546,11 @@ async function loadProof(
     let celestialEngine: BoundCelestialRankedEngine | undefined;
     if (rules === CELESTIAL_FLOW_RANKED_RULES) {
       try {
-        celestialEngine = await loadBoundCelestialEngine(db as pg.PoolClient, {
+        if (!celestialManifest) {
+          celestialManifest = await findUtcDailyManifestByDigest(db as pg.PoolClient, manifestDigest.trim());
+          if (!celestialManifest) fail('CHALLENGE_DIGEST_MISMATCH');
+        }
+        celestialEngine = await loadCelestialEngineFromClaimManifest(db as pg.PoolClient, {
           seriesKey: seriesId, playerId, subgameOrdinal: ordinal,
           challengeId: String(binding.challenge_id), rulesVersion: rules,
           generatorVersion: String(binding.generator_version),
@@ -551,7 +558,7 @@ async function loadProof(
           initialStateDigest: initialDigest, initialState: initialState.board,
           rankedInitialJson: initialJson as Record<string, unknown>,
           assignedAt: new Date(claimStartedAtMs),
-        });
+        }, manifestDigest, celestialManifest);
       } catch { fail('CHALLENGE_DIGEST_MISMATCH'); }
     }
 
