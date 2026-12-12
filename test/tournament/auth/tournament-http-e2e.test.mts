@@ -304,6 +304,9 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         return json;
       }
       const store=new PostgresTrustedChallengeStore(env.pool);
+      const projectionLedger = new PostgresAcceptedMoveLedger(env.pool);
+      const initialCheckpoint = await projectionLedger.projectionCheckpoint(players[0]!.seriesId, players[0]!.playerId, 1);
+      assert.deepEqual(initialCheckpoint, { count: 0, last: null });
       const scores:number[]=[];
       let acceptedMoves=0;
       let totalRows=0;
@@ -372,6 +375,17 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           assert.ok(acceptedMoves<=114,'move budget exceeded');
         }
         scores.push(state.board.score);
+        for (const player of players) {
+          const full = await projectionLedger.list(player.seriesId, player.playerId, ordinal);
+          const checkpoint = await projectionLedger.projectionCheckpoint(player.seriesId, player.playerId, ordinal);
+          const last = full[full.length - 1]!;
+          assert.equal(checkpoint.count, full.length);
+          assert.deepEqual(checkpoint.last, {
+            rulesVersion:last.rulesVersion, challengeId:last.challengeId, stateHashAfter:last.stateHashAfter,
+            boardRevisionAfter:last.boardRevisionAfter, scoreAfter:last.scoreAfter,
+            admissionSeq:last.admissionSeq, admissionId:last.admissionId,
+          });
+        }
         if(ordinal<6){
           assert.equal(boards[0]!.awaitAdvance,true);
           assert.equal(boards[0]!.resultsPublished,false);
