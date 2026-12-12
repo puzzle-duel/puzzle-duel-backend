@@ -39,6 +39,7 @@ import { F2CRankingService, formatUtcDate } from '../../../src/tournament/result
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
 import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
+import { issuePrototypeCertificate, verifyPrototypeCertificate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
 import { resolveActiveSubgameOrdinal } from '../../../src/tournament/claims/active-ordinal.mts';
 
 const url = process.env.PZD_INGRESS_DATABASE_URL;
@@ -446,6 +447,36 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           return [stage, summarize(values)];
         }));
         console.log('PZD66_CI_PROFILE '+JSON.stringify({kind, elapsedMs:summarize(samples.map(p=>p.elapsedMs)),stages}));
+      }
+      // F2a: compare strict replay and certificate verification in the same CI
+      // run; no production path uses the prototype.
+      const certificateKey = 'test-only-celestial-http-publication-key';
+      for (const player of players) {
+        const startIssue = performance.now();
+        const cert = await issuePrototypeCertificate(env.pool, player.seriesId, certificateKey);
+        const issueMs = performance.now() - startIssue;
+        assert.ok(cert);
+        const startVerify = performance.now();
+        assert.equal(await verifyPrototypeCertificate(env.pool, player.seriesId, certificateKey, cert), true);
+        const verifyMs = performance.now() - startVerify;
+        assert.equal(cert.result.all, scores.reduce((a,b)=>a+b,0));
+        assert.equal(await verifyPrototypeCertificate(env.pool, player.seriesId, 'wrong-key-'.repeat(4), cert), false);
+        assert.equal(await verifyPrototypeCertificate(env.pool, players.find(p=>p!==player)!.seriesId, certificateKey, cert), false);
+        assert.equal(await verifyPrototypeCertificate(env.pool, player.seriesId, certificateKey, {...cert,result:{...cert.result,all:cert.result.all+1}}), false);
+        const client = await env.pool.connect();
+        try {
+          await client.query('BEGIN');
+          // Test-only change to durable evidence; no commit or trigger bypass.
+          const changed = await client.query(
+            'UPDATE accepted_move_ledger SET score_delta=score_delta+1 WHERE series_key=$1 AND player_id=$2 AND subgame_ordinal=1',
+            [player.seriesId,player.playerId]);
+          assert.ok((changed.rowCount ?? 0)>0);
+          assert.equal(await verifyPrototypeCertificate(client, player.seriesId, certificateKey, cert), false);
+        } finally {
+          try { await client.query('ROLLBACK'); } finally { client.release(); }
+        }
+        assert.equal(await verifyPrototypeCertificate(env.pool, player.seriesId, certificateKey, cert), true);
+        console.log('PZD66_CERTIFICATE_PROTOTYPE '+JSON.stringify({issueMs:Math.round(issueMs),verifyMs:Math.round(verifyMs)}));
       }
       // Count actual SQL calls without replacing the durable database or replay.
       // Each proof must load its owned manifest once and all six private plans.
