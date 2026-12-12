@@ -33,6 +33,7 @@ import type { SessionAuthorizationGateway } from '../../../src/tournament/auth/s
 import { applyMigrations } from '../../../src/tournament/migrations/f2-migrator.mts';
 import { publishCelestialManifest } from '../../../src/tournament/uat/celestial-manifest-store.mts';
 import { loadBoundCelestialEngine } from '../../../src/tournament/adjudication/celestial-plan-binding.mts';
+import { replayRanked, applyRankedMove, parseRankedInitial, rankedHash } from '../../../src/tournament/ruleset/ranked-ruleset.mts';
 import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR } from '../../../src/engine/dynamic-fun/celestial-ranked.mts';
 import { F2CRankingService, formatUtcDate } from '../../../src/tournament/results/f2c-rankings.mts';
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
@@ -380,6 +381,20 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           const checkpoint = await projectionLedger.projectionCheckpoint(player.seriesId, player.playerId, ordinal);
           const last = full[full.length - 1]!;
           assert.equal(checkpoint.count, full.length);
+          const moves = full.map(entry => entry.move);
+          const replay = replayRanked(CELESTIAL_RANKED_RULES, binding.rankedInitialJson, moves, engine);
+          assert.ok(replay.ok);
+          let reference = parseRankedInitial(CELESTIAL_RANKED_RULES, binding.rankedInitialJson);
+          for (let i = 0; i < moves.length; i++) {
+            const before = rankedHash(reference);
+            const step = applyRankedMove(reference, moves[i]!, engine);
+            assert.equal(step.kind, 'applied');
+            if (step.kind !== 'applied') throw new Error('reference replay rejected');
+            assert.deepEqual(replay.steps[i], { applied: step.applied, beforeHash: before, afterHash: rankedHash(step.next) });
+            reference = step.next;
+          }
+          assert.equal(replay.stateHash, rankedHash(reference));
+          assert.deepEqual(replay.finalState, reference);
           assert.deepEqual(checkpoint.last, {
             rulesVersion:last.rulesVersion, challengeId:last.challengeId, stateHashAfter:last.stateHashAfter,
             boardRevisionAfter:last.boardRevisionAfter, scoreAfter:last.scoreAfter,
