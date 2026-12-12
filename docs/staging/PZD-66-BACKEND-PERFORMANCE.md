@@ -1,0 +1,33 @@
+# PZD-66 — Backend latency remediation
+
+Date: 2026-12-12 · Base: version/0.0.7 (78dc9c31c97d5957ce3a0940fa20d818507f4898) · [Jira](https://puzzle-duel-app.atlassian.net/browse/PZD-66)
+
+## Evidence and scope
+
+[Inspector 49007374018](https://github.com/puzzle-duel/puzzle-duel-backend/actions/runs/49007374018): backend command 88 / 1868 ms, series 1797 ms, weekly leaderboard 3327 ms; slow client pipeline 4137 ms. 12 HTTP 200 and one device-registration 404. A few retained samples are not p95. Previous two Inspector runs 48966708670 and 48967402751 contain the same samples. No query, lock, or pool-wait breakdown exists for this report.
+
+Source inspection: staging-server.mts configures max 3 pool connections, 3000 ms connection timeout. postgres-uow.mts and f2b-publication.mts previously retained a checked-out connection across post-commit operations acquiring from the same pool. F2-B duplicate reconciliation also used the pool before releasing its rolled-back connection. This creates a potential starvation path; its contribution to measured UAT latency is not yet established.
+
+F2-C provisional read loads all relevant claims, checks epoch homogeneity, sequentially authorizes completed claims by durable replay/HMAC, ranks all eligible results, then paginates. F2-B owned results also uses the eligibility read path. The HTTP command performs an extra independently owned board projection after the authoritative command. The adjudication transaction takes the weekly-settlement lock before the per-series lock. These are profiling candidates, not permission to bypass replay, locks, or ownership.
+
+## Phase A — connection lifetime
+
+- Release the transaction client immediately after durable COMMIT on normal move application and standalone publication; no pool-slot reservation during the existing post-commit badge/XP awaits.
+- On standalone publication rollback, release before duplicate reconciliation; destroy the connection if rollback fails. Ensure each connection is released exactly once. Never issue rollback on a client already returned to the pool.
+- Existing result, transaction, provenance, retry, badge, and progression outbox semantics unchanged. No asynchronous award redesign; no schema, indexes, deployment config, pool-size, HTTP, diagnostics schema or client changes.
+- Add two actual PostgreSQL integration cases using a max=1 pool: post-commit hook sees no checked-out client, queries committed publication successfully; verify terminal H1 and standalone publication outcomes and single completion. Existing lost-response, rollback, replay and XP tests remain.
+- Read AGENTS.md, BLUEPRINT.md, docs/staging/SERVER-CONFIG.md, PZD-64 Celestial design, staging observability gate and current Inspector/logging source. Shared client development history was located at docs/DEVELOPMENT-HISTORY.md; no backend file at that path. This document records the backend milestone.
+
+## Phase B — measure first
+
+Add bounded monotonic timing with existing correlation/privacy constraints: pool acquisition, advisory lock wait, admission, engine/replay, publication transaction, post-commit awards, owned board projection, results eligibility, ranking claims/eligibility/rank. Never emit query text/parameters, identifiers other than existing private correlation, secrets, raw payloads or private rows. Add tests for allowlists and inspector correlation. Preserve Log Gönder and Crash Test gate. Report cold/warm, normal/final H1, single/concurrent player sample counts, p50/p95/p99, pool pressure. Measure against pre-change baseline with comparable workload.
+
+## Phase C — read-path optimization
+
+Only after profiling: consider batched evidence reads or bounded concurrency with pool headroom. Preserve exact replay/HMAC, owner/epoch fences, provisional snapshot and cursor semantics, immutable FINAL settlement, fail-closed behavior, no stale or unauthorized scores. Any materialized trusted projection/cache requires explicit invalidation and tamper-test design before adoption. Do not remove settlement lock or increase pool size blindly.
+
+Provisional targets (not measured yet): normal command p95 <=50 ms, series p95 <=100 ms, weekly ranking p95 <=200 ms. Separate H1 finalization SLO after benchmark. Registration 404 tracked separately.
+
+## Gate
+
+Phase A code and tests authored; tests, CI and physical staging UAT NOT_RUN at initial commit. No merge, deployment, migration or staging modification. CI and real-device Log Gönder exact correlation required before acceptance. 
