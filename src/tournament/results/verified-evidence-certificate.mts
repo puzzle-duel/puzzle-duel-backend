@@ -234,3 +234,32 @@ export async function readVerifiedCertificateBatchCandidate(client: pg.PoolClien
   const digests = await verifiedEvidenceDigests(client,valid.map(c=>c.result.seriesId));
   return valid.filter(c=>digests.get(c.result.seriesId)===c.evidence).map(c=>c.result);
 }
+
+/** Test-only internal handoff from the F2B private replay/write path.
+ * No HTTP or untrusted input may call this. The publisher captures its own
+ * verified result and transaction ID, and the UoW calls the closure only
+ * after the final admission outcome has been written. */
+export async function persistFreshPublicationCertificateCandidate(
+  client: pg.PoolClient, transactionId: string, h1AdmissionId: string,
+  result: Eligible, key: string,
+): Promise<void> {
+  const guard = await client.query(`
+    SELECT pg_current_xact_id()::text AS xid,
+      current_setting('transaction_isolation') AS isolation,
+      j.outcome
+    FROM public.command_admission_journal j
+    JOIN public.tournament_daily_series_completion c ON c.h1_admission_id=j.admission_id
+    WHERE c.series_id=$1 AND c.player_id=$2 AND j.admission_id=$3
+      AND j.series_key=c.series_id::text AND j.player_id=c.player_id
+  `,[result.seriesId,result.playerId,h1AdmissionId]);
+  if (guard.rowCount!==1 || guard.rows[0]?.xid!==transactionId ||
+      guard.rows[0]?.isolation!=='repeatable read' || guard.rows[0]?.outcome!=='applied') throw new Error('CERTIFICATE_PUBLICATION_TRANSACTION_REQUIRED');
+  const evidence = await verifiedEvidenceDigest(client,result.seriesId);
+  if (!evidence) throw new Error('CERTIFICATE_EVIDENCE_MISSING');
+  const inserted=await client.query(`
+    INSERT INTO public.tournament_verified_evidence_certificate
+      (series_id,revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal)
+    VALUES ($1,$2,2,'prototype-v1',$3,$4::jsonb,$5)
+  `,[result.seriesId,result.revision,evidence,JSON.stringify(result),seal(key,evidence,result)]);
+  if (inserted.rowCount!==1) throw new Error('CERTIFICATE_INSERT_FAILED');
+}
