@@ -294,11 +294,15 @@ export async function assertStagingCelestialMigrationReady(pool: Queryable): Pro
   if (files.length !== 14 || files.at(-1)?.id !== '0015_celestial_row_plan') {
     throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Unexpected Celestial bridge build');
   }
+  const url = new URL(env.PZD_STAGING_DATABASE_URL ?? '');
+  if (!['postgres:','postgresql:'].includes(url.protocol) ||
+      !['127.0.0.1','localhost'].includes(url.hostname) || url.pathname !== '/pzd_staging') {
+    throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Celestial bridge requires local staging DSN');
+  }
   const identity = await pool.query(
-    `SELECT current_database() AS db, pg_is_in_recovery() AS recovery,
-       (inet_server_addr() IS NULL OR inet_server_addr() IN ('127.0.0.1'::inet,'::1'::inet)) AS local`);
+    `SELECT current_database() AS db, pg_is_in_recovery() AS recovery`);
   if (identity.rows[0]?.db !== 'pzd_staging' ||
-      identity.rows[0]?.recovery !== false || identity.rows[0]?.local !== true) {
+      identity.rows[0]?.recovery !== false) {
     throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Celestial bridge requires local staging primary');
   }
   const history = await readHistoryStrict(pool);
