@@ -373,6 +373,15 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       // Count actual SQL calls without replacing the durable database or replay.
       // Each proof must load its owned manifest once and all six private plans.
       const counts = { manifest: 0, plan: 0, redundantClaim: 0 };
+      let proofFault: 'none' | 'missing' | 'duplicate' | 'digest' = 'none';
+      // Fault only the test query result, never mutate the immutable plan tables.
+      const faultedPlanRows = (result: pg.QueryResult) => {
+        const rows = [...result.rows];
+        if (proofFault === 'missing') rows.pop();
+        if (proofFault === 'duplicate') rows[5] = rows[0];
+        if (proofFault === 'digest') rows[0] = { ...rows[0], row_plan_digest: '0'.repeat(64) };
+        return { ...result, rows, rowCount: rows.length };
+      };
       const countedPool = new Proxy(env.pool, {
         get(target, property) {
           const value: unknown = Reflect.get(target, property, target);
@@ -385,7 +394,12 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               if (sql.includes('FROM public.tournament_celestial_row_plan')) counts.plan++;
               if (sql.includes('SELECT manifest_digest FROM public.tournament_daily_claim WHERE series_id=$1 AND player_id=$2')) counts.redundantClaim++;
             }
-            return Reflect.apply(value, target, args);
+            const result = Reflect.apply(value, target, args);
+            if (proofFault !== 'none' && typeof sql === 'string' &&
+                sql.includes('FROM public.tournament_celestial_row_plan')) {
+              return Promise.resolve(result).then(faultedPlanRows);
+            }
+            return result;
           };
         },
       });
@@ -421,6 +435,17 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.equal(deniedRanking.ok, true);
       if (deniedRanking.ok) assert.equal(deniedRanking.rows.length, 0);
       assert.deepEqual(counts, { manifest: 18, plan: 18, redundantClaim: 0 });
+      for (const fault of ['missing', 'duplicate', 'digest'] as const) {
+        proofFault = fault;
+        const board = await ranks.readWeekly({weekStart,category:'ALL',pageSize:10});
+        if (!board.ok) throw new Error('Unexpected ranking response: '+board.reason);
+        assert.equal(board.rows.length, 0, fault);
+      }
+      proofFault = 'none';
+      const recoveredBoard = await ranks.readWeekly({weekStart,category:'ALL',pageSize:10});
+      if (!recoveredBoard.ok) throw new Error('Ranking recovery denied: '+recoveredBoard.reason);
+      assert.equal(recoveredBoard.rows.length, 2);
+      assert.deepEqual(counts, { manifest: 26, plan: 26, redundantClaim: 0 });
       for (const player of players) {
         const snapshot = await loadPersonalRecordsSnapshot(env.pool,player.playerId);
         const records = snapshot.records.filter(row=>row.source==='tournament');
