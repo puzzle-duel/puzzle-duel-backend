@@ -8,7 +8,7 @@ import {
   type BoundCelestialRankedEngine, type CelestialDifficulty,
 } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { privateCelestialPlanDigest, type PrivateCelestialRowPlan } from '../../engine/dynamic-fun/celestial-row-plan.mts';
-import { loadCelestialPlan } from '../uat/celestial-manifest-store.mts';
+import { loadValidatedCelestialEngine } from '../uat/celestial-manifest-store.mts';
 import { findUtcDailyManifestByDigest } from '../uat/postgres-utc-daily-manifests.mts';
 import type { TrustedChallengeBinding } from './trusted-challenge.mts';
 import type { PinnedDailyManifest } from '../claims/pinned-manifest-registry.mts';
@@ -47,8 +47,8 @@ export async function loadCelestialEngineFromClaimManifest(
   ownedClaimDigest: string, manifest: PinnedDailyManifest,
 ): Promise<BoundCelestialRankedEngine> {
   assertBindingShape(binding);
-  const plan = await loadCelestialPlan(db, manifest, binding.subgameOrdinal);
-  return bindCelestialEngineFromProofPlan(binding, ownedClaimDigest, manifest, plan);
+  const engine = await loadValidatedCelestialEngine(db, manifest, binding.subgameOrdinal);
+  return verifyCelestialProofEngine(binding, ownedClaimDigest, manifest, engine);
 }
 
 /** Only for durable plans loaded and verified within the current proof. */
