@@ -39,7 +39,7 @@ import { F2CRankingService, formatUtcDate } from '../../../src/tournament/result
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
 import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
-import { issuePrototypeCertificate, verifyPrototypeCertificate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
+import { issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests } from '../../../src/tournament/results/verified-evidence-certificate.mts';
 import { resolveActiveSubgameOrdinal } from '../../../src/tournament/claims/active-ordinal.mts';
 
 const url = process.env.PZD_INGRESS_DATABASE_URL;
@@ -451,11 +451,13 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       // F2a: compare strict replay and certificate verification in the same CI
       // run; no production path uses the prototype.
       const certificateKey = 'test-only-celestial-http-publication-key';
+      const certificates: NonNullable<Awaited<ReturnType<typeof issuePrototypeCertificate>>>[] = [];
       for (const player of players) {
         const startIssue = performance.now();
         const cert = await issuePrototypeCertificate(env.pool, player.seriesId, certificateKey);
         const issueMs = performance.now() - startIssue;
         assert.ok(cert);
+        certificates.push(cert);
         const startVerify = performance.now();
         assert.equal(await verifyPrototypeCertificate(env.pool, player.seriesId, certificateKey, cert), true);
         const verifyMs = performance.now() - startVerify;
@@ -478,6 +480,19 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         assert.equal(await verifyPrototypeCertificate(env.pool, player.seriesId, certificateKey, cert), true);
         console.log('PZD66_CERTIFICATE_PROTOTYPE '+JSON.stringify({issueMs:Math.round(issueMs),verifyMs:Math.round(verifyMs)}));
       }
+      const batchStart = performance.now();
+      const batch = await verifyPrototypeCertificates(env.pool,certificateKey,certificates);
+      const batchMs = Math.round(performance.now()-batchStart);
+      assert.equal(batch.size,2);
+      assert.ok(certificates.every(cert=>batch.get(cert.result.seriesId)===true));
+      const digests = await verifiedEvidenceDigests(env.pool,certificates.map(cert=>cert.result.seriesId));
+      assert.ok(certificates.every(cert=>digests.get(cert.result.seriesId)===cert.evidence));
+      assert.equal((await verifyPrototypeCertificates(env.pool,certificateKey,[certificates[0]!,certificates[0]!])).size,0);
+      const forged = {...certificates[0]!,result:{...certificates[0]!.result,all:certificates[0]!.result.all+1}};
+      const mixed = await verifyPrototypeCertificates(env.pool,certificateKey,[forged,certificates[1]!]);
+      assert.equal(mixed.get(forged.result.seriesId),false);
+      assert.equal(mixed.get(certificates[1]!.result.seriesId),true);
+      console.log('PZD66_CERTIFICATE_BATCH '+JSON.stringify({count:batch.size,batchMs,sharedManifestCount:1}));
       // Count actual SQL calls without replacing the durable database or replay.
       // Each proof must load its owned manifest once and all six private plans.
       const counts = { manifest: 0, plan: 0, redundantClaim: 0 };
