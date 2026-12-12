@@ -12,6 +12,7 @@
  */
 
 import type pg from 'pg';
+import { timeAsync, timeSync } from '../../diagnostics/request-performance.mts';
 import type { Move } from '../../engine/core001v3/index.mts';
 import { prepareRankedMove } from './ranked-move-core.mts';
 import { buildCelestialPresentation } from './celestial-presentation.mts';
@@ -171,7 +172,7 @@ export class PostgresTrustedUnitOfWork {
   async adjudicateAcceptedMove(
     input: AdjudicateMoveInput,
   ): Promise<AdjudicateMoveResult> {
-    const client = await this.#pool.connect();
+    const client = await timeAsync('pool_acquire', () => this.#pool.connect());
     let released = false;
     const release = (destroy = false): void => {
       if (released) return;
@@ -180,8 +181,8 @@ export class PostgresTrustedUnitOfWork {
     };
     try {
       await client.query('BEGIN');
-      await lockWeeklySettlement(client);
-      await lockSeriesForTransaction(client, input.seriesKey);
+      await timeAsync('weekly_lock_wait', () => lockWeeklySettlement(client));
+      await timeAsync('series_lock_wait', () => lockSeriesForTransaction(client, input.seriesKey));
       await this.#fault('after_lock');
 
       // Load original admission under lock; verify still pending or return frozen result.
@@ -329,13 +330,13 @@ export class PostgresTrustedUnitOfWork {
       // and under the existing locked transaction. A failed load cannot consume rows.
       const celestialEngine = challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES
         ? await loadBoundCelestialEngine(client, challenge) : undefined;
-      const prepared = prepareRankedMove({
+      const prepared = timeSync('engine_replay', () => prepareRankedMove({
         challenge,
         history,
         snapshot: snap,
         move: engineMove,
         ...(celestialEngine ? { celestialEngine } : {}),
-      });
+      }));
       if (!prepared.ok) {
         if (prepared.reason === 'MOVE_REJECTED' || prepared.reason === 'MOVE_UNSAFE') {
           return this.#rejectOnly(client, input, prepared.reason, pre, true);
@@ -443,7 +444,8 @@ export class PostgresTrustedUnitOfWork {
         completedAtMs: number;
       } | null = null;
       if (this.#sixGamePublisher && terminal && input.subgameOrdinal === 6) {
-        const published = await this.#sixGamePublisher.publishOnOpenTransaction(
+        const publisher = this.#sixGamePublisher;
+        const published = await timeAsync('publication', () => publisher.publishOnOpenTransaction(
           client,
           {
             seriesId: input.seriesKey,
@@ -452,7 +454,7 @@ export class PostgresTrustedUnitOfWork {
             commandIdempotencyKey: `h1:${input.admissionId}`,
             event: 'h1_terminal_move',
           },
-        );
+        ));
         if (published.outcome === 'rejected') {
           throw new Error(`F2B_PUBLICATION_REJECTED:${published.reason}`);
         }
@@ -510,10 +512,12 @@ export class PostgresTrustedUnitOfWork {
 
       let progressionAward: ProgressionAwardWire | undefined;
       if (badgeCompletion) {
+        const completion = badgeCompletion;
+        await timeAsync('post_commit_awards', async () => {
         try {
-          await onTournamentSeriesCompleted(this.#pool, badgeCompletion.playerId, {
-            originalUtcDate: badgeCompletion.originalUtcDate,
-            completedAtMs: badgeCompletion.completedAtMs,
+          await onTournamentSeriesCompleted(this.#pool, completion.playerId, {
+            originalUtcDate: completion.originalUtcDate,
+            completedAtMs: completion.completedAtMs,
           });
         } catch {
           // Badge reconciliation must not fail committed gameplay.
@@ -522,10 +526,10 @@ export class PostgresTrustedUnitOfWork {
           // Outbox is inserted inside F2-B publication TX when publisher is attached.
           const xp = await awardOfficialSeriesXp(
             this.#pool,
-            badgeCompletion.playerId,
-            badgeCompletion.seriesId,
+            completion.playerId,
+            completion.seriesId,
             {
-              awardedAtMs: badgeCompletion.completedAtMs,
+              awardedAtMs: completion.completedAtMs,
               alreadyTrustedPublication: true,
             },
           );
@@ -533,6 +537,7 @@ export class PostgresTrustedUnitOfWork {
         } catch {
           // XP award must not fail committed gameplay; live recovery drains outbox.
         }
+        });
       }
 
       return {
@@ -576,10 +581,10 @@ export class PostgresTrustedUnitOfWork {
       next: SeriesFenceState,
     ) => Promise<void>;
   }): Promise<AdjudicateMoveResult> {
-    const client = await this.#pool.connect();
+    const client = await timeAsync('pool_acquire', () => this.#pool.connect());
     try {
       await client.query('BEGIN');
-      await lockSeriesForTransaction(client, args.seriesKey);
+      await timeAsync('series_lock_wait', () => lockSeriesForTransaction(client, args.seriesKey));
 
       const admRes = await client.query(
         `SELECT outcome, result_json FROM command_admission_journal
