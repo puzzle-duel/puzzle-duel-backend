@@ -4,7 +4,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type pg from 'pg';
 import { authorizePublishedSeries } from './f2b-publication.mts';
-import type { LeaderboardReadEligibility } from './f2a-publication-schema.mts';
+import { evaluateLeaderboardReadEligibility, type LeaderboardReadEligibility } from './f2a-publication-schema.mts';
+import { lockWeeklySettlement, lockSeriesForTransaction } from '../ingress/series-fence.mts';
 
 type Eligible = Extract<LeaderboardReadEligibility, { authorized: true }>;
 type Db = pg.Pool | pg.PoolClient;
@@ -130,4 +131,50 @@ export async function verifyPrototypeCertificates(db: Db, key: string, certs: re
     for (const [id,cert] of valid) results.set(id,digests.get(id) === cert.evidence);
     return results;
   } catch { return new Map(); }
+}
+
+/** F2b.1 candidate historical certificate persistence, NOT a runtime caller.
+ * A committed certificate can only be issued from strict F2A/F2B authorization
+ * and the exact evidence snapshot on the same client. Never replace a seal.
+ * Serializable retry is deliberately delegated to the offline caller. */
+export async function persistVerifiedCertificateCandidate(pool: pg.Pool, seriesId: string, key: string): Promise<'inserted' | 'duplicate' | 'rejected'> {
+  const client = await pool.connect();
+  let destroy = false;
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    await lockWeeklySettlement(client);
+    await lockSeriesForTransaction(client,seriesId);
+    const result = await evaluateLeaderboardReadEligibility(client,seriesId,{provenanceKey:key});
+    const evidence = result.authorized ? await verifiedEvidenceDigest(client,seriesId) : null;
+    if (!result.authorized || !evidence) {
+      await client.query('ROLLBACK');
+      return 'rejected';
+    }
+    const signature = seal(key,evidence,result);
+    const parameters = [seriesId,result.revision,evidence,JSON.stringify(result),signature];
+    const inserted = await client.query(`
+      INSERT INTO public.tournament_verified_evidence_certificate
+        (series_id,revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal)
+      VALUES ($1,$2,2,'prototype-v1',$3,$4::jsonb,$5)
+      ON CONFLICT (series_id) DO NOTHING
+    `,parameters);
+    if (inserted.rowCount === 1) {
+      await client.query('COMMIT');
+      return 'inserted';
+    }
+    const existing = await client.query(`
+      SELECT 1 FROM public.tournament_verified_evidence_certificate
+      WHERE series_id=$1 AND revision=$2 AND certificate_version=2 AND key_id='prototype-v1'
+        AND evidence_digest=$3 AND result_json=$4::jsonb AND certificate_seal=$5
+    `,parameters);
+    if (existing.rowCount !== 1) {
+      await client.query('ROLLBACK');
+      return 'rejected';
+    }
+    await client.query('COMMIT');
+    return 'duplicate';
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { destroy = true; }
+    throw err;
+  } finally { client.release(destroy); }
 }
