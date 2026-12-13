@@ -285,7 +285,9 @@ async function boot(celestial = false) {
 }
 
 describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
-  it('Celestial: two authenticated players complete all six shared boards and publish equal replay-verified scores', async () => {
+  for (const concurrentFinalization of [false,true]) it(concurrentFinalization
+    ? 'PZD-66 Celestial: overlapping H1 finalizations and same-command retry preserve exactly-once publication'
+    : 'Celestial: two authenticated players complete all six shared boards and publish equal replay-verified scores', async () => {
     const env = await boot(true);
     try {
       async function open(sub: string) {
@@ -396,7 +398,52 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             move:{offerIndex:move.offerIndex,tap:[move.tap.row,move.tap.column],
               expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}}));
           let receipts: WireMove[];
-          if (ordinal===6 && best.state.board.status==='ended') {
+          if (ordinal===6 && best.state.board.status==='ended' && concurrentFinalization) {
+            env.setCandidatePublisher(true);
+            // Same immutable command is sent twice for player A, while B
+            // finishes independently. Retries preserve the original body/key.
+            const sendFinal=(i:number)=>fetch(path(players[i]!,'/commands'),{
+              method:'POST',headers:players[i]!.headers,body:JSON.stringify(bodies[i]),
+            });
+            const attempts=await Promise.all([sendFinal(0),sendFinal(1),sendFinal(0)]);
+            const statuses=attempts.map(response=>response.status);
+            const completed=new Map<number,WireMove>();
+            for(const [index,response] of attempts.entries()){
+              const i=index===1?1:0;
+              assert.ok(response.status===200||response.status===503,await response.clone().text());
+              if(response.status===200){
+                const result=await response.json() as WireMove;
+                assertPublic(result);
+                assert.equal(result.decision,'apply');
+                const prior=completed.get(i);
+                if(prior)assert.deepEqual(result.admissionResult,prior.admissionResult);
+                else completed.set(i,result);
+              }else await response.text();
+            }
+            for(const i of [0,1]){
+              // Serialization failure must remain retryable, not become
+              // rejected or receive a second score/award.
+              if(!completed.has(i)) completed.set(i,await command(players[i]!,bodies[i]));
+              const duplicate=await command(players[i]!,bodies[i]);
+              assert.equal(duplicate.duplicateReplay,true);
+              assert.deepEqual(duplicate.admissionResult,completed.get(i)!.admissionResult);
+            }
+            receipts=[completed.get(0)!,completed.get(1)!];
+            const ids=players.map(p=>p.seriesId);
+            const counts=await env.pool.query(`
+              SELECT c.series_id::text,
+                (SELECT count(*)::int FROM tournament_daily_series_completion x WHERE x.series_id=c.series_id) AS publications,
+                (SELECT count(*)::int FROM tournament_verified_evidence_certificate x WHERE x.series_id=c.series_id) AS certificates,
+                (SELECT count(*)::int FROM tournament_f2b_trusted_provenance x WHERE x.series_id=c.series_id) AS provenance,
+                (SELECT count(*)::int FROM tournament_verified_subgame_score x WHERE x.series_id=c.series_id) AS scores,
+                (SELECT count(*)::int FROM command_admission_journal j JOIN tournament_daily_series_completion x ON x.h1_admission_id=j.admission_id WHERE x.series_id=c.series_id AND j.outcome='applied') AS applied_h1
+              FROM tournament_daily_claim c WHERE c.series_id=ANY($1::uuid[])
+            `,[ids]);
+            assert.equal(counts.rowCount,2);
+            for(const row of counts.rows)assert.deepEqual(row,{series_id:row.series_id,publications:1,certificates:1,provenance:1,scores:6,applied_h1:1});
+            console.log('PZD66_CONCURRENT_H1 '+JSON.stringify({statuses,players:2,certificates:2,publications:2,duplicateReplay:'verified'}));
+            env.setCandidatePublisher(false);
+          } else if (ordinal===6 && best.state.board.status==='ended') {
             // Candidate only for first player; retain a true historical
             // completion for strict backfill and same-run equality tests.
             env.setCandidatePublisher(true);
@@ -496,6 +543,17 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       }
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,2);
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_celestial_row_plan')).rows[0].n,6);
+      if(concurrentFinalization){
+        const reader=await env.pool.connect();
+        try{
+          await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+          const verified=await readVerifiedCertificateBatchCandidate(reader,players.map(p=>p.seriesId),'test-only-celestial-http-publication-key');
+          assert.equal(verified.length,2);
+          assert.ok(verified.every(result=>result.all===scores.reduce((a,b)=>a+b,0)));
+          await reader.query('COMMIT');
+        }finally{try{await reader.query('ROLLBACK');}finally{reader.release();}}
+        return;
+      }
       // CI-host profiling baseline, not a staging SLO or load test. Separate
       // finalization from ordinary commands by the publication timing marker.
       const summarize = (values: number[]) => {
