@@ -23,7 +23,8 @@ import { LEGACY_RANKED_RULES, DYNAMIC_FUN_RANKED_RULES } from '../ruleset/ranked
 import { parseUtcDateMs, utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import { evaluateLeaderboardReadEligibility } from './f2a-publication-schema.mts';
-import { readVerifiedCertificateBatchCandidate } from './verified-evidence-certificate.mts';
+import { readVerifiedCertificateBatchCandidate, readRotatedCertificateBatchCandidate } from './verified-evidence-certificate.mts';
+import { CertificateKeyPolicy, type CertificateKeyConfig } from './certificate-key-policy.mts';
 
 export const F2C_CATEGORIES = ['EASY', 'MEDIUM', 'HARD', 'ALL'] as const;
 export type F2CCategory = (typeof F2C_CATEGORIES)[number];
@@ -456,14 +457,17 @@ export class F2CRankingService {
   readonly #pool: pg.Pool;
   readonly #key: string;
   readonly #certifiedCandidate: boolean;
+  readonly #rotation: Readonly<{policy:CertificateKeyPolicy;keyId:string}> | null;
 
-  constructor(pool: pg.Pool, options: { readonly provenanceKey: string; readonly testOnlyCertifiedProvisionalCandidate?: boolean }) {
+  constructor(pool: pg.Pool, options: { readonly provenanceKey: string; readonly testOnlyCertifiedProvisionalCandidate?: boolean; readonly testOnlyRotation?: Readonly<{config:readonly CertificateKeyConfig[];keyId:string}> }) {
     if (typeof options.provenanceKey !== 'string' || options.provenanceKey.length < 32) {
       throw new Error('F2B_PROVENANCE_KEY_UNCONFIGURED');
     }
     this.#pool = pool;
     this.#key = options.provenanceKey;
     this.#certifiedCandidate = options.testOnlyCertifiedProvisionalCandidate === true;
+    this.#rotation = options.testOnlyRotation ? Object.freeze({policy:new CertificateKeyPolicy(options.testOnlyRotation.config,options.provenanceKey),keyId:options.testOnlyRotation.keyId}) : null;
+    if(this.#rotation && (!this.#certifiedCandidate || !this.#rotation.policy.canVerifyWith(this.#rotation.keyId))) throw new Error('CERTIFICATE_ROTATION_CONFIG_INVALID');
   }
 
   async migrate(): Promise<void> {
@@ -897,7 +901,10 @@ export class F2CRankingService {
     const authorized: AuthorizedDaily[] = [];
     for (let offset=0;offset<completed.length;offset+=1000) {
       const batch = completed.slice(offset,offset+1000);
-      const results = await readVerifiedCertificateBatchCandidate(client,batch.map(c=>c.seriesId),this.#key);
+      const ids=batch.map(c=>c.seriesId);
+      const results = this.#rotation
+        ? await readRotatedCertificateBatchCandidate(client,ids,this.#rotation.policy,this.#rotation.keyId)
+        : await readVerifiedCertificateBatchCandidate(client,ids,this.#key);
       // A missing or invalid certificate must never produce a plausible but
       // incomplete provisional board. No per-row strict fallback.
       const expected = new Set(batch.map(c=>c.seriesId));
