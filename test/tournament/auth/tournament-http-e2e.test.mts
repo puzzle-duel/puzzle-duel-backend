@@ -405,6 +405,66 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             const sendFinal=(i:number)=>fetch(path(players[i]!,'/commands'),{
               method:'POST',headers:players[i]!.headers,body:JSON.stringify(bodies[i]),
             });
+            // Force an actual PostgreSQL serialization conflict, not a
+            // fabricated 40001: the RR adjudication snapshot is established
+            // by advisory lock acquisition. Pause at after_lock, then update
+            // the admitted journal row in another transaction, committing
+            // a new tuple version without changing its logical contents.
+            // Only this disposable database is involved.
+            let entered!:()=>void;
+            let resume!:()=>void;
+            const locked=new Promise<void>(resolve=>{entered=resolve;});
+            const gate=new Promise<void>(resolve=>{resume=resolve;});
+            let paused=false;
+            env.uow.setFaultHooks({inject:async point=>{
+              if(point==='after_lock'&&!paused){paused=true;entered();await gate;}
+            }});
+            const conflicted=sendFinal(0);
+            try{
+              await Promise.race([locked,conflicted.then(async response=>{
+                throw new Error('H1 returned before contention barrier: '+response.status+' '+await response.text());
+              }),new Promise<never>((_,reject)=>{
+                const timer=setTimeout(()=>reject(new Error('H1 contention barrier timeout')),15000);
+                timer.unref();
+              })]);
+              const changed=await env.pool.query(`
+                UPDATE command_admission_journal SET outcome=outcome
+                WHERE series_key=$1 AND player_id=$2 AND idempotency_key=$3 AND outcome='pending'
+                RETURNING admission_id
+              `,[first.seriesId,first.playerId,bodies[0]!.idempotencyKey]);
+              assert.equal(changed.rowCount,1);
+            }finally{resume();env.uow.clearFaultHooks();}
+            const conflictResponse=await conflicted;
+            assert.equal(conflictResponse.status,503,await conflictResponse.clone().text());
+            await conflictResponse.text();
+            const pending=await env.pool.query(`
+              SELECT j.outcome,j.result_json,
+                (SELECT count(*)::int FROM tournament_daily_series_completion WHERE series_id=$1::uuid) AS publications,
+                (SELECT count(*)::int FROM tournament_verified_evidence_certificate WHERE series_id=$1::uuid) AS certificates
+              FROM command_admission_journal j
+              WHERE j.series_key=$1::text AND j.player_id=$2 AND j.idempotency_key=$3
+            `,[first.seriesId,first.playerId,bodies[0]!.idempotencyKey]);
+            assert.deepEqual(pending.rows,[{outcome:'pending',result_json:null,publications:0,certificates:0}]);
+            // Simulate response loss after durable COMMIT on retry of A.
+            let lost=0;
+            env.uow.setFaultHooks({afterCommitBeforeResponse:async()=>{
+              lost++;throw new Error('test H1 response lost after commit');
+            }});
+            try{
+              const response=await sendFinal(0);
+              assert.equal(response.status,503,await response.clone().text());
+              await response.text();
+              assert.equal(lost,1);
+            }finally{env.uow.clearFaultHooks();}
+            const durable=await env.pool.query(`
+              SELECT j.outcome,
+                (SELECT count(*)::int FROM tournament_daily_series_completion WHERE series_id=$1::uuid) AS publications,
+                (SELECT count(*)::int FROM tournament_verified_evidence_certificate WHERE series_id=$1::uuid) AS certificates
+              FROM command_admission_journal j
+              WHERE j.series_key=$1::text AND j.player_id=$2 AND j.idempotency_key=$3
+            `,[first.seriesId,first.playerId,bodies[0]!.idempotencyKey]);
+            assert.deepEqual(durable.rows,[{outcome:'applied',publications:1,certificates:1}]);
+            console.log('PZD66_H1_FORCED_RECOVERY '+JSON.stringify({conflictStatus:503,afterConflict:'pending',lostResponseStatus:503,afterCommit:'applied',publications:1,certificates:1}));
             const attempts=await Promise.all([sendFinal(0),sendFinal(1),sendFinal(0)]);
             const statuses=attempts.map(response=>response.status);
             const completed=new Map<number,WireMove>();
