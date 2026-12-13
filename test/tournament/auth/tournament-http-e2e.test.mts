@@ -30,7 +30,7 @@ import {
 } from '../../../src/tournament/adjudication/index.mts';
 import { AtomicDeviceHandoffUnitOfWork } from '../../../src/tournament/adjudication/atomic-device-handoff.mts';
 import type { SessionAuthorizationGateway } from '../../../src/tournament/auth/session-authorization-gateway.mts';
-import { applyMigrations, loadMigrationFiles, assertMigrationStartupReady, assertCertificateMigrationCandidateReady, MigrationRefusal } from '../../../src/tournament/migrations/f2-migrator.mts';
+import { applyMigrations, loadMigrationFiles, assertMigrationStartupReady, assertCertificateMigrationCandidateReady, assertRotationMigrationCandidateReady, parseMigration, MigrationRefusal } from '../../../src/tournament/migrations/f2-migrator.mts';
 import { publishCelestialManifest } from '../../../src/tournament/uat/celestial-manifest-store.mts';
 import { loadBoundCelestialEngine } from '../../../src/tournament/adjudication/celestial-plan-binding.mts';
 import { replayRanked, applyRankedMove, parseRankedInitial, rankedHash } from '../../../src/tournament/ruleset/ranked-ruleset.mts';
@@ -986,7 +986,36 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       // F4d.2b: real append-only key epochs on a disposable database.
       const identity=await env.pool.query<{name:string}>('SELECT current_database() AS name');
       assert.match(identity.rows[0]!.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
-      await env.pool.query(readFileSync(join(__dirname,'../../../migrations/stage_f2/proposals/0017_rotatable_evidence_certificate.sql'),'utf8'));
+      const rotationPath=join(__dirname,'../../../migrations/stage_f2/proposals/0017_rotatable_evidence_certificate.sql');
+      const rotationFile=parseMigration(rotationPath,readFileSync(rotationPath));
+      const predecessor=loadMigrationFiles();
+      const rotationManifest=[...predecessor,rotationFile];
+      assert.equal(await assertRotationMigrationCandidateReady(env.pool,rotationManifest,true),'predecessor');
+      await assert.rejects(assertMigrationStartupReady(env.pool,rotationManifest),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_DEPENDENCY_MISSING');
+      const probe=await env.pool.connect();
+      try{
+        await probe.query('BEGIN');
+        await probe.query('CREATE TABLE public.tournament_rotatable_evidence_certificate (unused integer)');
+        await assert.rejects(assertRotationMigrationCandidateReady(probe,rotationManifest,true),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_SCHEMA_INCOMPATIBLE');
+      }finally{try{await probe.query('ROLLBACK');}finally{probe.release();}}
+      assert.deepEqual((await applyMigrations(env.pool,rotationManifest)).applied,[rotationFile.id]);
+      assert.deepEqual((await applyMigrations(env.pool,rotationManifest)).applied,[]);
+      await assertMigrationStartupReady(env.pool,rotationManifest);
+      assert.equal(await assertRotationMigrationCandidateReady(env.pool,rotationManifest,true),'current');
+      await assert.rejects(assertMigrationStartupReady(env.pool,predecessor),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_VERSION_AHEAD');
+      const rotationProbe=await env.pool.connect();
+      try{
+        await rotationProbe.query('BEGIN');
+        await rotationProbe.query('ALTER TABLE public.tournament_rotatable_evidence_certificate DISABLE TRIGGER trg_pzd_rotatable_evidence_certificate_immutable');
+        await assert.rejects(assertRotationMigrationCandidateReady(rotationProbe,rotationManifest,false),err=>err instanceof MigrationRefusal&&err.refusal==='SECURITY_TRIGGER_DISABLED');
+      }finally{await rotationProbe.query('ROLLBACK');}
+      try{
+        await rotationProbe.query('BEGIN');
+        await rotationProbe.query('GRANT UPDATE ON public.tournament_rotatable_evidence_certificate TO pzd_app_runtime');
+        await assert.rejects(assertRotationMigrationCandidateReady(rotationProbe,rotationManifest,false),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_SCHEMA_INCOMPATIBLE');
+      }finally{try{await rotationProbe.query('ROLLBACK');}finally{rotationProbe.release();}}
+      assert.equal(await assertRotationMigrationCandidateReady(env.pool,rotationManifest,false),'current');
+      console.log('PZD66_ROTATION_SCHEMA_BRIDGE '+JSON.stringify({predecessor:'dormant only',current:'accepted',partial:'denied',oldBinary:'denied',disabledTrigger:'denied',excessPrivilege:'denied',rerun:0}));
       const oldKey={id:'cert-v1',state:'active',secretHex:'11'.repeat(32)} as const;
       const newKey={id:'cert-v2',state:'active',secretHex:'22'.repeat(32)} as const;
       const rotatedConfig:CertificateKeyConfig[]=[{...oldKey,state:'retired'},newKey];
