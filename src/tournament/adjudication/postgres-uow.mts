@@ -63,6 +63,8 @@ export interface UowFaultHooks {
   inject?: (point: UowFaultPoint) => Promise<void> | void;
   /** Invoked after COMMIT succeeds — simulate crash-before-response. */
   afterCommitBeforeResponse?: () => Promise<void> | void;
+  /** Test observer: inspect the original error after rollback, without replacing it. */
+  observeTransactionError?: (err: unknown) => void;
 }
 
 export interface AdjudicateMoveInput {
@@ -564,6 +566,7 @@ export class PostgresTrustedUnitOfWork {
       }
       // Do NOT mark rejected — leave pending so retry can complete atomically.
       // A post-commit fault must not touch the released connection.
+      this.#faults.observeTransactionError?.(err);
       throw err;
     } finally {
       release();
