@@ -1,3 +1,8 @@
+-- pzd-migration: 0017_rotatable_evidence_certificate
+-- pzd-requires: 0016_verified_evidence_certificate
+-- pzd-transactional: true
+-- pzd-reversible: false
+-- pzd-contracts: PZD-66
 -- PROPOSAL ONLY: outside the canonical migration directory. Not deployable.
 -- Preserve 0016 and its immutable prototype rows. Independent v3 key epochs.
 CREATE TABLE public.tournament_rotatable_evidence_certificate (
