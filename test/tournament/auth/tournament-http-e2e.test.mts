@@ -40,6 +40,7 @@ import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts'
 import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
 import { issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
+import { backfillCertificateBatchCandidate, auditCertificateCoverageCandidate } from '../../../src/tournament/results/certificate-backfill-candidate.mts';
 import { resolveActiveSubgameOrdinal } from '../../../src/tournament/claims/active-ordinal.mts';
 
 const url = process.env.PZD_INGRESS_DATABASE_URL;
@@ -533,8 +534,31 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       const historical = certificates[1]!;
       assert.equal(await persistVerifiedCertificateCandidate(env.pool,historical.result.seriesId,'wrong-key-'.repeat(4)),'rejected');
       assert.equal(await storedCount(),1);
+      const scope={fromUtcDate:env.today,throughUtcDate:env.today};
+      const missing=await auditCertificateCoverageCandidate(env.pool,scope,certificateKey);
+      assert.deepEqual(missing,{completed:2,strictEligible:2,certified:1,unsupported:0,missing:1,invalid:0,strictRejected:0,mismatch:0,ready:false});
+      await assert.rejects(backfillCertificateBatchCandidate(env.pool,{...scope,limit:0},certificateKey),/BACKFILL_SCOPE_INVALID/);
+      await assert.rejects(backfillCertificateBatchCandidate(env.pool,{...scope,limit:1,afterSeriesId:'invalid'},certificateKey),/BACKFILL_SCOPE_INVALID/);
+      const pageOne=await backfillCertificateBatchCandidate(env.pool,{...scope,limit:1},certificateKey);
+      assert.ok(pageOne.nextAfterSeriesId);
+      const pageTwo=await backfillCertificateBatchCandidate(env.pool,{...scope,limit:1,afterSeriesId:pageOne.nextAfterSeriesId},certificateKey);
+      assert.ok(pageTwo.nextAfterSeriesId);
+      const end=await backfillCertificateBatchCandidate(env.pool,{...scope,limit:1,afterSeriesId:pageTwo.nextAfterSeriesId},certificateKey);
+      assert.equal(end.scanned,0);
+      assert.equal(end.nextAfterSeriesId,null);
+      assert.equal(pageOne.inserted+pageTwo.inserted,1);
+      assert.equal(pageOne.existing+pageTwo.existing,1);
+      const repeated=await backfillCertificateBatchCandidate(env.pool,{...scope,limit:100},certificateKey);
+      assert.equal(repeated.existing,2);
+      assert.equal(repeated.inserted,0);
+      const covered=await auditCertificateCoverageCandidate(env.pool,scope,certificateKey);
+      assert.deepEqual(covered,{completed:2,strictEligible:2,certified:2,unsupported:0,missing:0,invalid:0,strictRejected:0,mismatch:0,ready:true});
+      const wrongCoverage=await auditCertificateCoverageCandidate(env.pool,scope,'wrong-key-'.repeat(4));
+      assert.equal(wrongCoverage.ready,false);
+      assert.equal(wrongCoverage.strictRejected,2);
+      console.log('PZD66_CERTIFICATE_BACKFILL '+JSON.stringify({missing,covered,repeated:repeated.existing}));
       for (const cert of certificates) {
-        assert.equal(await persistVerifiedCertificateCandidate(env.pool,cert.result.seriesId,certificateKey),cert===first?'duplicate':'inserted');
+        assert.equal(await persistVerifiedCertificateCandidate(env.pool,cert.result.seriesId,certificateKey),'duplicate');
         assert.equal(await persistVerifiedCertificateCandidate(env.pool,cert.result.seriesId,certificateKey),'duplicate');
         const stored = await env.pool.query('SELECT revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal FROM public.tournament_verified_evidence_certificate WHERE series_id=$1',[cert.result.seriesId]);
         assert.equal(stored.rowCount,1);
