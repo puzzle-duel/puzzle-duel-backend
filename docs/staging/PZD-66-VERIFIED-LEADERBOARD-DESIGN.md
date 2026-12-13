@@ -155,3 +155,5 @@ Run [49156978468](https://github.com/puzzle-duel/puzzle-duel-backend/actions/run
 ### Scalability & load benchmark — bounded CI ladder
 
 28fe1e2: genuine legacy fixture 4/4 PASS; PG job 151221716107 confirms 8 daily and 8 weekly comparisons without certificates. Added isolated HTTP replay load ladder (2/4/8 independently completed players, real durable publications and rotated certificates), daily/weekly ALL exact parity, 3 sequential samples per path and 4 concurrent candidate reads per board, p50/p95/p99 and burst duration markers. Small CI ladder is a smoke benchmark, not high-cardinality or Oracle capacity evidence; larger dataset and sustained load remain open. No production changes or activation. CI pending.
+
+Load ladder CI remediation: guest auth 49159728128 and PG 49159728027 failed TypeScript TS2304 (out-of-scope total). Compute expected ALL score from the six replay-derived scores in the benchmark scope; retain exact score and rank assertions. CI pending.

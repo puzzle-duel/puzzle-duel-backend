@@ -1267,7 +1267,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           assert.ok(expected.ok);
           assert.equal(expected.rows.length,target);
           assert.deepEqual(new Set(expected.rows.map(row=>row.playerId)),new Set(loadPlayers.map(p=>p.playerId)));
-          assert.ok(expected.rows.every(row=>row.rank===1 && row.score===total));
+          assert.ok(expected.rows.every(row=>row.rank===1 && row.score===scores.reduce((sum,score)=>sum+score,0)));
           assert.deepEqual(await readLoad(loadRanks),expected);
           const strictSamples:number[]=[],candidateSamples:number[]=[],concurrentSamples:number[]=[];
           for(let sample=0;sample<3;sample++){
