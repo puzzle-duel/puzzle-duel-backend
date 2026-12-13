@@ -147,3 +147,7 @@ Added isolated PostgreSQL regression for actual environment entry point, exact c
 65f6ad7: 4/4 PASS; actual rotation environment bridge log in job 151206764526. Added replay-derived v3 and multi-move Dynamic Fun legacy publications to ranking PG suite; compare eight daily and four weekly boards against strict baseline without certificate schema. Synthetic historical fixture, not production data. CI pending.
 
 Legacy fixture remediation: initial CI failed on candidate weekly read (line 1143) because v3 and Dynamic Fun shared a competition week. Separate homogeneous weeks; compare eight daily and eight weekly boards. Preserve mixed-epoch refusal. CI pending.
+
+### F2C legacy fixture CI remediation — closed FINAL week
+
+Run [49156978468](https://github.com/puzzle-duel/puzzle-duel-backend/actions/runs/49156978468), stage-e-pg: genuine legacy fixture failed with PostgreSQL `F2C_PERIOD_CLOSED` during Dynamic Fun claim insertion; the fixture selected visible week [4], which the existing F2-C settlement test intentionally FINAL-izes. This is a correct immutable-FINAL trigger rejection, not a permission to weaken period guards. Place v3 into unfinalized `currentWeek` and Dynamic Fun into unfinalized visible week [5], assert both settlement counts zero before seeding; retain epoch separation, all 8 daily + 8 weekly strict-versus-candidate comparisons, and unchanged FINAL enforcement. CI pending. No production changes, deployment, merge or activation.

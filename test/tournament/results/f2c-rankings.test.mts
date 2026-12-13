@@ -1121,10 +1121,15 @@ async function seedDynamicFun(date: string) {
 
 describe('PZD-66 genuine legacy ranking parity', () => {
   it('ranks replay-derived v3 and Dynamic Fun publications without certificates', async () => {
-    const week=visibleWeekStarts(await dbNow())[5]!;
+    // Earlier F2-C tests deliberately FINAL-ize weeks [3] and [4].
+    // Keep both legacy rules epochs in still-open weeks; never bypass the
+    // database trigger that protects immutable FINAL snapshots.
+    const week=currentWeek;
     const dates=weekDates(week);
-    const dynamicWeek=visibleWeekStarts(await dbNow())[4]!;
+    const dynamicWeek=visibleWeekStarts(await dbNow())[5]!;
     const dynamicDate=weekDates(dynamicWeek)[0]!;
+    assert.equal(await settlementCount(week),0);
+    assert.equal(await settlementCount(dynamicWeek),0);
     const legacy=await publishCompleted(dates[0]!);
     const dynamic=await seedDynamicFun(dynamicDate);
     const published=await publisher.publish({seriesId:dynamic.seriesId,playerId:dynamic.playerId,writerGeneration:1,commandIdempotencyKey:'legacy-dynamic-h1',event:'h1_terminal_move'});
