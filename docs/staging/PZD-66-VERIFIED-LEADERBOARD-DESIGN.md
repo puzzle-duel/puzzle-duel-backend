@@ -125,3 +125,7 @@ d1ca72e 4/4 CI PASS (49142547543); rotation startup guard, rotated ranking and a
 ## F4d.3b.2 — isolated rotation environment bridge candidate
 
 Wrapper CI 49144472284 verified twice: exact bytes, checksum, wrong role denied, owner accepted, verify and rollback passed. Added explicit staging-only rotation bridge flag with exclusive predecessor bridge checks and exact 15-to-16 guard. Canonical promotion and regression coverage remain pending; no runtime activation or live migration.
+
+## F4d.3b.3 — canonical promotion candidate
+
+Bridge candidate 5397134 passed all four workflows. Promoted exact reviewed proposal blobs to canonical and staging discovery paths; retained proposal copies for historical evidence. Updated production gate manifest count and historical 0015/0016 fixture boundaries. Full regression CI pending; no deployment or activation.

@@ -138,6 +138,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       '0012_utc_daily_manifest',
       '0015_celestial_row_plan',
       '0016_verified_evidence_certificate',
+      '0017_rotatable_evidence_certificate',
     ]);
     for (const file of files) {
       assert.equal(file.reversible, false, file.id);
@@ -168,11 +169,11 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       const version = await pool.query('SHOW server_version_num');
       assert.ok(Number(version.rows[0].server_version_num) >= 180000);
       const first = await applyMigrations(pool);
-      assert.equal(first.applied.length, 15);
+      assert.equal(first.applied.length, 16);
       assert.equal(first.skipped.length, 0);
       const second = await applyMigrations(pool);
       assert.deepEqual(second.applied, []);
-      assert.equal(second.skipped.length, 15);
+      assert.equal(second.skipped.length, 16);
       await verifyMigrations(pool);
       const settlements = await pool.query(`SELECT count(*)::int AS n FROM tournament_f2c_settlement`);
       assert.equal(Number(settlements.rows[0].n), 0, 'migration does not publish FINAL');
@@ -221,14 +222,14 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
     const pool = new pg.Pool({ connectionString: urlFor(CELESTIAL) });
     try {
       const files = loadMigrationFiles();
-      await applyMigrations(pool, files.slice(0, -2));
+      await applyMigrations(pool, files.slice(0, -3));
       const legacy = generateUtcDailyManifest('2026-12-10');
       await pool.query(
         'INSERT INTO public.tournament_utc_daily_manifest (utc_date,manifest_digest,content_version,manifest_text) VALUES ($1,$2,$3,$4)',
         ['2026-12-10', legacy.digest, legacy.contentVersion, JSON.stringify(legacy)],
       );
       const migrated = await applyMigrations(pool, files);
-      assert.deepEqual(migrated.applied, ['0015_celestial_row_plan','0016_verified_evidence_certificate']);
+      assert.deepEqual(migrated.applied, ['0015_celestial_row_plan','0016_verified_evidence_certificate','0017_rotatable_evidence_certificate']);
       await assertMigrationStartupReady(pool);
       const legacyRow = await pool.query(
         "SELECT manifest_text FROM public.tournament_utc_daily_manifest WHERE utc_date='2026-12-10'",
@@ -435,7 +436,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
   });
 
   it('staging 0015 preserves canonical bytes/checksums, rejects wrong database and atomically advances both histories', async () => {
-    const canonicalFiles = loadMigrationFiles().slice(0,-1);
+    const canonicalFiles = loadMigrationFiles().slice(0,-2);
     const target = canonicalFiles.at(-1)!;
     assert.equal(target.id,'0015_celestial_row_plan');
     const wrapper = readFileSync(new URL('../../../migrations/staging/0015_celestial_row_plan.sql',import.meta.url),'utf8');
@@ -516,7 +517,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
   });
 
   it('staging 0016 preserves canonical bytes/checksums, rejects wrong database and atomically advances both histories', async () => {
-    const canonicalFiles = loadMigrationFiles();
+    const canonicalFiles = loadMigrationFiles().slice(0,-1);
     const target = canonicalFiles.at(-1)!;
     assert.equal(target.id,'0016_verified_evidence_certificate');
     const wrapper = readFileSync(new URL('../../../migrations/staging/0016_verified_evidence_certificate.sql',import.meta.url),'utf8');
@@ -546,9 +547,9 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       try{
         setEnv(bridgeEnv);
         await assertStagingCelestialMigrationReady(client);
-        await assert.rejects(assertMigrationStartupReady(client),/0016_verified_evidence_certificate is not applied/);
+        await assert.rejects(assertMigrationStartupReady(client,canonicalFiles),/0016_verified_evidence_certificate is not applied/);
         process.env.PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED='false';
-        await assert.rejects(assertStagingCelestialMigrationReady(client),/0016_verified_evidence_certificate is not applied/);
+        await assert.rejects(assertStagingCelestialMigrationReady(client,canonicalFiles),/0016_verified_evidence_certificate is not applied/);
         setEnv(bridgeEnv);
         await client.query('BEGIN');
         await client.query('CREATE TABLE public.tournament_verified_evidence_certificate(id int)');
