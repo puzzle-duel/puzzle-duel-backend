@@ -133,3 +133,7 @@ Bridge candidate 5397134 passed all four workflows. Promoted exact reviewed prop
 ### HTTP E2E regression remediation
 
 CI 49150370623 job 151195659997: three Celestial tests failed at shared boot assertion because the canonical tail is now 0017 rather than 0016. Pin historical certificate promotion fixtures to the 0015/0016 prefix and rotation predecessor to 0016. Preserve security assertions. Revalidation pending.
+
+### Production gate regression remediation
+
+CI 49150628734: HTTP E2E passed; migration suite 14/16. Pin all historical 0016 staging guard invocations to the explicit 0016 manifest and update installed-schema audit count to 16. No production SQL or guard changes. Revalidation pending.

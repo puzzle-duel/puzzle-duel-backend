@@ -546,14 +546,14 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       function setEnv(values:Record<string,string|undefined>){for(const [key,value] of Object.entries(values)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
       try{
         setEnv(bridgeEnv);
-        await assertStagingCelestialMigrationReady(client);
+        await assertStagingCelestialMigrationReady(client,canonicalFiles);
         await assert.rejects(assertMigrationStartupReady(client,canonicalFiles),/0016_verified_evidence_certificate is not applied/);
         process.env.PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED='false';
         await assert.rejects(assertStagingCelestialMigrationReady(client,canonicalFiles),/0016_verified_evidence_certificate is not applied/);
         setEnv(bridgeEnv);
         await client.query('BEGIN');
         await client.query('CREATE TABLE public.tournament_verified_evidence_certificate(id int)');
-        await assert.rejects(assertStagingCelestialMigrationReady(client),/Partial certificate migration/);
+        await assert.rejects(assertStagingCelestialMigrationReady(client,canonicalFiles),/Partial certificate migration/);
         await client.query('ROLLBACK');
         // Refuse a superuser executing the staging wrapper directly.
         await client.query('BEGIN');
@@ -575,8 +575,8 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
         await client.query(wrapper);
         await client.query('INSERT INTO pzd_staging_migration_history(migration_id,sha256) VALUES ($1,$2)',[target.id,checksum]);
         await client.query('COMMIT');
-        await assertMigrationStartupReady(client);
-        await assertStagingCelestialMigrationReady(client);
+        await assertMigrationStartupReady(client,canonicalFiles);
+        await assertStagingCelestialMigrationReady(client,canonicalFiles);
         await client.query('BEGIN READ ONLY');
         await client.query('SET LOCAL ROLE pzd_migration_owner');
         const checked=await client.query(verify);
@@ -1014,7 +1014,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
         (err: { code?: string }) => err.code === '42501',
       );
       const auditRows = await audit.query(`SELECT count(*)::int AS n FROM pzd_schema_migration`);
-      assert.equal(Number(auditRows.rows[0].n), 15);
+      assert.equal(Number(auditRows.rows[0].n), 16);
       await assert.rejects(
         audit.query(`DELETE FROM tournament_f2c_rank_snapshot`),
         (err: { code?: string }) => err.code === '42501',
