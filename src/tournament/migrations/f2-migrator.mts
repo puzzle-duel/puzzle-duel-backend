@@ -254,6 +254,10 @@ export async function assertMigrationStartupReady(
   pool: Queryable,
   files = loadMigrationFiles(),
 ): Promise<void> {
+  if (files.some(file=>file.id==='0017_rotatable_evidence_certificate')) {
+    await assertRotationMigrationCandidateReady(pool,files,false);
+    return;
+  }
   if (files.some(file=>file.id==='0016_verified_evidence_certificate')) {
     await assertCertificateMigrationCandidateReady(pool,files,false);
     return;
@@ -363,6 +367,11 @@ export async function assertCertificateMigrationCandidateReady(
     return 'predecessor';
   }
   await assertMigrationReadyWithTriggers(pool,files,REQUIRED_SECURITY_TRIGGERS);
+  await assertPrototypeCertificateSecurity(pool);
+  return 'current';
+}
+
+async function assertPrototypeCertificateSecurity(pool:Queryable):Promise<void>{
   const security=await pool.query(`
     SELECT
       EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
@@ -388,6 +397,55 @@ export async function assertCertificateMigrationCandidateReady(
     throw new MigrationRefusal('SECURITY_TRIGGER_DISABLED','Certificate immutability trigger invalid');
   if(security.rows[0]?.privileges_ok!==true)
     throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Certificate privileges invalid');
+}
+
+/** Exact 15 -> 16 history bridge candidate. The proposal remains outside
+ * canonical discovery until staging wrapper and regression gates are ready. */
+export async function assertRotationMigrationCandidateReady(
+  pool:Queryable,files:MigrationFile[],allowDormantPredecessor:boolean,
+):Promise<'predecessor'|'current'>{
+  const id='0017_rotatable_evidence_certificate';
+  const predecessor=files.slice(0,-1);
+  if(files.length!==16||files.at(-1)?.id!==id||
+      files.at(-1)?.requires.length!==1||files.at(-1)?.requires[0]!=='0016_verified_evidence_certificate'||
+      predecessor.at(-1)?.id!=='0016_verified_evidence_certificate')
+    throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Unexpected rotation migration manifest');
+  await assertPostgres18(pool);
+  const history=await readHistoryStrict(pool);
+  if(!history.has(id)&&allowDormantPredecessor){
+    await assertCertificateMigrationCandidateReady(pool,predecessor,false);
+    const objects=await pool.query("SELECT to_regclass('public.tournament_rotatable_evidence_certificate') AS cert");
+    if(objects.rows.length!==1||objects.rows[0]?.cert!==null)
+      throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Partial rotation migration');
+    return 'predecessor';
+  }
+  await assertMigrationReadyWithTriggers(pool,files,REQUIRED_SECURITY_TRIGGERS);
+  await assertPrototypeCertificateSecurity(pool);
+  const security=await pool.query(`
+    SELECT
+      EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+        WHERE t.tgrelid='public.tournament_rotatable_evidence_certificate'::regclass
+          AND t.tgname='trg_pzd_rotatable_evidence_certificate_immutable'
+          AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgtype=58
+          AND p.oid='public.pzd_reject_verified_evidence_certificate_mutation()'::regprocedure
+          AND NOT p.prosecdef AND 'search_path=pg_catalog'=ANY(p.proconfig)
+          AND p.proowner='pzd_migration_owner'::regrole) AS trigger_ok,
+      ((SELECT relowner FROM pg_class WHERE oid='public.tournament_rotatable_evidence_certificate'::regclass)='pzd_migration_owner'::regrole
+        AND has_table_privilege('pzd_app_runtime','public.tournament_rotatable_evidence_certificate','SELECT')
+        AND has_table_privilege('pzd_app_runtime','public.tournament_rotatable_evidence_certificate','INSERT')
+        AND has_table_privilege('pzd_settlement_worker','public.tournament_rotatable_evidence_certificate','SELECT')
+        AND NOT has_table_privilege('pzd_app_runtime','public.tournament_rotatable_evidence_certificate','UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        AND NOT has_table_privilege('pzd_settlement_worker','public.tournament_rotatable_evidence_certificate','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        AND NOT has_table_privilege('pzd_leaderboard_reader','public.tournament_rotatable_evidence_certificate','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        AND NOT has_table_privilege('pzd_audit_admin','public.tournament_rotatable_evidence_certificate','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        AND NOT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl
+          WHERE c.oid='public.tournament_rotatable_evidence_certificate'::regclass AND acl.grantee=0)
+      ) AS privileges_ok
+  `);
+  if(security.rows.length!==1 || security.rows[0]?.trigger_ok!==true)
+    throw new MigrationRefusal('SECURITY_TRIGGER_DISABLED','Rotatable certificate immutability trigger invalid');
+  if(security.rows[0]?.privileges_ok!==true)
+    throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Rotatable certificate privileges invalid');
   return 'current';
 }
 
