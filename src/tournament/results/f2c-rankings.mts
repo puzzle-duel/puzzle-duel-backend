@@ -19,6 +19,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { timeAsync, timeSync } from '../../diagnostics/request-performance.mts';
 import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR } from '../../engine/dynamic-fun/celestial-ranked.mts';
+import { LEGACY_RANKED_RULES, DYNAMIC_FUN_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
 import { parseUtcDateMs, utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import { evaluateLeaderboardReadEligibility } from './f2a-publication-schema.mts';
@@ -857,6 +858,38 @@ export class F2CRankingService {
    * continues to use strict replay; no fallback on missing certificates. */
   async #authorizeCertifiedCandidate(client: pg.PoolClient, claims: readonly {seriesId:string;playerId:string;originalUtcDate:string;status:string}[]): Promise<AuthorizedDaily[]> {
     const completed = claims.filter(c=>c.status==='COMPLETED');
+    if (!completed.length) return [];
+    // Route only from durable owned bindings, never from certificate presence
+    // or a client header. A missing Celestial certificate cannot select replay.
+    const routes=await client.query(
+      `SELECT series_key, player_id, subgame_ordinal, rules_version, generator_version
+         FROM public.trusted_challenge_binding WHERE series_key=ANY($1::text[])`,
+      [completed.map(c=>c.seriesId)]);
+    const ownedBySeries=new Map<string,typeof routes.rows>();
+    const owners=new Map(completed.map(c=>[c.seriesId,c.playerId]));
+    for(const binding of routes.rows){
+      if(owners.get(binding.series_key)!==binding.player_id)continue;
+      const rows=ownedBySeries.get(binding.series_key)??[];
+      rows.push(binding);
+      ownedBySeries.set(binding.series_key,rows);
+    }
+    const epochs=new Set<string>();
+    for(const claim of completed){
+      const bindings=ownedBySeries.get(claim.seriesId)??[];
+      if(bindings.length!==6 || new Set(bindings.map(b=>Number(b.subgame_ordinal))).size!==6 ||
+          bindings.some(b=>!Number.isInteger(Number(b.subgame_ordinal)) || Number(b.subgame_ordinal)<1 || Number(b.subgame_ordinal)>6))
+        throw new SettlementClosed('AUTHORIZATION_FAILED');
+      const rules=bindings[0]!.rules_version;
+      if(bindings.some(b=>b.rules_version!==rules) ||
+          (rules!==LEGACY_RANKED_RULES && rules!==DYNAMIC_FUN_RANKED_RULES && rules!==CELESTIAL_RANKED_RULES) ||
+          (rules===CELESTIAL_RANKED_RULES && bindings.some(b=>b.generator_version!==CELESTIAL_RANKED_GENERATOR)))
+        throw new SettlementClosed('AUTHORIZATION_FAILED');
+      epochs.add(rules);
+    }
+    // Preserve homogeneous competition epochs. Older homogeneous boards
+    // use strict authorization for the whole board; unknown/mixed deny.
+    if(epochs.size!==1) throw new SettlementClosed('AUTHORIZATION_FAILED');
+    if(!epochs.has(CELESTIAL_RANKED_RULES)) return this.#authorizeCompleted(client,claims,true);
     const byId = new Map(completed.map(c=>[c.seriesId,c]));
     if (byId.size !== completed.length) throw new SettlementClosed('AUTHORIZATION_FAILED');
     const seen = new Set<string>();
