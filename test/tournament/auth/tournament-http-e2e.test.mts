@@ -297,7 +297,30 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
     const env = await boot(true);
     const previousProgressionFlag=process.env.PZD_PLAYER_PROGRESSION_ENABLED;
     try {
-      if(scenario==='forced')process.env.PZD_PLAYER_PROGRESSION_ENABLED='true';
+      if(scenario==='forced'){
+        // F2 canonical migrations deliberately exclude the staging-only
+        // reward schemas. Install their actual DDL only in this fresh,
+        // UUID-named disposable Celestial database, never on staging.
+        const identity=await env.pool.query<{name:string}>('SELECT current_database() AS name');
+        const name=identity.rows[0]?.name;
+        assert.ok(name && /^pzd_celestial_http_[0-9a-f]{32}$/.test(name));
+        for(const file of ['0011_player_badge_awards.sql','0014_player_progression.sql']){
+          const original=readFileSync(join(__dirname,'../../../migrations/staging',file),'utf8');
+          const guard="current_database() <> 'pzd_staging'";
+          assert.equal(original.split(guard).length,2);
+          const isolated=original.replace(guard,`current_database() <> '${name}'`);
+          await env.pool.query(isolated);
+        }
+        const ready=await env.pool.query(`
+          SELECT to_regclass('public.player_progression') IS NOT NULL
+            AND to_regclass('public.player_progression_award') IS NOT NULL
+            AND to_regclass('public.player_progression_live_recovery') IS NOT NULL
+            AND to_regclass('public.player_badge_award') IS NOT NULL
+            AND to_regclass('public.player_practice_completion') IS NOT NULL AS ready
+        `);
+        assert.equal(ready.rows[0]?.ready,true);
+        process.env.PZD_PLAYER_PROGRESSION_ENABLED='true';
+      }
       async function open(sub: string) {
         const authorization = env.bearer(sub);
         const response = await fetch(env.base + '/v1/tournament/session', {
