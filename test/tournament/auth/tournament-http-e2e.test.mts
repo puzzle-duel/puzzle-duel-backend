@@ -922,6 +922,52 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         }
       }finally{try{await shapeReader.query('ROLLBACK');}finally{shapeReader.release();}}
       console.log('PZD66_CERTIFICATE_ISSUER_SHAPE '+JSON.stringify({privateSigner:true,malformedDenied:malformed.length}));
+      // Routing fault injection over genuine PG reads: a forged legacy label
+      // must never authorize Celestial evidence, nor can unknown/missing or
+      // mixed bindings select certificate or replay authority.
+      for(const mode of ['legacy-label','unknown','missing','mixed'] as const){
+        let certificateReads=0;
+        const routingPool=new Proxy(env.pool,{
+          get(target,property){
+            const value:unknown=Reflect.get(target,property,target);
+            if(typeof value!=='function')return value;
+            if(property!=='connect')return value.bind(target);
+            return async ()=>{
+              const client=await target.connect();
+              return new Proxy(client,{
+                get(inner,method){
+                  const fn:unknown=Reflect.get(inner,method,inner);
+                  if(typeof fn!=='function')return fn;
+                  if(method!=='query')return fn.bind(inner);
+                  return async (...args:unknown[])=>{
+                    const result=await Reflect.apply(fn,inner,args) as pg.QueryResult;
+                    const sql=args[0];
+                    if(typeof sql==='string'&&sql.includes('FROM public.tournament_verified_evidence_certificate'))certificateReads++;
+                    if(typeof sql==='string'&&sql.includes('SELECT series_key, player_id, subgame_ordinal, rules_version, generator_version')&&sql.includes('trusted_challenge_binding')){
+                      const rows=result.rows;
+                      if(mode==='missing')return {...result,rows:rows.filter(x=>Number(x.subgame_ordinal)!==6)};
+                      return {...result,rows:rows.map((x,i)=>({...x,rules_version:mode==='unknown'?'unknown-rules':mode==='mixed'&&i===0?CELESTIAL_RANKED_RULES:'core-001.v3'}))};
+                    }
+                    return result;
+                  };
+                },
+              });
+            };
+          },
+        });
+        const routed=new F2CRankingService(routingPool,{provenanceKey:certificateKey,testOnlyCertifiedProvisionalCandidate:true});
+        // Legacy-label routes to the unchanged strict verifier. Genuine
+        // Celestial evidence is still verified and may legitimately pass;
+        // the essential assertion is that no certificate lookup occurs.
+        const result=await routed.readDaily({date:env.today,category:'ALL',pageSize:10});
+        if(mode==='legacy-label'){
+          assert.ok(result.ok);
+          assert.equal(result.rows.length,2);
+        }else assert.deepEqual(result,{ok:false,reason:'INCOMPLETE_SNAPSHOT'});
+        assert.equal(certificateReads,0,mode);
+      }
+      console.log('PZD66_LEGACY_ROUTING '+JSON.stringify({legacyLabel:'strict replay',unknown:'denied',missing:'denied',mixed:'denied',certificateReads:0}));
+
       // Actual concurrent reader/write snapshot isolation, on disposable PG.
       // Temporarily alter one mutable ledger field in a separate transaction.
       // The already-open reader must retain its old coherent view; a newly
