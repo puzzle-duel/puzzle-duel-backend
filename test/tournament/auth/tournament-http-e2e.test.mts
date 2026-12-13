@@ -285,9 +285,12 @@ async function boot(celestial = false) {
 }
 
 describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
-  for (const concurrentFinalization of [false,true]) it(concurrentFinalization
-    ? 'PZD-66 Celestial: overlapping H1 finalizations and same-command retry preserve exactly-once publication'
-    : 'Celestial: two authenticated players complete all six shared boards and publish equal replay-verified scores', async () => {
+  for (const scenario of ['historical','concurrent','forced'] as const) it(scenario==='forced'
+    ? 'PZD-66 Celestial: forced RR conflict and post-commit response loss recover the exact H1 command'
+    : scenario==='concurrent'
+      ? 'PZD-66 Celestial: overlapping H1 finalizations and same-command retry preserve exactly-once publication'
+      : 'Celestial: two authenticated players complete all six shared boards and publish equal replay-verified scores', async () => {
+    const concurrentFinalization=scenario!=='historical';
     const env = await boot(true);
     try {
       async function open(sub: string) {
@@ -405,6 +408,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             const sendFinal=(i:number)=>fetch(path(players[i]!,'/commands'),{
               method:'POST',headers:players[i]!.headers,body:JSON.stringify(bodies[i]),
             });
+            if(scenario==='forced'){
             // Force an actual PostgreSQL serialization conflict, not a
             // fabricated 40001: the RR adjudication snapshot is established
             // by advisory lock acquisition. Pause at after_lock, then update
@@ -465,6 +469,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             `,[first.seriesId,first.playerId,bodies[0]!.idempotencyKey]);
             assert.deepEqual(durable.rows,[{outcome:'applied',publications:1,certificates:1}]);
             console.log('PZD66_H1_FORCED_RECOVERY '+JSON.stringify({conflictStatus:503,afterConflict:'pending',lostResponseStatus:503,afterCommit:'applied',publications:1,certificates:1}));
+            }
             const attempts=await Promise.all([sendFinal(0),sendFinal(1),sendFinal(0)]);
             const statuses=attempts.map(response=>response.status);
             const completed=new Map<number,WireMove>();
