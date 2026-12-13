@@ -547,7 +547,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
         setEnv(bridgeEnv);
         await assertStagingCelestialMigrationReady(client);
         await assert.rejects(assertMigrationStartupReady(client),/0016_verified_evidence_certificate is not applied/);
-        process.env.PZD_RANKED_CERTIFICATE_FLOW_RULES='core-001.v3.celestial-flow.v1';
+        process.env.PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED='false';
         await assert.rejects(assertStagingCelestialMigrationReady(client),/0016_verified_evidence_certificate is not applied/);
         setEnv(bridgeEnv);
         await client.query('BEGIN');
