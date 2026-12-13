@@ -998,6 +998,31 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         await probe.query('CREATE TABLE public.tournament_rotatable_evidence_certificate (unused integer)');
         await assert.rejects(assertRotationMigrationCandidateReady(probe,rotationManifest,true),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_SCHEMA_INCOMPATIBLE');
       }finally{try{await probe.query('ROLLBACK');}finally{probe.release();}}
+      const wrapper=readFileSync(join(__dirname,'../../../migrations/stage_f2/proposals/0017_staging_wrapper.sql'),'utf8');
+      const twin=readFileSync(join(__dirname,'../../../migrations/stage_f2/proposals/0017_staging_wrapper.verify.sql'),'utf8');
+      assert.equal(wrapper.split('-- BEGIN CANONICAL CANDIDATE F2 0017\n')[1]!.split('-- END CANONICAL CANDIDATE F2 0017')[0],rotationFile.sql);
+      assert.ok(wrapper.includes(rotationFile.checksum)&&twin.includes(rotationFile.checksum));
+      // Use real SQL in a rollback-only disposable database. Adapt only the
+      // exact database identity guard; keep the owner/history checks intact.
+      const dbName=identity.rows[0]!.name;
+      const adapt=(sql:string)=>{
+        const guard="current_database() <> 'pzd_staging'";
+        assert.equal(sql.split(guard).length,2);
+        return sql.replace(guard,`current_database() <> '${dbName}'`);
+      };
+      const wrapperProbe=await env.pool.connect();
+      try{
+        await wrapperProbe.query('BEGIN');
+        await assert.rejects(wrapperProbe.query(adapt(wrapper)),/CERTIFICATE_STAGING_IDENTITY_REQUIRED/);
+        await wrapperProbe.query('ROLLBACK');
+        await wrapperProbe.query('BEGIN');
+        await wrapperProbe.query('SET LOCAL ROLE pzd_migration_owner');
+        await wrapperProbe.query(adapt(wrapper));
+        await wrapperProbe.query(adapt(twin));
+        await assertRotationMigrationCandidateReady(wrapperProbe,rotationManifest,false);
+      }finally{try{await wrapperProbe.query('ROLLBACK');}finally{wrapperProbe.release();}}
+      assert.equal(await assertRotationMigrationCandidateReady(env.pool,rotationManifest,true),'predecessor');
+      console.log('PZD66_ROTATION_WRAPPER_CANDIDATE '+JSON.stringify({canonicalBytes:'exact',checksum:rotationFile.checksum,wrongRole:'denied',owner:'accepted',verify:'passed',rollback:'verified'}));
       assert.deepEqual((await applyMigrations(env.pool,rotationManifest)).applied,[rotationFile.id]);
       assert.deepEqual((await applyMigrations(env.pool,rotationManifest)).applied,[]);
       await assertMigrationStartupReady(env.pool,rotationManifest);
