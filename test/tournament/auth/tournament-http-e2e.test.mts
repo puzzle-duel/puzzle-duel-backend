@@ -171,9 +171,10 @@ async function boot(celestial = false) {
   const uow = new PostgresTrustedUnitOfWork(pool);
   if (!celestial) await uow.migrate();
   const provenanceKey = 'test-only-celestial-http-publication-key';
-  function setCandidatePublisher(enabled: boolean) {
+  function setCandidatePublisher(enabled: boolean, rotation?:readonly CertificateKeyConfig[]) {
     uow.setSixGamePublisher(new F2BPublicationService(pool,{
       provenanceKey,manifests,enableUtcDailyManifests:true,testOnlyAtomicCertificateCandidate:enabled,
+      ...(rotation?{testOnlyRotation:rotation}:{}),
     }));
   }
   if (celestial) {
@@ -297,8 +298,12 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
     const concurrentFinalization=scenario!=='historical';
     const env = await boot(true);
     const previousProgressionFlag=process.env.PZD_PLAYER_PROGRESSION_ENABLED;
+    const atomicRotation=[{id:'cert-v1',state:'active',secretHex:'11'.repeat(32)}] as const;
     try {
       if(scenario==='forced'){
+        const rotationIdentity=await env.pool.query<{name:string}>('SELECT current_database() AS name');
+        assert.match(rotationIdentity.rows[0]!.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
+        await env.pool.query(readFileSync(join(__dirname,'../../../migrations/stage_f2/proposals/0017_rotatable_evidence_certificate.sql'),'utf8'));
         // F2 canonical migrations deliberately exclude the staging-only
         // reward schemas. Install their actual DDL only in this fresh,
         // UUID-named disposable Celestial database, never on staging.
@@ -431,7 +436,8 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}}));
           let receipts: WireMove[];
           if (ordinal===6 && best.state.board.status==='ended' && concurrentFinalization) {
-            env.setCandidatePublisher(true);
+            env.setCandidatePublisher(true,scenario==='forced'?atomicRotation:undefined);
+            const certTable=scenario==='forced'?'tournament_rotatable_evidence_certificate':'tournament_verified_evidence_certificate';
             // Same immutable command is sent twice for player A, while B
             // finishes independently. Retries preserve the original body/key.
             const sendFinal=(i:number)=>fetch(path(players[i]!,'/commands'),{
@@ -478,7 +484,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             const pending=await env.pool.query(`
               SELECT j.outcome,j.result_json,
                 (SELECT count(*)::int FROM tournament_daily_series_completion WHERE series_id=$1::uuid) AS publications,
-                (SELECT count(*)::int FROM tournament_verified_evidence_certificate WHERE series_id=$1::uuid) AS certificates
+                (SELECT count(*)::int FROM ${certTable} WHERE series_id=$1::uuid) AS certificates
               FROM command_admission_journal j
               WHERE j.series_key=$1::text AND j.player_id=$2 AND j.idempotency_key=$3
             `,[first.seriesId,first.playerId,bodies[0]!.idempotencyKey]);
@@ -504,7 +510,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             const durable=await env.pool.query(`
               SELECT j.outcome,
                 (SELECT count(*)::int FROM tournament_daily_series_completion WHERE series_id=$1::uuid) AS publications,
-                (SELECT count(*)::int FROM tournament_verified_evidence_certificate WHERE series_id=$1::uuid) AS certificates
+                (SELECT count(*)::int FROM ${certTable} WHERE series_id=$1::uuid) AS certificates
               FROM command_admission_journal j
               WHERE j.series_key=$1::text AND j.player_id=$2 AND j.idempotency_key=$3
             `,[first.seriesId,first.playerId,bodies[0]!.idempotencyKey]);
@@ -566,7 +572,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             const counts=await env.pool.query(`
               SELECT c.series_id::text,
                 (SELECT count(*)::int FROM tournament_daily_series_completion x WHERE x.series_id=c.series_id) AS publications,
-                (SELECT count(*)::int FROM tournament_verified_evidence_certificate x WHERE x.series_id=c.series_id) AS certificates,
+                (SELECT count(*)::int FROM ${certTable} x WHERE x.series_id=c.series_id) AS certificates,
                 (SELECT count(*)::int FROM tournament_f2b_trusted_provenance x WHERE x.series_id=c.series_id) AS provenance,
                 (SELECT count(*)::int FROM tournament_verified_subgame_score x WHERE x.series_id=c.series_id) AS scores,
                 (SELECT count(*)::int FROM command_admission_journal j JOIN tournament_daily_series_completion x ON x.h1_admission_id=j.admission_id WHERE x.series_id=c.series_id AND j.outcome='applied') AS applied_h1
@@ -680,7 +686,15 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         const reader=await env.pool.connect();
         try{
           await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-          const verified=await readVerifiedCertificateBatchCandidate(reader,players.map(p=>p.seriesId),'test-only-celestial-http-publication-key');
+          const key='test-only-celestial-http-publication-key';
+          const verified=scenario==='forced'
+            ?await readRotatedCertificateBatchCandidate(reader,players.map(p=>p.seriesId),new CertificateKeyPolicy(atomicRotation,key),atomicRotation[0].id)
+            :await readVerifiedCertificateBatchCandidate(reader,players.map(p=>p.seriesId),key);
+          if(scenario==='forced'){
+            assert.equal(Number((await reader.query('SELECT count(*) AS n FROM public.tournament_verified_evidence_certificate')).rows[0].n),0);
+            assert.equal(Number((await reader.query('SELECT count(*) AS n FROM public.tournament_rotatable_evidence_certificate')).rows[0].n),2);
+            console.log('PZD66_ATOMIC_V3_H1 '+JSON.stringify({rows:2,prototypeRows:0,epoch:atomicRotation[0].id,forcedConflict:'verified',responseLoss:'verified',rewards:'verified'}));
+          }
           assert.equal(verified.length,2);
           assert.ok(verified.every(result=>result.all===scores.reduce((a,b)=>a+b,0)));
           await reader.query('COMMIT');
