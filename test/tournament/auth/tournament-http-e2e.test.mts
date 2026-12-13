@@ -42,6 +42,9 @@ import { F2BPublicationService } from '../../../src/tournament/results/f2b-publi
 import { issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
 import { backfillCertificateBatchCandidate, auditCertificateCoverageCandidate } from '../../../src/tournament/results/certificate-backfill-candidate.mts';
 import { resolveActiveSubgameOrdinal } from '../../../src/tournament/claims/active-ordinal.mts';
+import { runOfficialSeriesLiveRecoveryBatch } from '../../../src/tournament/progression/progression-live-recovery.mts';
+import { awardOfficialSeriesXp, progressionAwardWireForOfficialSeries } from '../../../src/tournament/progression/progression-awards.mts';
+import { reconcileLoyaltyAndUnstoppable } from '../../../src/tournament/badges/badge-evaluators.mts';
 
 const url = process.env.PZD_INGRESS_DATABASE_URL;
 assert.ok(url, 'PostgreSQL required for tournament HTTP E2E');
@@ -292,7 +295,9 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       : 'Celestial: two authenticated players complete all six shared boards and publish equal replay-verified scores', async () => {
     const concurrentFinalization=scenario!=='historical';
     const env = await boot(true);
+    const previousProgressionFlag=process.env.PZD_PLAYER_PROGRESSION_ENABLED;
     try {
+      if(scenario==='forced')process.env.PZD_PLAYER_PROGRESSION_ENABLED='true';
       async function open(sub: string) {
         const authorization = env.bearer(sub);
         const response = await fetch(env.base + '/v1/tournament/session', {
@@ -454,6 +459,13 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               WHERE j.series_key=$1::text AND j.player_id=$2 AND j.idempotency_key=$3
             `,[first.seriesId,first.playerId,bodies[0]!.idempotencyKey]);
             assert.deepEqual(pending.rows,[{outcome:'pending',result_json:null,publications:0,certificates:0}]);
+            const rewardCounts=async()=> (await env.pool.query(`
+              SELECT
+                (SELECT count(*)::int FROM player_progression_award WHERE source_type='official_series' AND source_id=$1::text) AS xp_awards,
+                (SELECT count(*)::int FROM player_progression_live_recovery WHERE series_id=$1::uuid) AS outbox,
+                (SELECT count(*)::int FROM player_badge_award WHERE player_id=$2 AND badge_id='loyalty') AS loyalty
+            `,[first.seriesId,first.playerId])).rows[0];
+            assert.deepEqual(await rewardCounts(),{xp_awards:0,outbox:0,loyalty:0});
             // Simulate response loss after durable COMMIT on retry of A.
             let lost=0;
             env.uow.setFaultHooks({afterCommitBeforeResponse:async()=>{
@@ -473,6 +485,33 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               WHERE j.series_key=$1::text AND j.player_id=$2 AND j.idempotency_key=$3
             `,[first.seriesId,first.playerId,bodies[0]!.idempotencyKey]);
             assert.deepEqual(durable.rows,[{outcome:'applied',publications:1,certificates:1}]);
+            assert.deepEqual(await rewardCounts(),{xp_awards:0,outbox:1,loyalty:0});
+            const recoveryEnv={PZD_PLAYER_PROGRESSION_ENABLED:'true'};
+            const options={env:recoveryEnv,provenanceKey:'test-only-celestial-http-publication-key',nowMs:Date.now()+1000};
+            // No LIVE_SINCE: prove the publication-linked outbox, not a
+            // historical sweep, is sufficient for recovery after response loss.
+            const disabled=await runOfficialSeriesLiveRecoveryBatch(env.pool,{...options,env:{PZD_PLAYER_PROGRESSION_ENABLED:'false'}});
+            assert.equal(disabled.scanned,0);
+            assert.deepEqual(await rewardCounts(),{xp_awards:0,outbox:1,loyalty:0});
+            const batches=await Promise.all([runOfficialSeriesLiveRecoveryBatch(env.pool,options),runOfficialSeriesLiveRecoveryBatch(env.pool,options)]);
+            assert.equal(batches.reduce((sum,b)=>sum+b.granted,0),1);
+            assert.equal(batches.reduce((sum,b)=>sum+b.enqueuedFromFence,0),0);
+            assert.deepEqual(await rewardCounts(),{xp_awards:1,outbox:0,loyalty:0});
+            const repeated=await awardOfficialSeriesXp(env.pool,first.playerId,first.seriesId,{env:recoveryEnv,provenanceKey:options.provenanceKey});
+            assert.equal(repeated?.duplicatePrevented,true);
+            const receipt=await progressionAwardWireForOfficialSeries(env.pool,first.playerId,first.seriesId,recoveryEnv);
+            assert.equal(receipt?.xpDelta,100);
+            assert.equal(receipt?.awardedTotalXP,100);
+            assert.equal(await progressionAwardWireForOfficialSeries(env.pool,players[1]!.playerId,first.seriesId,recoveryEnv),undefined);
+            // Badge reconciliation is an explicit existing server operation,
+            // not an automatic outbox worker. Two independent calls must
+            // converge on one daily loyalty occurrence.
+            await Promise.all([reconcileLoyaltyAndUnstoppable(env.pool,first.playerId),reconcileLoyaltyAndUnstoppable(env.pool,first.playerId)]);
+            assert.deepEqual(await rewardCounts(),{xp_awards:1,outbox:0,loyalty:1});
+            const xp=await env.pool.query('SELECT xp::int,revision::int FROM player_progression WHERE player_id=$1',[first.playerId]);
+            assert.deepEqual(xp.rows,[{xp:100,revision:1}]);
+            assert.deepEqual(await progressionAwardWireForOfficialSeries(env.pool,first.playerId,first.seriesId,recoveryEnv),receipt);
+            console.log('PZD66_H1_REWARD_RECOVERY '+JSON.stringify({rollback:'no rewards',commit:'outbox durable',flagOff:'preserved',workers:2,xp:100,awardRows:1,outbox:0,loyalty:1,duplicate:'prevented',crossOwner:'denied'}));
             console.log('PZD66_H1_FORCED_RECOVERY '+JSON.stringify({sqlState,conflictStatus:503,afterConflict:'pending',lostResponseStatus:503,afterCommit:'applied',publications:1,certificates:1}));
             }
             const attempts=await Promise.all([sendFinal(0),sendFinal(1),sendFinal(0)]);
@@ -918,7 +957,11 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         for (const record of records) assert.equal(record.score,expected[record.difficulty]);
       }
 
-    }finally{await env.close();}
+    }finally{
+      if(previousProgressionFlag===undefined)delete process.env.PZD_PLAYER_PROGRESSION_ENABLED;
+      else process.env.PZD_PLAYER_PROGRESSION_ENABLED=previousProgressionFlag;
+      await env.close();
+    }
   });
 
   it('same-device recovery routes are unavailable unless server explicitly opts in', async () => {
