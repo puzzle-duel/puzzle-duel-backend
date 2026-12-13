@@ -832,8 +832,10 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       }
       // F4c: exercise real SQL digest against each evidence relation.
       // Superuser-only fault injection in the fresh disposable DB, never
-      // committed. Disable triggers transaction-locally for immutable rows,
-      // then rollback both DDL and DML. No production bypass is introduced.
+      // committed. First prove normal FK protection, then simulate privileged
+      // corruption with SET LOCAL in each rollback-only transaction. This
+      // also suppresses internal FK triggers, unlike DISABLE TRIGGER USER.
+      // No production bypass or persistent trigger change is introduced.
       const faultDb=await env.pool.connect();
       const matrix=[
         ['claim','tournament_daily_claim','started_at_ms=started_at_ms+1','series_id=$1::uuid',false],
@@ -841,7 +843,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         ['binding','trusted_challenge_binding','challenge_id=challenge_id||\'tamper\'','series_key=$1 AND subgame_ordinal=1',false],
         ['snapshot','authoritative_game_snapshot','score=score+1','series_key=$1 AND subgame_ordinal=1',false],
         ['ledger','accepted_move_ledger','score_delta=score_delta+1','series_key=$1 AND subgame_ordinal=1',false],
-        ['journal','command_admission_journal',"outcome='rejected'","admission_id IN (SELECT admission_id FROM accepted_move_ledger WHERE series_key=$1 AND subgame_ordinal=1)",false],
+        ['journal','command_admission_journal','trusted_received_at_ms=trusted_received_at_ms+1',"admission_id IN (SELECT admission_id FROM accepted_move_ledger WHERE series_key=$1 AND subgame_ordinal=1)",false],
         ['completion','tournament_daily_series_completion','completed_at_ms=completed_at_ms+1','series_id=$1::uuid',false],
         ['scores','tournament_verified_subgame_score','score=score+1','series_id=$1::uuid AND subgame_ordinal=1',false],
         ['categories','tournament_daily_result_category','score=score+1',"series_id=$1::uuid AND category='ALL'",false],
@@ -854,10 +856,21 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       try{
         const identity=await faultDb.query<{name:string}>('SELECT current_database() AS name');
         assert.match(identity.rows[0]!.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
+        const originalRole=await faultDb.query<{role:string}>("SELECT current_setting('session_replication_role') AS role");
+        assert.equal(originalRole.rows[0]?.role,'origin');
+        await faultDb.query('BEGIN');
+        try{
+          await faultDb.query('ALTER TABLE public.tournament_daily_claim DISABLE TRIGGER USER');
+          await assert.rejects(
+            faultDb.query('UPDATE public.tournament_daily_claim SET started_at_ms=started_at_ms+1 WHERE series_id=$1::uuid',[first.result.seriesId]),
+            (err:unknown)=>(err as {code?:string;constraint?:string}).code==='23503'
+              && (err as {constraint?:string}).constraint==='tournament_daily_series_completion_claim_identity_fkey',
+          );
+        }finally{await faultDb.query('ROLLBACK');}
         for(const [label,table,set,where,shared] of matrix){
           await faultDb.query('BEGIN');
           try{
-            await faultDb.query('ALTER TABLE public.'+table+' DISABLE TRIGGER USER');
+            await faultDb.query("SET LOCAL session_replication_role = 'replica'");
             const changed=await faultDb.query('UPDATE public.'+table+' SET '+set+' WHERE '+where,[first.result.seriesId]);
             assert.ok((changed.rowCount??0)>0,label+' mutation must affect rows');
             const verdict=await verifyPrototypeCertificates(faultDb,certificateKey,certificates);
@@ -865,11 +878,14 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             assert.equal(verdict.get(historical.result.seriesId),!shared,label+' isolation');
             checked.push(label);
           }finally{await faultDb.query('ROLLBACK');}
-          assert.equal(await verifyPrototypeCertificate(faultDb,first.result.seriesId,certificateKey,first),true,label+' rollback');
+          const restoredRole=await faultDb.query<{role:string}>("SELECT current_setting('session_replication_role') AS role");
+          assert.equal(restoredRole.rows[0]?.role,'origin',label+' trigger restoration');
+          const restored=await verifyPrototypeCertificates(faultDb,certificateKey,certificates);
+          assert.ok(certificates.every(cert=>restored.get(cert.result.seriesId)===true),label+' rollback');
         }
       }finally{faultDb.release();}
       assert.equal(checked.length,matrix.length);
-      console.log('PZD66_EVIDENCE_TAMPER_MATRIX '+JSON.stringify({checked,denied:checked.length,rollback:'verified',sharedManifest:'both denied'}));
+      console.log('PZD66_EVIDENCE_TAMPER_MATRIX '+JSON.stringify({checked,denied:checked.length,rollback:'verified',foreignKey:'23503 verified',triggerMode:'restored',sharedManifest:'both denied'}));
       // Actual concurrent reader/write snapshot isolation, on disposable PG.
       // Temporarily alter one mutable ledger field in a separate transaction.
       // The already-open reader must retain its old coherent view; a newly
