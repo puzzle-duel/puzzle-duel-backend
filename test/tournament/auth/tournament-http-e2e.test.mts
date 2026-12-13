@@ -30,7 +30,7 @@ import {
 } from '../../../src/tournament/adjudication/index.mts';
 import { AtomicDeviceHandoffUnitOfWork } from '../../../src/tournament/adjudication/atomic-device-handoff.mts';
 import type { SessionAuthorizationGateway } from '../../../src/tournament/auth/session-authorization-gateway.mts';
-import { applyMigrations, loadMigrationFiles, parseMigration, assertMigrationStartupReady, assertCertificateMigrationCandidateReady, MigrationRefusal } from '../../../src/tournament/migrations/f2-migrator.mts';
+import { applyMigrations, loadMigrationFiles, assertMigrationStartupReady, assertCertificateMigrationCandidateReady, MigrationRefusal } from '../../../src/tournament/migrations/f2-migrator.mts';
 import { publishCelestialManifest } from '../../../src/tournament/uat/celestial-manifest-store.mts';
 import { loadBoundCelestialEngine } from '../../../src/tournament/adjudication/celestial-plan-binding.mts';
 import { replayRanked, applyRankedMove, parseRankedInitial, rankedHash } from '../../../src/tournament/ruleset/ranked-ruleset.mts';
@@ -90,7 +90,7 @@ async function boot(celestial = false) {
     connection.pathname = '/' + dbName;
   }
   const pool = new pg.Pool({ connectionString: connection.toString(), max: 12 });
-  if (celestial) await applyMigrations(pool);
+  if (celestial) await applyMigrations(pool,loadMigrationFiles().slice(0,-1));
   for (const sql of celestial ? [] : [
     'DROP TABLE IF EXISTS tournament_series_writer',
     'DROP TABLE IF EXISTS authoritative_game_snapshot',
@@ -173,12 +173,11 @@ async function boot(celestial = false) {
     }));
   }
   if (celestial) {
-    // Exercise the proposed 0016 using the real checksum/history runner,
-    // without promoting it into the active migration manifest.
-    const canonical=loadMigrationFiles();
-    const candidatePath=join(__dirname,'../../../migrations/stage_f2/proposed/0016_verified_evidence_certificate.sql');
-    const migration=parseMigration(candidatePath,readFileSync(candidatePath));
-    const next=[...canonical,migration];
+    // Exercise actual canonical migration promotion from the exact predecessor.
+    const next=loadMigrationFiles();
+    const canonical=next.slice(0,-1);
+    const migration=next.at(-1)!;
+    assert.equal(migration.id,'0016_verified_evidence_certificate');
     await assertMigrationStartupReady(pool,canonical);
     await assert.rejects(assertMigrationStartupReady(pool,next),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_DEPENDENCY_MISSING');
     assert.equal(await assertCertificateMigrationCandidateReady(pool,next,true),'predecessor');
@@ -201,6 +200,7 @@ async function boot(celestial = false) {
       await securityProbe.query('BEGIN');
       await securityProbe.query('ALTER TABLE public.tournament_verified_evidence_certificate DISABLE TRIGGER trg_pzd_verified_evidence_certificate_immutable');
       await assert.rejects(assertCertificateMigrationCandidateReady(securityProbe,next,true),err=>err instanceof MigrationRefusal&&err.refusal==='SECURITY_TRIGGER_DISABLED');
+      await assert.rejects(assertMigrationStartupReady(securityProbe),err=>err instanceof MigrationRefusal&&err.refusal==='SECURITY_TRIGGER_DISABLED');
       await securityProbe.query('ROLLBACK');
       await securityProbe.query('BEGIN');
       await securityProbe.query('GRANT UPDATE ON public.tournament_verified_evidence_certificate TO pzd_app_runtime');
