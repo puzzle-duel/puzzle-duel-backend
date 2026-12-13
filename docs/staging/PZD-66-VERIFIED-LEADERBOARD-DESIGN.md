@@ -141,3 +141,7 @@ CI 49150628734: HTTP E2E passed; migration suite 14/16. Pin all historical 0016 
 ### Canonical environment bridge final gate
 
 Added isolated PostgreSQL regression for actual environment entry point, exact canonical wrapper copies, dormant predecessor, strict refusal, conflicting flags, non-staging profiles and DSNs, partial DDL and current schema. CI pending; no deployment authorized.
+
+### Genuine legacy fixture gate
+
+65f6ad7: 4/4 PASS; actual rotation environment bridge log in job 151206764526. Added replay-derived v3 and multi-move Dynamic Fun legacy publications to ranking PG suite; compare eight daily and four weekly boards against strict baseline without certificate schema. Synthetic historical fixture, not production data. CI pending.
