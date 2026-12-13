@@ -286,8 +286,7 @@ async function assertMigrationReadyWithTriggers(
  * tolerate an unknown version, partial DDL, checksum error, or missing
  * predecessor trigger. Other startup callers retain the full guard.
  */
-export async function assertStagingCelestialMigrationReady(pool: Queryable): Promise<void> {
-  const files = loadMigrationFiles();
+export async function assertStagingCelestialMigrationReady(pool: Queryable, files = loadMigrationFiles()): Promise<void> {
   const env = process.env;
   // The new schema bridge is independent of the already-active Celestial rules.
   // No certificate writer/reader activation is provided by this release.
