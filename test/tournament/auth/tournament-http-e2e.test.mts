@@ -420,9 +420,10 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             const locked=new Promise<void>(resolve=>{entered=resolve;});
             const gate=new Promise<void>(resolve=>{resume=resolve;});
             let paused=false;
+            let sqlState:unknown;
             env.uow.setFaultHooks({inject:async point=>{
               if(point==='after_lock'&&!paused){paused=true;entered();await gate;}
-            }});
+            },observeTransactionError:err=>{sqlState=(err as {code?:string})?.code;}});
             const conflicted=sendFinal(0);
             try{
               await Promise.race([locked,conflicted.then(async response=>{
@@ -437,8 +438,10 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
                 RETURNING admission_id
               `,[first.seriesId,first.playerId,bodies[0]!.idempotencyKey]);
               assert.equal(changed.rowCount,1);
-            }finally{resume();env.uow.clearFaultHooks();}
+            }finally{resume();}
             const conflictResponse=await conflicted;
+            env.uow.clearFaultHooks();
+            assert.equal(sqlState,'40001');
             assert.equal(conflictResponse.status,503,await conflictResponse.clone().text());
             await conflictResponse.text();
             const pending=await env.pool.query(`
@@ -468,7 +471,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               WHERE j.series_key=$1::text AND j.player_id=$2 AND j.idempotency_key=$3
             `,[first.seriesId,first.playerId,bodies[0]!.idempotencyKey]);
             assert.deepEqual(durable.rows,[{outcome:'applied',publications:1,certificates:1}]);
-            console.log('PZD66_H1_FORCED_RECOVERY '+JSON.stringify({conflictStatus:503,afterConflict:'pending',lostResponseStatus:503,afterCommit:'applied',publications:1,certificates:1}));
+            console.log('PZD66_H1_FORCED_RECOVERY '+JSON.stringify({sqlState,conflictStatus:503,afterConflict:'pending',lostResponseStatus:503,afterCommit:'applied',publications:1,certificates:1}));
             }
             const attempts=await Promise.all([sendFinal(0),sendFinal(1),sendFinal(0)]);
             const statuses=attempts.map(response=>response.status);
