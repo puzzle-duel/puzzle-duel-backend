@@ -886,6 +886,42 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       }finally{faultDb.release();}
       assert.equal(checked.length,matrix.length);
       console.log('PZD66_EVIDENCE_TAMPER_MATRIX '+JSON.stringify({checked,denied:checked.length,rollback:'verified',foreignKey:'23503 verified',triggerMode:'restored',sharedManifest:'both denied'}));
+      // F4c.2: external callers cannot invoke the fresh-publication signer.
+      const issuerModule=await import('../../../src/tournament/results/verified-evidence-certificate.mts');
+      const publisherModule=await import('../../../src/tournament/results/f2b-publication.mts');
+      assert.equal(Object.hasOwn(issuerModule,'persistFreshPublicationCertificateCandidate'),false);
+      assert.equal(Object.hasOwn(publisherModule,'persistFreshPublicationCertificateCandidate'),false);
+      // Corrupt stored certificate shape independently of durable evidence.
+      // Keep the original signature: even extra unsigned fields must deny.
+      const malformed=[
+        {extra:true},{authorized:false},{revision:2},{easy:-1},
+        {all:'0'},{medium:9007199254740992},{onTimeAwarded:'true'},
+        {playerId:historical.result.playerId},{seriesId:historical.result.seriesId},
+        {originalUtcDate:'invalid'},
+      ];
+      const shapeReader=await env.pool.connect();
+      try{
+        await shapeReader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        for(const patch of malformed){
+          const proxy=new Proxy(shapeReader,{
+            get(target,property){
+              const value:unknown=Reflect.get(target,property,target);
+              if(typeof value!=='function')return value;
+              if(property!=='query')return value.bind(target);
+              return async (...args:unknown[])=>{
+                const result=await Reflect.apply(value,target,args) as pg.QueryResult;
+                if(typeof args[0]==='string' && args[0].includes('FROM public.tournament_verified_evidence_certificate')){
+                  return {...result,rows:result.rows.map(x=>x.series_id===first.result.seriesId?{...x,result_json:{...x.result_json,...patch}}:x)};
+                }
+                return result;
+              };
+            },
+          });
+          const results=await readVerifiedCertificateBatchCandidate(proxy,certificates.map(c=>c.result.seriesId),certificateKey);
+          assert.deepEqual(results,[historical.result]);
+        }
+      }finally{try{await shapeReader.query('ROLLBACK');}finally{shapeReader.release();}}
+      console.log('PZD66_CERTIFICATE_ISSUER_SHAPE '+JSON.stringify({privateSigner:true,malformedDenied:malformed.length}));
       // Actual concurrent reader/write snapshot isolation, on disposable PG.
       // Temporarily alter one mutable ledger field in a separate transaction.
       // The already-open reader must retain its old coherent view; a newly
