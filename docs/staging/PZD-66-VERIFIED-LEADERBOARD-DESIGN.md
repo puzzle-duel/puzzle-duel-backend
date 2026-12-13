@@ -129,3 +129,7 @@ Wrapper CI 49144472284 verified twice: exact bytes, checksum, wrong role denied,
 ## F4d.3b.3 — canonical promotion candidate
 
 Bridge candidate 5397134 passed all four workflows. Promoted exact reviewed proposal blobs to canonical and staging discovery paths; retained proposal copies for historical evidence. Updated production gate manifest count and historical 0015/0016 fixture boundaries. Full regression CI pending; no deployment or activation.
+
+### HTTP E2E regression remediation
+
+CI 49150370623 job 151195659997: three Celestial tests failed at shared boot assertion because the canonical tail is now 0017 rather than 0016. Pin historical certificate promotion fixtures to the 0015/0016 prefix and rotation predecessor to 0016. Preserve security assertions. Revalidation pending.

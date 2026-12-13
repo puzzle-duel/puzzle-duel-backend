@@ -94,7 +94,7 @@ async function boot(celestial = false) {
     connection.pathname = '/' + dbName;
   }
   const pool = new pg.Pool({ connectionString: connection.toString(), max: 12 });
-  if (celestial) await applyMigrations(pool,loadMigrationFiles().slice(0,-1));
+  if (celestial) await applyMigrations(pool,loadMigrationFiles().slice(0,-2));
   for (const sql of celestial ? [] : [
     'DROP TABLE IF EXISTS tournament_series_writer',
     'DROP TABLE IF EXISTS authoritative_game_snapshot',
@@ -179,7 +179,7 @@ async function boot(celestial = false) {
   }
   if (celestial) {
     // Exercise actual canonical migration promotion from the exact predecessor.
-    const next=loadMigrationFiles();
+    const next=loadMigrationFiles().slice(0,-1);
     const canonical=next.slice(0,-1);
     const migration=next.at(-1)!;
     assert.equal(migration.id,'0016_verified_evidence_certificate');
@@ -205,7 +205,7 @@ async function boot(celestial = false) {
       await securityProbe.query('BEGIN');
       await securityProbe.query('ALTER TABLE public.tournament_verified_evidence_certificate DISABLE TRIGGER trg_pzd_verified_evidence_certificate_immutable');
       await assert.rejects(assertCertificateMigrationCandidateReady(securityProbe,next,true),err=>err instanceof MigrationRefusal&&err.refusal==='SECURITY_TRIGGER_DISABLED');
-      await assert.rejects(assertMigrationStartupReady(securityProbe),err=>err instanceof MigrationRefusal&&err.refusal==='SECURITY_TRIGGER_DISABLED');
+      await assert.rejects(assertMigrationStartupReady(securityProbe,next),err=>err instanceof MigrationRefusal&&err.refusal==='SECURITY_TRIGGER_DISABLED');
       await securityProbe.query('ROLLBACK');
       await securityProbe.query('BEGIN');
       await securityProbe.query('GRANT UPDATE ON public.tournament_verified_evidence_certificate TO pzd_app_runtime');
@@ -988,7 +988,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.match(identity.rows[0]!.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
       const rotationPath=join(__dirname,'../../../migrations/stage_f2/proposals/0017_rotatable_evidence_certificate.sql');
       const rotationFile=parseMigration(rotationPath,readFileSync(rotationPath));
-      const predecessor=loadMigrationFiles();
+      const predecessor=loadMigrationFiles().slice(0,-1);
       const rotationManifest=[...predecessor,rotationFile];
       assert.equal(await assertRotationMigrationCandidateReady(env.pool,rotationManifest,true),'predecessor');
       await assert.rejects(assertMigrationStartupReady(env.pool,rotationManifest),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_DEPENDENCY_MISSING');
