@@ -578,6 +578,8 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.deepEqual(missing,{completed:2,strictEligible:2,certified:1,unsupported:0,missing:1,invalid:0,strictRejected:0,mismatch:0,ready:false});
       await assert.rejects(backfillCertificateBatchCandidate(env.pool,{...scope,limit:0},certificateKey),/BACKFILL_SCOPE_INVALID/);
       await assert.rejects(backfillCertificateBatchCandidate(env.pool,{...scope,limit:1,afterSeriesId:'invalid'},certificateKey),/BACKFILL_SCOPE_INVALID/);
+      const incompleteRanks=new F2CRankingService(env.pool,{provenanceKey:certificateKey,testOnlyCertifiedProvisionalCandidate:true});
+      assert.deepEqual(await incompleteRanks.readDaily({date:env.today,category:'ALL',pageSize:10}),{ok:false,reason:'INCOMPLETE_SNAPSHOT'});
       const pageOne=await backfillCertificateBatchCandidate(env.pool,{...scope,limit:1},certificateKey);
       assert.ok(pageOne.nextAfterSeriesId);
       const pageTwo=await backfillCertificateBatchCandidate(env.pool,{...scope,limit:1,afterSeriesId:pageOne.nextAfterSeriesId},certificateKey);
@@ -609,7 +611,12 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         assert.deepEqual(row.result_json,cert.result);
         assert.equal(row.certificate_seal,cert.seal);
       }
+      // Concurrent idempotent historical issuance: committed rows must not
+      // be overwritten, and each caller must independently verify proof.
+      const parallel=await Promise.all(Array.from({length:4},()=>persistVerifiedCertificateCandidate(env.pool,historical.result.seriesId,certificateKey)));
+      assert.deepEqual(parallel,['duplicate','duplicate','duplicate','duplicate']);
       assert.equal(await storedCount(),2);
+      console.log('PZD66_CERTIFICATE_CONCURRENT_DUPLICATE '+JSON.stringify({attempts:parallel.length,duplicates:parallel.length,stored:2}));
       await assert.rejects(env.pool.query('UPDATE public.tournament_verified_evidence_certificate SET certificate_seal=$1 WHERE series_id=$2',['0'.repeat(64),first.result.seriesId]),/IMMUTABLE_VERIFIED_EVIDENCE_CERTIFICATE/);
       await assert.rejects(env.pool.query('DELETE FROM public.tournament_verified_evidence_certificate WHERE series_id=$1',[first.result.seriesId]),/IMMUTABLE_VERIFIED_EVIDENCE_CERTIFICATE/);
       await assert.rejects(env.pool.query('TRUNCATE public.tournament_verified_evidence_certificate'),/IMMUTABLE_VERIFIED_EVIDENCE_CERTIFICATE/);
@@ -633,6 +640,37 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       } finally {
         try { await reader.query('ROLLBACK'); } finally { reader.release(); }
       }
+      // Actual concurrent reader/write snapshot isolation, on disposable PG.
+      // Temporarily alter one mutable ledger field in a separate transaction.
+      // The already-open reader must retain its old coherent view; a newly
+      // opened reader must refuse the now-invalid entire provisional board.
+      const snapshotReader=await env.pool.connect();
+      const mutation=await env.pool.connect();
+      const changedSeries=first.result.seriesId;
+      let committedMutation=false;
+      try{
+        await snapshotReader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const ids=certificates.map(c=>c.result.seriesId);
+        assert.equal((await readVerifiedCertificateBatchCandidate(snapshotReader,ids,certificateKey)).length,2);
+        await mutation.query('BEGIN');
+        const changed=await mutation.query('UPDATE accepted_move_ledger SET score_delta=score_delta+1 WHERE series_key=$1 AND subgame_ordinal=1',[changedSeries]);
+        assert.ok((changed.rowCount??0)>0);
+        await mutation.query('COMMIT');
+        committedMutation=true;
+        assert.equal((await readVerifiedCertificateBatchCandidate(snapshotReader,ids,certificateKey)).length,2);
+        assert.deepEqual(await incompleteRanks.readDaily({date:env.today,category:'ALL',pageSize:10}),{ok:false,reason:'INCOMPLETE_SNAPSHOT'});
+        await snapshotReader.query('COMMIT');
+      }finally{
+        try{
+          await snapshotReader.query('ROLLBACK');
+          await mutation.query('ROLLBACK');
+          if(committedMutation) await mutation.query('UPDATE accepted_move_ledger SET score_delta=score_delta-1 WHERE series_key=$1 AND subgame_ordinal=1',[changedSeries]);
+        }finally{snapshotReader.release();mutation.release();}
+      }
+      const recovered=await incompleteRanks.readDaily({date:env.today,category:'ALL',pageSize:10});
+      assert.ok(recovered.ok);
+      assert.equal(recovered.rows.length,2);
+      console.log('PZD66_CERTIFICATE_SNAPSHOT_RACE '+JSON.stringify({oldSnapshot:'coherent',newSnapshot:'refused',restored:'accepted'}));
       // Count actual SQL calls without replacing the durable database or replay.
       // Each proof must load its owned manifest once and all six private plans.
       const counts = { manifest: 0, plan: 0, redundantClaim: 0 };
@@ -739,8 +777,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       }
       const fastDenied=await new F2CRankingService(env.pool,{provenanceKey:'wrong-key-'.repeat(4),testOnlyCertifiedProvisionalCandidate:true})
         .readWeekly({weekStart,category:'ALL',pageSize:10});
-      assert.ok(fastDenied.ok);
-      assert.equal(fastDenied.rows.length,0);
+      assert.deepEqual(fastDenied,{ok:false,reason:'INCOMPLETE_SNAPSHOT'});
       console.log('PZD66_CERTIFIED_RANKING_CANDIDATE '+JSON.stringify(timing));
 
       for (const player of players) {
