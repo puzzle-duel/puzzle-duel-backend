@@ -137,3 +137,7 @@ CI 49150370623 job 151195659997: three Celestial tests failed at shared boot ass
 ### Production gate regression remediation
 
 CI 49150628734: HTTP E2E passed; migration suite 14/16. Pin all historical 0016 staging guard invocations to the explicit 0016 manifest and update installed-schema audit count to 16. No production SQL or guard changes. Revalidation pending.
+
+### Canonical environment bridge final gate
+
+Added isolated PostgreSQL regression for actual environment entry point, exact canonical wrapper copies, dormant predecessor, strict refusal, conflicting flags, non-staging profiles and DSNs, partial DDL and current schema. CI pending; no deployment authorized.

@@ -597,6 +597,54 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
     }
   });
 
+  it('staging 0017 environment bridge accepts only the exact dormant predecessor or current schema', async () => {
+    const files=loadMigrationFiles();
+    const target=files.at(-1)!;
+    assert.equal(target.id,'0017_rotatable_evidence_certificate');
+    const wrapper=readFileSync(new URL('../../../migrations/staging/0017_rotatable_evidence_certificate.sql',import.meta.url),'utf8');
+    const verify=readFileSync(new URL('../../../migrations/staging/0017_rotatable_evidence_certificate.verify.sql',import.meta.url),'utf8');
+    assert.equal(wrapper,readFileSync(new URL('../../../migrations/stage_f2/proposals/0017_staging_wrapper.sql',import.meta.url),'utf8'));
+    assert.equal(verify,readFileSync(new URL('../../../migrations/stage_f2/proposals/0017_staging_wrapper.verify.sql',import.meta.url),'utf8'));
+    const admin=new pg.Client({connectionString:urlFor('postgres')});
+    await admin.connect();
+    let created=false;
+    let pool:pg.Pool|undefined;
+    const env:Record<string,string|undefined>={NODE_ENV:'test',PZD_RUNTIME_PROFILE:'staging',PZD_STAGING_TOURNAMENT_ENABLED:'true',PZD_STAGING_ROTATION_SCHEMA_BRIDGE_ENABLED:'true',PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED:undefined,PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED:undefined,PZD_STAGING_DATABASE_URL:urlFor('pzd_staging')};
+    const previous=Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
+    function setEnv(values:Record<string,string|undefined>){for(const [key,value] of Object.entries(values)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+    try{
+      await admin.query('CREATE DATABASE pzd_staging');
+      created=true;
+      pool=new pg.Pool({connectionString:urlFor('pzd_staging')});
+      await applyMigrations(pool,files.slice(0,-1));
+      setEnv(env);
+      await assertStagingCelestialMigrationReady(pool);
+      await assert.rejects(assertMigrationStartupReady(pool));
+      for(const override of [{NODE_ENV:'production'},{PZD_RUNTIME_PROFILE:'production'},{PZD_STAGING_TOURNAMENT_ENABLED:'false'},{PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED:'true'},{PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED:'true'},{PZD_STAGING_DATABASE_URL:'postgresql://remote.example/pzd_staging'},{PZD_STAGING_DATABASE_URL:'postgresql://localhost/other'}]){
+        setEnv({...env,...override});
+        await assert.rejects(assertStagingCelestialMigrationReady(pool),/Rotation bridge requires/);
+      }
+      setEnv(env);
+      const probe=await pool.connect();
+      try{
+        await probe.query('BEGIN');
+        await probe.query('CREATE TABLE public.tournament_rotatable_evidence_certificate (unused integer)');
+        await assert.rejects(assertStagingCelestialMigrationReady(probe));
+      }finally{try{await probe.query('ROLLBACK');}finally{probe.release();}}
+      await applyMigrations(pool,files);
+      await assertStagingCelestialMigrationReady(pool);
+      process.env.PZD_STAGING_ROTATION_SCHEMA_BRIDGE_ENABLED='false';
+      await assertStagingCelestialMigrationReady(pool);
+      await assertMigrationStartupReady(pool);
+      console.log('PZD66_ROTATION_ENV_BRIDGE '+JSON.stringify({predecessor:'accepted',strictPredecessor:'denied',invalidEnvironments:'denied',partial:'denied',current:'accepted',canonicalWrappers:'exact'}));
+    }finally{
+      setEnv(previous);
+      if(pool)await pool.end();
+      if(created)await admin.query('DROP DATABASE pzd_staging');
+      await admin.end();
+    }
+  });
+
   it('prepares a future whole UTC week atomically, refuses mixed or incomplete cutover, and preserves plans on retry', async () => {
     await recreate(CELESTIAL);
     const pool = new pg.Pool({connectionString:urlFor(CELESTIAL)});
