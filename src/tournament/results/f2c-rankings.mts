@@ -864,9 +864,14 @@ export class F2CRankingService {
     for (let offset=0;offset<completed.length;offset+=1000) {
       const batch = completed.slice(offset,offset+1000);
       const results = await readVerifiedCertificateBatchCandidate(client,batch.map(c=>c.seriesId),this.#key);
+      // A missing or invalid certificate must never produce a plausible but
+      // incomplete provisional board. No per-row strict fallback.
+      const expected = new Set(batch.map(c=>c.seriesId));
+      if (results.length!==expected.size) throw new SettlementClosed('AUTHORIZATION_FAILED');
       for (const result of results) {
         const claim = byId.get(result.seriesId);
-        if (!claim || claim.playerId!==result.playerId || claim.originalUtcDate!==result.originalUtcDate) continue;
+        if (!expected.delete(result.seriesId) || !claim || claim.playerId!==result.playerId || claim.originalUtcDate!==result.originalUtcDate)
+          throw new SettlementClosed('AUTHORIZATION_FAILED');
         const key = `${claim.playerId}|${claim.originalUtcDate}`;
         if (seen.has(key)) throw new SettlementClosed('DUPLICATE_DAILY_CREDIT');
         seen.add(key);
