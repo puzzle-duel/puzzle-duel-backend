@@ -830,6 +830,46 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       } finally {
         try { await reader.query('ROLLBACK'); } finally { reader.release(); }
       }
+      // F4c: exercise real SQL digest against each evidence relation.
+      // Superuser-only fault injection in the fresh disposable DB, never
+      // committed. Disable triggers transaction-locally for immutable rows,
+      // then rollback both DDL and DML. No production bypass is introduced.
+      const faultDb=await env.pool.connect();
+      const matrix=[
+        ['claim','tournament_daily_claim','started_at_ms=started_at_ms+1','series_id=$1::uuid',false],
+        ['fence','series_fence_state','score=score+1','series_key=$1',false],
+        ['binding','trusted_challenge_binding','challenge_id=challenge_id||\'tamper\'','series_key=$1 AND subgame_ordinal=1',false],
+        ['snapshot','authoritative_game_snapshot','score=score+1','series_key=$1 AND subgame_ordinal=1',false],
+        ['ledger','accepted_move_ledger','score_delta=score_delta+1','series_key=$1 AND subgame_ordinal=1',false],
+        ['journal','command_admission_journal',"outcome='rejected'","admission_id IN (SELECT admission_id FROM accepted_move_ledger WHERE series_key=$1 AND subgame_ordinal=1)",false],
+        ['completion','tournament_daily_series_completion','completed_at_ms=completed_at_ms+1','series_id=$1::uuid',false],
+        ['scores','tournament_verified_subgame_score','score=score+1','series_id=$1::uuid AND subgame_ordinal=1',false],
+        ['categories','tournament_daily_result_category','score=score+1',"series_id=$1::uuid AND category='ALL'",false],
+        ['badge','tournament_on_time_badge','awarded=NOT awarded','series_id=$1::uuid',false],
+        ['provenance','tournament_f2b_trusted_provenance',"provenance_seal=repeat('0',64)",'series_id=$1::uuid',false],
+        ['manifest','tournament_utc_daily_manifest',"manifest_text=manifest_text||' '","manifest_digest=(SELECT manifest_digest FROM tournament_daily_claim WHERE series_id=$1::uuid)",true],
+        ['plan','tournament_celestial_row_plan',"row_payload=set_byte(row_payload,0,(get_byte(row_payload,0)+1)%256)","manifest_digest=(SELECT manifest_digest FROM tournament_daily_claim WHERE series_id=$1::uuid) AND subgame_ordinal=1",true],
+      ] as const;
+      const checked:string[]=[];
+      try{
+        const identity=await faultDb.query<{name:string}>('SELECT current_database() AS name');
+        assert.match(identity.rows[0]!.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
+        for(const [label,table,set,where,shared] of matrix){
+          await faultDb.query('BEGIN');
+          try{
+            await faultDb.query('ALTER TABLE public.'+table+' DISABLE TRIGGER USER');
+            const changed=await faultDb.query('UPDATE public.'+table+' SET '+set+' WHERE '+where,[first.result.seriesId]);
+            assert.ok((changed.rowCount??0)>0,label+' mutation must affect rows');
+            const verdict=await verifyPrototypeCertificates(faultDb,certificateKey,certificates);
+            assert.equal(verdict.get(first.result.seriesId),false,label);
+            assert.equal(verdict.get(historical.result.seriesId),!shared,label+' isolation');
+            checked.push(label);
+          }finally{await faultDb.query('ROLLBACK');}
+          assert.equal(await verifyPrototypeCertificate(faultDb,first.result.seriesId,certificateKey,first),true,label+' rollback');
+        }
+      }finally{faultDb.release();}
+      assert.equal(checked.length,matrix.length);
+      console.log('PZD66_EVIDENCE_TAMPER_MATRIX '+JSON.stringify({checked,denied:checked.length,rollback:'verified',sharedManifest:'both denied'}));
       // Actual concurrent reader/write snapshot isolation, on disposable PG.
       // Temporarily alter one mutable ledger field in a separate transaction.
       // The already-open reader must retain its old coherent view; a newly
