@@ -2,6 +2,7 @@
  * PostgreSQL 18 evidence encoding v2; a major/encoding change requires re-certification.
  * Issue only after strict replay in the same repeatable-read snapshot. */
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { CertificateKeyPolicy, type CertificateKeyConfig } from './certificate-key-policy.mts';
 import type pg from 'pg';
 import { authorizePublishedSeries } from './f2b-publication.mts';
 import { evaluateLeaderboardReadEligibility, type LeaderboardReadEligibility } from './f2a-publication-schema.mts';
@@ -235,3 +236,80 @@ export async function readVerifiedCertificateBatchCandidate(client: pg.PoolClien
   return valid.filter(c=>digests.get(c.result.seriesId)===c.evidence).map(c=>c.result);
 }
 
+
+/** Dormant v3 rotation candidate. Explicit key selection, no fallback to
+ * prototype or another epoch. Existing v2 certificates remain untouched. */
+function rotationPayload(evidence:string,result:Eligible):string{
+  return JSON.stringify(['pzd-verified-evidence-certificate',3,evidence,
+    result.seriesId,result.playerId,result.originalUtcDate,result.revision,
+    result.easy,result.medium,result.hard,result.all,result.onTimeAwarded]);
+}
+
+/** Offline re-certification only. Never accept a caller-provided result/digest.
+ * Capture independent validated key material before the first await. */
+export async function persistRotatedCertificateCandidate(pool:pg.Pool,seriesId:string,
+  provenanceKey:string,config:readonly CertificateKeyConfig[]):Promise<'inserted'|'duplicate'|'rejected'>{
+  const snapshot=config.map(k=>({...k}));
+  const policy=new CertificateKeyPolicy(snapshot,provenanceKey);
+  const keyId=policy.activeKeyId;
+  const secret=Buffer.from(snapshot.find(k=>k.id===keyId)!.secretHex!,'hex');
+  const client=await pool.connect();
+  let destroy=false;
+  try{
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    await lockWeeklySettlement(client);
+    await lockSeriesForTransaction(client,seriesId);
+    const result=await evaluateLeaderboardReadEligibility(client,seriesId,{provenanceKey});
+    const evidence=result.authorized?await verifiedEvidenceDigest(client,seriesId):null;
+    if(!result.authorized||!evidence){await client.query('ROLLBACK');return 'rejected';}
+    const signature=createHmac('sha256',secret).update(JSON.stringify([
+      'pzd-certificate-key-policy-v1',keyId,rotationPayload(evidence,result)
+    ]),'utf8').digest('hex');
+    const params=[seriesId,result.revision,keyId,evidence,JSON.stringify(result),signature];
+    const inserted=await client.query(`
+      INSERT INTO public.tournament_rotatable_evidence_certificate
+        (series_id,revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal)
+      VALUES ($1,$2,3,$3,$4,$5::jsonb,$6)
+      ON CONFLICT (series_id,key_id) DO NOTHING
+    `,params);
+    if(inserted.rowCount===1){await client.query('COMMIT');return 'inserted';}
+    const existing=await client.query(`
+      SELECT 1 FROM public.tournament_rotatable_evidence_certificate
+      WHERE series_id=$1 AND revision=$2 AND certificate_version=3 AND key_id=$3
+        AND evidence_digest=$4 AND result_json=$5::jsonb AND certificate_seal=$6
+    `,params);
+    if(existing.rowCount!==1){await client.query('ROLLBACK');return 'rejected';}
+    await client.query('COMMIT');return 'duplicate';
+  }catch(err){
+    try{await client.query('ROLLBACK');}catch{destroy=true;}
+    throw err;
+  }finally{secret.fill(0);client.release(destroy);}
+}
+
+/** Read exactly one explicitly selected epoch in the caller's coherent
+ * snapshot. A revoked/unknown key or absent row never falls back. */
+export async function readRotatedCertificateBatchCandidate(client:pg.PoolClient,
+  seriesIds:readonly string[],policy:CertificateKeyPolicy,keyId:string):Promise<Eligible[]>{
+  if(seriesIds.length>1000||new Set(seriesIds).size!==seriesIds.length)throw new Error('CERTIFICATE_BATCH_INVALID');
+  if(!seriesIds.length||!policy.canVerifyWith(keyId))return [];
+  const isolation=await client.query("SELECT current_setting('transaction_isolation') AS isolation, current_setting('transaction_read_only') AS read_only");
+  if(isolation.rows[0]?.isolation!=='repeatable read'||isolation.rows[0]?.read_only!=='on')throw new Error('CERTIFICATE_SNAPSHOT_REQUIRED');
+  const rows=await client.query(`
+    SELECT series_id::text,revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal
+    FROM public.tournament_rotatable_evidence_certificate
+    WHERE series_id=ANY($1::uuid[]) AND key_id=$2
+  `,[seriesIds,keyId]);
+  const requested=new Set(seriesIds);
+  const seen=new Set<string>();
+  const valid:Certificate[]=[];
+  for(const row of rows.rows){
+    if(typeof row.series_id!=='string'||!requested.has(row.series_id)||seen.has(row.series_id))throw new Error('CERTIFICATE_BATCH_INVALID');
+    seen.add(row.series_id);
+    if(row.certificate_version!==3||row.key_id!==keyId)continue;
+    // Reuse the exact v2 result shape decoder; v3 envelope checked above.
+    const cert=decodeStoredCertificate({...row,certificate_version:2,key_id:'prototype-v1'});
+    if(cert&&policy.verify(keyId,rotationPayload(cert.evidence,cert.result),cert.seal))valid.push(cert);
+  }
+  const digests=await verifiedEvidenceDigests(client,valid.map(c=>c.result.seriesId));
+  return valid.filter(c=>digests.get(c.result.seriesId)===c.evidence).map(c=>c.result);
+}
