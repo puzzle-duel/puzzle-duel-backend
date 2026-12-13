@@ -151,3 +151,7 @@ Legacy fixture remediation: initial CI failed on candidate weekly read (line 114
 ### F2C legacy fixture CI remediation — closed FINAL week
 
 Run [49156978468](https://github.com/puzzle-duel/puzzle-duel-backend/actions/runs/49156978468), stage-e-pg: genuine legacy fixture failed with PostgreSQL `F2C_PERIOD_CLOSED` during Dynamic Fun claim insertion; the fixture selected visible week [4], which the existing F2-C settlement test intentionally FINAL-izes. This is a correct immutable-FINAL trigger rejection, not a permission to weaken period guards. Place v3 into unfinalized `currentWeek` and Dynamic Fun into unfinalized visible week [5], assert both settlement counts zero before seeding; retain epoch separation, all 8 daily + 8 weekly strict-versus-candidate comparisons, and unchanged FINAL enforcement. CI pending. No production changes, deployment, merge or activation.
+
+### Scalability & load benchmark — bounded CI ladder
+
+28fe1e2: genuine legacy fixture 4/4 PASS; PG job 151221716107 confirms 8 daily and 8 weekly comparisons without certificates. Added isolated HTTP replay load ladder (2/4/8 independently completed players, real durable publications and rotated certificates), daily/weekly ALL exact parity, 3 sequential samples per path and 4 concurrent candidate reads per board, p50/p95/p99 and burst duration markers. Small CI ladder is a smoke benchmark, not high-cardinality or Oracle capacity evidence; larger dataset and sustained load remain open. No production changes or activation. CI pending.

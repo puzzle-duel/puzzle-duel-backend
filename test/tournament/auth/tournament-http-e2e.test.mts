@@ -397,6 +397,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       const initialCheckpoint = await projectionLedger.projectionCheckpoint(players[0]!.seriesId, players[0]!.playerId, 1);
       assert.deepEqual(initialCheckpoint, { count: 0, last: null });
       const scores:number[]=[];
+      const loadMoves: {ordinal:number;move:{offerIndex:0|1|2;tap:{row:number;column:number}}}[]=[];
       let acceptedMoves=0;
       let totalRows=0;
       for(let ordinal=1;ordinal<=6;ordinal++){
@@ -429,6 +430,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           }
           assert.ok(chosen && best && best.result.kind==='applied','at least one safe move');
           const move=chosen;
+          if(scenario==='historical') loadMoves.push({ordinal,move});
           const before=boards;
           const bodies=boards.map(view=>({commandType:'move',
             idempotencyKey:'celestial-'+ordinal+'-'+state.board.turnsUsed,
@@ -1226,6 +1228,69 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         .readWeekly({weekStart,category:'ALL',pageSize:10});
       assert.deepEqual(fastDenied,{ok:false,reason:'INCOMPLETE_SNAPSHOT'});
       console.log('PZD66_CERTIFIED_RANKING_CANDIDATE '+JSON.stringify(timing));
+      // Bounded CI load ladder on the real HTTP/ledger/publication path.
+      // All extra players independently replay the shared daily move plan.
+      // Measure the rotation-aware candidate, not the prototype signer.
+      const loadPlayers=[...players];
+      const loadRanks=new F2CRankingService(env.pool,{provenanceKey:certificateKey,
+        testOnlyCertifiedProvisionalCandidate:true,testOnlyRotation:{config:rotatedConfig,keyId:newKey.id}});
+      const addLoadPlayer=async(index:number)=>{
+        const player=await claim(await open('celestial-load-'+index));
+        for(let ordinal=1;ordinal<=6;ordinal++){
+          let view=await read(player);
+          assert.equal(view.ordinal,ordinal);
+          let turn=0;
+          for(const step of loadMoves.filter(m=>m.ordinal===ordinal)){
+            await command(player,{commandType:'move',idempotencyKey:'load-'+ordinal+'-'+turn++,
+              move:{offerIndex:step.move.offerIndex,tap:[step.move.tap.row,step.move.tap.column],
+                expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}});
+            view=await read(player);
+          }
+          if(ordinal<6) await command(player,{commandType:'advance',idempotencyKey:'load-advance-'+ordinal});
+          else assert.equal(view.resultsPublished,true);
+        }
+        assert.equal(await persistRotatedCertificateCandidate(env.pool,player.seriesId,certificateKey,rotatedConfig),'inserted');
+        return player;
+      };
+      for(const target of [2,4,8]){
+        while(loadPlayers.length<target){
+          const index=loadPlayers.length;
+          loadPlayers.push(await addLoadPlayer(index));
+        }
+        const counts=await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion');
+        assert.equal(counts.rows[0].n,target);
+        for(const board of ['daily','weekly'] as const){
+          const readLoad=(service:F2CRankingService)=>board==='daily'
+            ?service.readDaily({date:env.today,category:'ALL',pageSize:50})
+            :service.readWeekly({weekStart,category:'ALL',pageSize:50});
+          const expected=await readLoad(strictRanks);
+          assert.ok(expected.ok);
+          assert.equal(expected.rows.length,target);
+          assert.deepEqual(new Set(expected.rows.map(row=>row.playerId)),new Set(loadPlayers.map(p=>p.playerId)));
+          assert.ok(expected.rows.every(row=>row.rank===1 && row.score===total));
+          assert.deepEqual(await readLoad(loadRanks),expected);
+          const strictSamples:number[]=[],candidateSamples:number[]=[],concurrentSamples:number[]=[];
+          for(let sample=0;sample<3;sample++){
+            let started=performance.now();
+            assert.deepEqual(await readLoad(strictRanks),expected);
+            strictSamples.push(performance.now()-started);
+            started=performance.now();
+            assert.deepEqual(await readLoad(loadRanks),expected);
+            candidateSamples.push(performance.now()-started);
+          }
+          const burstStart=performance.now();
+          await Promise.all(Array.from({length:4},async()=>{
+            const started=performance.now();
+            assert.deepEqual(await readLoad(loadRanks),expected);
+            concurrentSamples.push(performance.now()-started);
+          }));
+          console.log('PZD66_LOAD_LADDER '+JSON.stringify({players:target,board,
+            strict:summarize(strictSamples),candidate:summarize(candidateSamples),
+            concurrentCandidate:summarize(concurrentSamples),concurrency:4,
+            burstMs:Math.round(performance.now()-burstStart),parity:'exact',epoch:newKey.id}));
+        }
+      }
+
 
       for (const player of players) {
         const snapshot = await loadPersonalRecordsSnapshot(env.pool,player.playerId);
