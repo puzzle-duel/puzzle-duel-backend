@@ -318,6 +318,57 @@ export async function assertStagingCelestialMigrationReady(pool: Queryable): Pro
     REQUIRED_SECURITY_TRIGGERS.filter(name=>name!=='trg_pzd_celestial_row_plan_immutable'));
 }
 
+/** PZD-66 candidate 14 -> 15 migration bridge. Not connected to staging
+ * startup yet. Caller must explicitly supply the proposed 0016 manifest.
+ * Predecessor acceptance is only for a dormant certificate feature; existing
+ * Celestial activation is independent and must not be disabled by this bridge. */
+export async function assertCertificateMigrationCandidateReady(
+  pool: Queryable, files: MigrationFile[], allowDormantPredecessor: boolean,
+): Promise<'predecessor' | 'current'> {
+  const id = '0016_verified_evidence_certificate';
+  if (files.length!==15 || files.at(-1)?.id!==id ||
+      files.at(-2)?.id!=='0015_celestial_row_plan' ||
+      files.at(-1)?.requires.length!==1 || files.at(-1)?.requires[0]!=='0015_celestial_row_plan') {
+    throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Unexpected certificate migration manifest');
+  }
+  const history=await readHistoryStrict(pool);
+  if (!history.has(id) && allowDormantPredecessor) {
+    await assertMigrationReadyWithTriggers(pool,files.slice(0,-1),REQUIRED_SECURITY_TRIGGERS);
+    const objects=await pool.query(`SELECT to_regclass('public.tournament_verified_evidence_certificate') AS cert,
+      to_regprocedure('public.pzd_reject_verified_evidence_certificate_mutation()') AS fn`);
+    if(objects.rows.length!==1 || objects.rows[0]?.cert!==null || objects.rows[0]?.fn!==null)
+      throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Partial certificate migration');
+    return 'predecessor';
+  }
+  await assertMigrationReadyWithTriggers(pool,files,REQUIRED_SECURITY_TRIGGERS);
+  const security=await pool.query(`
+    SELECT
+      EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+        WHERE t.tgrelid='public.tournament_verified_evidence_certificate'::regclass
+          AND t.tgname='trg_pzd_verified_evidence_certificate_immutable'
+          AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgtype=58
+          AND p.oid='public.pzd_reject_verified_evidence_certificate_mutation()'::regprocedure
+          AND NOT p.prosecdef AND 'search_path=pg_catalog'=ANY(p.proconfig)
+          AND p.proowner='pzd_migration_owner'::regrole) AS trigger_ok,
+      ((SELECT relowner FROM pg_class WHERE oid='public.tournament_verified_evidence_certificate'::regclass)='pzd_migration_owner'::regrole
+        AND has_table_privilege('pzd_app_runtime','public.tournament_verified_evidence_certificate','SELECT')
+        AND has_table_privilege('pzd_app_runtime','public.tournament_verified_evidence_certificate','INSERT')
+        AND has_table_privilege('pzd_settlement_worker','public.tournament_verified_evidence_certificate','SELECT')
+        AND NOT has_table_privilege('pzd_app_runtime','public.tournament_verified_evidence_certificate','UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        AND NOT has_table_privilege('pzd_settlement_worker','public.tournament_verified_evidence_certificate','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        AND NOT has_table_privilege('pzd_leaderboard_reader','public.tournament_verified_evidence_certificate','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        AND NOT has_table_privilege('pzd_audit_admin','public.tournament_verified_evidence_certificate','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+        AND NOT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl
+          WHERE c.oid='public.tournament_verified_evidence_certificate'::regclass AND acl.grantee=0)
+      ) AS privileges_ok
+  `);
+  if(security.rows.length!==1 || security.rows[0]?.trigger_ok!==true)
+    throw new MigrationRefusal('SECURITY_TRIGGER_DISABLED','Certificate immutability trigger invalid');
+  if(security.rows[0]?.privileges_ok!==true)
+    throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Certificate privileges invalid');
+  return 'current';
+}
+
 async function assertPostgres18(pool: Queryable): Promise<void> {
   const result = await pool.query('SHOW server_version_num');
   const version = Number(result.rows[0]?.server_version_num);
