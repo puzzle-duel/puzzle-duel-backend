@@ -23,6 +23,7 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type pg from 'pg';
+import { CertificateKeyPolicy, type CertificateKeyConfig } from './certificate-key-policy.mts';
 import { timeAsync } from '../../diagnostics/request-performance.mts';
 import {
   DYNAMIC_FUN_RANKED_RULES,
@@ -940,6 +941,7 @@ export class F2BPublicationService {
   readonly #enableUtcDailyManifests: boolean;
   readonly #hooks: F2BHooks;
   readonly testOnlyAtomicCertificateCandidate: boolean;
+  readonly #rotation: Readonly<{keyId:string;secret:Buffer}> | null;
 
   constructor(
     pool: pg.Pool,
@@ -949,6 +951,7 @@ export class F2BPublicationService {
       readonly enableUtcDailyManifests?: boolean;
       readonly hooks?: F2BHooks;
       readonly testOnlyAtomicCertificateCandidate?: boolean;
+      readonly testOnlyRotation?: readonly CertificateKeyConfig[];
     },
   ) {
     if (
@@ -963,6 +966,13 @@ export class F2BPublicationService {
     this.#enableUtcDailyManifests = options.enableUtcDailyManifests === true;
     this.#hooks = options.hooks ?? {};
     this.testOnlyAtomicCertificateCandidate = options.testOnlyAtomicCertificateCandidate === true;
+    this.#rotation=null;
+    if(options.testOnlyRotation){
+      if(!this.testOnlyAtomicCertificateCandidate)throw new Error('CERTIFICATE_ROTATION_CONFIG_INVALID');
+      const config=options.testOnlyRotation.map(k=>({...k}));
+      const policy=new CertificateKeyPolicy(config,this.#key);
+      this.#rotation=Object.freeze({keyId:policy.activeKeyId,secret:Buffer.from(config.find(k=>k.id===policy.activeKeyId)!.secretHex!,'hex')});
+    }
   }
 
   async migrate(): Promise<void> {
@@ -1296,7 +1306,7 @@ export class F2BPublicationService {
       // Closure captures the private replay result, same client and transaction.
       // Never return it in the public F2B result or accept client authority.
       registerCertificateFinalizer(async () => {
-        await persistFreshPublicationCertificateCandidate(client,transactionId,proof.h1AdmissionId,verified,seal,this.#key);
+        await persistFreshPublicationCertificateCandidate(client,transactionId,proof.h1AdmissionId,verified,seal,this.#key,this.#rotation);
       });
     }
     return { outcome: 'published', ...bodyFromProof(proof, input.commandIdempotencyKey, seal) };
@@ -1312,6 +1322,7 @@ export class F2BPublicationService {
 async function persistFreshPublicationCertificateCandidate(
   client: pg.PoolClient, transactionId: string, h1AdmissionId: string,
   result: Extract<LeaderboardReadEligibility,{authorized:true}>, publicationSeal: string, key: string,
+  rotation:Readonly<{keyId:string;secret:Buffer}> | null,
 ): Promise<void> {
   const guard = await client.query(`
     SELECT pg_current_xact_id()::text AS xid,
@@ -1332,6 +1343,21 @@ async function persistFreshPublicationCertificateCandidate(
   const { verifiedEvidenceDigest } = await import('./verified-evidence-certificate.mts');
   const evidence = await verifiedEvidenceDigest(client,result.seriesId);
   if (!evidence) throw new Error('CERTIFICATE_EVIDENCE_MISSING');
+  if(rotation){
+    const payload=JSON.stringify(['pzd-verified-evidence-certificate',3,evidence,
+      result.seriesId,result.playerId,result.originalUtcDate,result.revision,
+      result.easy,result.medium,result.hard,result.all,result.onTimeAwarded]);
+    const signature=createHmac('sha256',rotation.secret).update(JSON.stringify([
+      'pzd-certificate-key-policy-v1',rotation.keyId,payload
+    ]),'utf8').digest('hex');
+    const inserted=await client.query(`
+      INSERT INTO public.tournament_rotatable_evidence_certificate
+        (series_id,revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal)
+      VALUES ($1,$2,3,$3,$4,$5::jsonb,$6)
+    `,[result.seriesId,result.revision,rotation.keyId,evidence,JSON.stringify(result),signature]);
+    if(inserted.rowCount!==1)throw new Error('CERTIFICATE_INSERT_FAILED');
+    return;
+  }
   const inserted=await client.query(`
     INSERT INTO public.tournament_verified_evidence_certificate
       (series_id,revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal)
