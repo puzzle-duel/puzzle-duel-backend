@@ -121,3 +121,7 @@ fa74315 4/4 CI PASS (49138608480), atomic v3 H1 twice verified, two v3 rows/zero
 ## F4d.3b.1 — checksum-pinned staging wrapper candidate
 
 d1ca72e 4/4 CI PASS (49142547543); rotation startup guard, rotated ranking and atomic v3 issuance verified twice. Prepared proposed 0017 staging wrapper and read-only verify twin outside runner discovery. Wrapper checks exact 15-row predecessor history, PostgreSQL 18/staging primary/migration owner, canonical transaction advisory lock, prototype security before DDL, exact proposed bytes and SHA-256 c3e89b85f20b77aa572c68158746acf4a3e3ee570c9465356a56bbc995bc1761, canonical history insert and rotation security. Verify twin checks exact 16-row history and both relation security guards. Added disposable PostgreSQL rollback test using only an adapted database-name guard, checks wrong role, actual owner execution, twin verification, byte equality and rollback. CI pending. Canonical promotion and staging environment bridge/runner discovery changes remain separate to avoid breaking existing exact-history regression tests. No live migration, activation, key provisioning, client/diagnostics changes, merge or deployment.
+
+## F4d.3b.2 — isolated rotation environment bridge candidate
+
+Wrapper CI 49144472284 verified twice: exact bytes, checksum, wrong role denied, owner accepted, verify and rollback passed. Added explicit staging-only rotation bridge flag with exclusive predecessor bridge checks and exact 15-to-16 guard. Canonical promotion and regression coverage remain pending; no runtime activation or live migration.

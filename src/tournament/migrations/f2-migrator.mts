@@ -294,6 +294,23 @@ export async function assertStagingCelestialMigrationReady(pool: Queryable, file
   const env = process.env;
   // The new schema bridge is independent of the already-active Celestial rules.
   // No certificate writer/reader activation is provided by this release.
+  if (env.PZD_STAGING_ROTATION_SCHEMA_BRIDGE_ENABLED === 'true') {
+    if (env.PZD_RUNTIME_PROFILE!=='staging' || env.PZD_STAGING_TOURNAMENT_ENABLED!=='true' ||
+        ['production','prod'].includes(env.NODE_ENV?.trim().toLowerCase()??'') ||
+        (env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED==='true' || env.PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED==='true')) {
+      throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Rotation bridge requires exclusive dormant staging transition');
+    }
+    const url=new URL(env.PZD_STAGING_DATABASE_URL??'');
+    if (!['postgres:','postgresql:'].includes(url.protocol) ||
+        !['127.0.0.1','localhost'].includes(url.hostname) || url.pathname!=='/pzd_staging') {
+      throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Rotation bridge requires local staging DSN');
+    }
+    const identity=await pool.query('SELECT current_database() AS db, pg_is_in_recovery() AS recovery');
+    if(identity.rows[0]?.db!=='pzd_staging'||identity.rows[0]?.recovery!==false)
+      throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Rotation bridge requires staging primary');
+    await assertRotationMigrationCandidateReady(pool,files,true);
+    return;
+  }
   if (env.PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED === 'true') {
     if (env.PZD_RUNTIME_PROFILE!=='staging' || env.PZD_STAGING_TOURNAMENT_ENABLED!=='true' ||
         ['production','prod'].includes(env.NODE_ENV?.trim().toLowerCase()??'') ||
