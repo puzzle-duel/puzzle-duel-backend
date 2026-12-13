@@ -1291,6 +1291,63 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         }
       }
 
+      // Opt-in extended run: real independent HTTP completions, no cloned seals.
+      // Keep mandatory PR regression bounded; dedicated CI job runs this ladder.
+      if(process.env.PZD66_EXTENDED_LOAD==='1'){
+        for(const target of [25,100]){
+          while(loadPlayers.length<target){
+            const start=loadPlayers.length;
+            const batch=await Promise.all(Array.from({length:Math.min(4,target-start)},(_,i)=>addLoadPlayer(start+i)));
+            loadPlayers.push(...batch);
+          }
+          const count=await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion');
+          assert.equal(count.rows[0].n,target);
+          for(const board of ['daily','weekly'] as const){
+            const readPage=(service:F2CRankingService,cursor?:string)=>board==='daily'
+              ?service.readDaily({date:env.today,category:'ALL',pageSize:50,cursor})
+              :service.readWeekly({weekStart,category:'ALL',pageSize:50,cursor});
+            const expectedPages:Awaited<ReturnType<typeof readPage>>[]=[];
+            const ids=new Set<string>();
+            let cursor:string|undefined;
+            do{
+              const page=await readPage(strictRanks,cursor);
+              assert.ok(page.ok);
+              expectedPages.push(page);
+              for(const row of page.rows){
+                assert.equal(row.rank,1);
+                assert.equal(row.score,scores.reduce((sum,score)=>sum+score,0));
+                assert.ok(!ids.has(row.playerId));
+                ids.add(row.playerId);
+              }
+              assert.deepEqual(await readPage(loadRanks,cursor),page);
+              cursor=page.nextCursor??undefined;
+            }while(cursor);
+            assert.deepEqual(ids,new Set(loadPlayers.map(p=>p.playerId)));
+            const samples:number[]=[];
+            const cpuStart=process.cpuUsage();
+            const rssStart=process.memoryUsage().rss;
+            let rssPeak=rssStart;
+            const started=performance.now();
+            const concurrency=target===25?5:10;
+            await Promise.all(Array.from({length:concurrency},async()=>{
+              do{
+                const before=performance.now();
+                assert.deepEqual(await readPage(loadRanks),expectedPages[0]);
+                samples.push(performance.now()-before);
+                rssPeak=Math.max(rssPeak,process.memoryUsage().rss);
+              }while(performance.now()-started<30000);
+            }));
+            const elapsedMs=performance.now()-started;
+            const cpu=process.cpuUsage(cpuStart);
+            console.log('PZD66_SUSTAINED_LOAD '+JSON.stringify({players:target,board,concurrency,
+              elapsedMs:Math.round(elapsedMs),requests:samples.length,requestsPerSecond:samples.length*1000/elapsedMs,
+              latency:summarize(samples),errors:0,parity:'exact',pages:expectedPages.length,
+              cpuUserMicros:cpu.user,cpuSystemMicros:cpu.system,rssStart,rssPeak,
+              pool:{total:env.pool.totalCount,idle:env.pool.idleCount,waiting:env.pool.waitingCount}}));
+          }
+        }
+      }
+
 
       for (const player of players) {
         const snapshot = await loadPersonalRecordsSnapshot(env.pool,player.playerId);
