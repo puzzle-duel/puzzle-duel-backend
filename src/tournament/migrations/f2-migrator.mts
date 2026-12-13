@@ -353,6 +353,7 @@ export async function assertCertificateMigrationCandidateReady(
       files.at(-1)?.requires.length!==1 || files.at(-1)?.requires[0]!=='0015_celestial_row_plan') {
     throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Unexpected certificate migration manifest');
   }
+  await assertPostgres18(pool);
   const history=await readHistoryStrict(pool);
   if (!history.has(id) && allowDormantPredecessor) {
     await assertMigrationReadyWithTriggers(pool,files.slice(0,-1),REQUIRED_SECURITY_TRIGGERS);
