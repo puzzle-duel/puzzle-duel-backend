@@ -30,7 +30,7 @@ import {
 } from '../../../src/tournament/adjudication/index.mts';
 import { AtomicDeviceHandoffUnitOfWork } from '../../../src/tournament/adjudication/atomic-device-handoff.mts';
 import type { SessionAuthorizationGateway } from '../../../src/tournament/auth/session-authorization-gateway.mts';
-import { applyMigrations, loadMigrationFiles, parseMigration, assertMigrationStartupReady, MigrationRefusal } from '../../../src/tournament/migrations/f2-migrator.mts';
+import { applyMigrations, loadMigrationFiles, parseMigration, assertMigrationStartupReady, assertCertificateMigrationCandidateReady, MigrationRefusal } from '../../../src/tournament/migrations/f2-migrator.mts';
 import { publishCelestialManifest } from '../../../src/tournament/uat/celestial-manifest-store.mts';
 import { loadBoundCelestialEngine } from '../../../src/tournament/adjudication/celestial-plan-binding.mts';
 import { replayRanked, applyRankedMove, parseRankedInitial, rankedHash } from '../../../src/tournament/ruleset/ranked-ruleset.mts';
@@ -181,11 +181,33 @@ async function boot(celestial = false) {
     const next=[...canonical,migration];
     await assertMigrationStartupReady(pool,canonical);
     await assert.rejects(assertMigrationStartupReady(pool,next),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_DEPENDENCY_MISSING');
+    assert.equal(await assertCertificateMigrationCandidateReady(pool,next,true),'predecessor');
+    await assert.rejects(assertCertificateMigrationCandidateReady(pool,next,false),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_DEPENDENCY_MISSING');
+    const schemaProbe=await pool.connect();
+    try{
+      await schemaProbe.query('BEGIN');
+      await schemaProbe.query('CREATE TABLE public.tournament_verified_evidence_certificate (unused integer)');
+      await assert.rejects(assertCertificateMigrationCandidateReady(schemaProbe,next,true),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_SCHEMA_INCOMPATIBLE');
+    }finally{try{await schemaProbe.query('ROLLBACK');}finally{schemaProbe.release();}}
     const applied=await applyMigrations(pool,next);
     assert.deepEqual(applied.applied,[migration.id]);
     assert.equal(applied.skipped.length,canonical.length);
     assert.deepEqual((await applyMigrations(pool,next)).applied,[]);
     await assertMigrationStartupReady(pool,next);
+    assert.equal(await assertCertificateMigrationCandidateReady(pool,next,true),'current');
+    assert.equal(await assertCertificateMigrationCandidateReady(pool,next,false),'current');
+    const securityProbe=await pool.connect();
+    try{
+      await securityProbe.query('BEGIN');
+      await securityProbe.query('ALTER TABLE public.tournament_verified_evidence_certificate DISABLE TRIGGER trg_pzd_verified_evidence_certificate_immutable');
+      await assert.rejects(assertCertificateMigrationCandidateReady(securityProbe,next,true),err=>err instanceof MigrationRefusal&&err.refusal==='SECURITY_TRIGGER_DISABLED');
+      await securityProbe.query('ROLLBACK');
+      await securityProbe.query('BEGIN');
+      await securityProbe.query('GRANT UPDATE ON public.tournament_verified_evidence_certificate TO pzd_app_runtime');
+      await assert.rejects(assertCertificateMigrationCandidateReady(securityProbe,next,true),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_SCHEMA_INCOMPATIBLE');
+    }finally{try{await securityProbe.query('ROLLBACK');}finally{securityProbe.release();}}
+    assert.equal(await assertCertificateMigrationCandidateReady(pool,next,false),'current');
+    console.log('PZD66_CERTIFICATE_SCHEMA_BRIDGE '+JSON.stringify({predecessor:'accepted dormant only',current:'accepted',partial:'refused',disabledTrigger:'refused',excessPrivilege:'refused'}));
     await assert.rejects(assertMigrationStartupReady(pool,canonical),err=>err instanceof MigrationRefusal&&err.refusal==='MIGRATION_VERSION_AHEAD');
     const trigger=await pool.query("SELECT tgenabled::text AS enabled FROM pg_trigger WHERE tgrelid='public.tournament_verified_evidence_certificate'::regclass AND tgname='trg_pzd_verified_evidence_certificate_immutable' AND NOT tgisinternal");
     assert.equal(trigger.rowCount,1);
