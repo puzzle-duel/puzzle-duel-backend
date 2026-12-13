@@ -859,6 +859,7 @@ export class F2CRankingService {
   async #authorizeCertifiedCandidate(client: pg.PoolClient, claims: readonly {seriesId:string;playerId:string;originalUtcDate:string;status:string}[]): Promise<AuthorizedDaily[]> {
     const completed = claims.filter(c=>c.status==='COMPLETED');
     if (!completed.length) return [];
+    if(new Set(completed.map(c=>c.seriesId)).size!==completed.length) throw new SettlementClosed('AUTHORIZATION_FAILED');
     // Route only from durable owned bindings, never from certificate presence
     // or a client header. A missing Celestial certificate cannot select replay.
     const routes=await client.query(
