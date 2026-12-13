@@ -1123,25 +1123,28 @@ describe('PZD-66 genuine legacy ranking parity', () => {
   it('ranks replay-derived v3 and Dynamic Fun publications without certificates', async () => {
     const week=visibleWeekStarts(await dbNow())[5]!;
     const dates=weekDates(week);
+    const dynamicWeek=visibleWeekStarts(await dbNow())[4]!;
+    const dynamicDate=weekDates(dynamicWeek)[0]!;
     const legacy=await publishCompleted(dates[0]!);
-    const dynamic=await seedDynamicFun(dates[1]!);
+    const dynamic=await seedDynamicFun(dynamicDate);
     const published=await publisher.publish({seriesId:dynamic.seriesId,playerId:dynamic.playerId,writerGeneration:1,commandIdempotencyKey:'legacy-dynamic-h1',event:'h1_terminal_move'});
     assert.equal(published.outcome,'published',JSON.stringify(published));
     assert.ok(dynamic.played.reduce((n,g)=>n+g.moves,0)>6);
     const candidate=new F2CRankingService(pool,{provenanceKey:KEY,testOnlyCertifiedProvisionalCandidate:true});
     for(const category of ['EASY','MEDIUM','HARD','ALL'] as const){
-      for(const [date,player] of [[dates[0]!,legacy.playerId],[dates[1]!,dynamic.playerId]] as const){
+      for(const [date,player] of [[dates[0]!,legacy.playerId],[dynamicDate,dynamic.playerId]] as const){
         const args={date,category,pageSize:50};
         const baseline=rowsOf(await rankings.readDaily(args));
         assert.ok(baseline.some(row=>row.playerId===player));
         assert.deepEqual(rowsOf(await candidate.readDaily(args)),baseline);
       }
-      const args={weekStart:week,category,pageSize:50};
-      const baseline=rowsOf(await rankings.readWeekly(args));
-      assert.ok(baseline.some(row=>row.playerId===legacy.playerId));
-      assert.ok(baseline.some(row=>row.playerId===dynamic.playerId));
-      assert.deepEqual(rowsOf(await candidate.readWeekly(args)),baseline);
+      for(const [weekStart,player] of [[week,legacy.playerId],[dynamicWeek,dynamic.playerId]] as const){
+        const args={weekStart,category,pageSize:50};
+        const baseline=rowsOf(await rankings.readWeekly(args));
+        assert.ok(baseline.some(row=>row.playerId===player));
+        assert.deepEqual(rowsOf(await candidate.readWeekly(args)),baseline);
+      }
     }
-    console.log('PZD66_GENUINE_LEGACY_FIXTURE '+JSON.stringify({v3:'replayed',dynamicFun:'replayed',dailyBoards:8,weeklyBoards:4,certificateSchema:'absent'}));
+    console.log('PZD66_GENUINE_LEGACY_FIXTURE '+JSON.stringify({v3:'replayed',dynamicFun:'replayed',dailyBoards:8,weeklyBoards:8,certificateSchema:'absent'}));
   });
 });

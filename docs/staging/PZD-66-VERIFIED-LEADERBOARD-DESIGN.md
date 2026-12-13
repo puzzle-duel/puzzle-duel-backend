@@ -145,3 +145,5 @@ Added isolated PostgreSQL regression for actual environment entry point, exact c
 ### Genuine legacy fixture gate
 
 65f6ad7: 4/4 PASS; actual rotation environment bridge log in job 151206764526. Added replay-derived v3 and multi-move Dynamic Fun legacy publications to ranking PG suite; compare eight daily and four weekly boards against strict baseline without certificate schema. Synthetic historical fixture, not production data. CI pending.
+
+Legacy fixture remediation: initial CI failed on candidate weekly read (line 1143) because v3 and Dynamic Fun shared a competition week. Separate homogeneous weeks; compare eight daily and eight weekly boards. Preserve mixed-epoch refusal. CI pending.
