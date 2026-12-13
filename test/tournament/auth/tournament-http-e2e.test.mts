@@ -426,8 +426,10 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             },observeTransactionError:err=>{sqlState=(err as {code?:string})?.code;}});
             const conflicted=sendFinal(0);
             try{
-              await Promise.race([locked,conflicted.then(async response=>{
-                throw new Error('H1 returned before contention barrier: '+response.status+' '+await response.text());
+              await Promise.race([locked,conflicted.then(response=>{
+                // This race branch also runs after the barrier wins; never consume
+                 // the response owned by the subsequent recovery assertions.
+                 throw new Error('H1 returned before contention barrier: '+response.status);
               }),new Promise<never>((_,reject)=>{
                 const timer=setTimeout(()=>reject(new Error('H1 contention barrier timeout')),15000);
                 timer.unref();
