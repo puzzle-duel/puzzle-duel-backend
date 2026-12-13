@@ -254,6 +254,10 @@ export async function assertMigrationStartupReady(
   pool: Queryable,
   files = loadMigrationFiles(),
 ): Promise<void> {
+  if (files.some(file=>file.id==='0016_verified_evidence_certificate')) {
+    await assertCertificateMigrationCandidateReady(pool,files,false);
+    return;
+  }
   await assertMigrationReadyWithTriggers(pool, files, REQUIRED_SECURITY_TRIGGERS);
 }
 
@@ -285,6 +289,25 @@ async function assertMigrationReadyWithTriggers(
 export async function assertStagingCelestialMigrationReady(pool: Queryable): Promise<void> {
   const files = loadMigrationFiles();
   const env = process.env;
+  // The new schema bridge is independent of the already-active Celestial rules.
+  // No certificate writer/reader activation is provided by this release.
+  if (env.PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED === 'true') {
+    if (env.PZD_RUNTIME_PROFILE!=='staging' || env.PZD_STAGING_TOURNAMENT_ENABLED!=='true' ||
+        ['production','prod'].includes(env.NODE_ENV?.trim().toLowerCase()??'') ||
+        env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED==='true') {
+      throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Certificate bridge requires exclusive dormant staging transition');
+    }
+    const url=new URL(env.PZD_STAGING_DATABASE_URL??'');
+    if (!['postgres:','postgresql:'].includes(url.protocol) ||
+        !['127.0.0.1','localhost'].includes(url.hostname) || url.pathname!=='/pzd_staging') {
+      throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Certificate bridge requires local staging DSN');
+    }
+    const identity=await pool.query('SELECT current_database() AS db, pg_is_in_recovery() AS recovery');
+    if(identity.rows[0]?.db!=='pzd_staging'||identity.rows[0]?.recovery!==false)
+      throw new MigrationRefusal('MIGRATION_SCHEMA_INCOMPATIBLE','Certificate bridge requires staging primary');
+    await assertCertificateMigrationCandidateReady(pool,files,true);
+    return;
+  }
   const bridge = env.PZD_RUNTIME_PROFILE === 'staging' &&
     env.PZD_STAGING_TOURNAMENT_ENABLED === 'true' &&
     env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED === 'true' &&
@@ -318,8 +341,7 @@ export async function assertStagingCelestialMigrationReady(pool: Queryable): Pro
     REQUIRED_SECURITY_TRIGGERS.filter(name=>name!=='trg_pzd_celestial_row_plan_immutable'));
 }
 
-/** PZD-66 candidate 14 -> 15 migration bridge. Not connected to staging
- * startup yet. Caller must explicitly supply the proposed 0016 manifest.
+/** PZD-66 14 -> 15 migration bridge for the canonical certificate manifest.
  * Predecessor acceptance is only for a dormant certificate feature; existing
  * Celestial activation is independent and must not be disabled by this bridge. */
 export async function assertCertificateMigrationCandidateReady(
