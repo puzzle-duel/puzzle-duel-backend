@@ -989,6 +989,10 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.equal(await persistRotatedCertificateCandidate(env.pool,epochIds[0]!,certificateKey,[oldKey]),'duplicate');
       assert.deepEqual(await readEpoch([oldKey],oldKey.id),[first.result]);
       assert.deepEqual(await readEpoch(rotatedConfig,newKey.id),[]);
+      const epochRanks=new F2CRankingService(env.pool,{provenanceKey:certificateKey,testOnlyCertifiedProvisionalCandidate:true,testOnlyRotation:{config:rotatedConfig,keyId:newKey.id}});
+      assert.deepEqual(await epochRanks.readDaily({date:env.today,category:'ALL',pageSize:10}),{ok:false,reason:'INCOMPLETE_SNAPSHOT'});
+      assert.throws(()=>new F2CRankingService(env.pool,{provenanceKey:certificateKey,testOnlyCertifiedProvisionalCandidate:true,testOnlyRotation:{config:revokedConfig,keyId:oldKey.id}}),/CERTIFICATE_ROTATION_CONFIG_INVALID/);
+      assert.throws(()=>new F2CRankingService(env.pool,{provenanceKey:certificateKey,testOnlyRotation:{config:rotatedConfig,keyId:newKey.id}}),/CERTIFICATE_ROTATION_CONFIG_INVALID/);
       assert.deepEqual(await readEpoch(rotatedConfig,oldKey.id),[first.result]);
       assert.equal(await persistRotatedCertificateCandidate(env.pool,epochIds[0]!,certificateKey,rotatedConfig),'inserted');
       assert.equal(await persistRotatedCertificateCandidate(env.pool,epochIds[1]!,certificateKey,rotatedConfig),'inserted');
@@ -1002,6 +1006,13 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.equal(await persistRotatedCertificateCandidate(env.pool,epochIds[0]!,'wrong-key-'.repeat(4),rotatedConfig),'rejected');
       assert.equal(Number((await env.pool.query('SELECT count(*) AS n FROM public.tournament_rotatable_evidence_certificate')).rows[0].n),3);
       assert.equal(await storedCount(),2);
+      const epochStrict=new F2CRankingService(env.pool,{provenanceKey:certificateKey});
+      const epochWeek=formatUtcDate(utcWeekMondayMs(Date.parse(env.today+'T00:00:00Z')));
+      for(const category of ['ALL','EASY','MEDIUM','HARD'] as const){
+        assert.deepEqual(await epochRanks.readDaily({date:env.today,category,pageSize:10}),await epochStrict.readDaily({date:env.today,category,pageSize:10}));
+        assert.deepEqual(await epochRanks.readWeekly({weekStart:epochWeek,category,pageSize:10}),await epochStrict.readWeekly({weekStart:epochWeek,category,pageSize:10}));
+      }
+      console.log('PZD66_ROTATED_RANKING '+JSON.stringify({boards:8,missingEpoch:'whole board denied',revoked:'config denied',implicitActivation:'denied'}));
       for(const statement of [
         'UPDATE public.tournament_rotatable_evidence_certificate SET certificate_seal=certificate_seal',
         'DELETE FROM public.tournament_rotatable_evidence_certificate',
