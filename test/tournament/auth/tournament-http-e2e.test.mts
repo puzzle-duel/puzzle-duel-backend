@@ -39,7 +39,8 @@ import { F2CRankingService, formatUtcDate } from '../../../src/tournament/result
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
 import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
-import { issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
+import { issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate, persistRotatedCertificateCandidate, readRotatedCertificateBatchCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
+import { CertificateKeyPolicy, type CertificateKeyConfig } from '../../../src/tournament/results/certificate-key-policy.mts';
 import { backfillCertificateBatchCandidate, auditCertificateCoverageCandidate } from '../../../src/tournament/results/certificate-backfill-candidate.mts';
 import { resolveActiveSubgameOrdinal } from '../../../src/tournament/claims/active-ordinal.mts';
 import { runOfficialSeriesLiveRecoveryBatch } from '../../../src/tournament/progression/progression-live-recovery.mts';
@@ -968,6 +969,45 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       }
       console.log('PZD66_LEGACY_ROUTING '+JSON.stringify({legacyLabel:'strict replay',unknown:'denied',missing:'denied',mixed:'denied',certificateReads:0}));
 
+      // F4d.2b: real append-only key epochs on a disposable database.
+      const identity=await env.pool.query<{name:string}>('SELECT current_database() AS name');
+      assert.match(identity.rows[0]!.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
+      await env.pool.query(readFileSync(join(__dirname,'../../../migrations/stage_f2/proposals/0017_rotatable_evidence_certificate.sql'),'utf8'));
+      const oldKey={id:'cert-v1',state:'active',secretHex:'11'.repeat(32)} as const;
+      const newKey={id:'cert-v2',state:'active',secretHex:'22'.repeat(32)} as const;
+      const rotatedConfig:CertificateKeyConfig[]=[{...oldKey,state:'retired'},newKey];
+      const revokedConfig:CertificateKeyConfig[]=[{id:oldKey.id,state:'revoked'},newKey];
+      const epochIds=certificates.map(c=>c.result.seriesId);
+      const readEpoch=async(config:readonly CertificateKeyConfig[],id:string)=>{
+        const client=await env.pool.connect();
+        try{
+          await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+          return await readRotatedCertificateBatchCandidate(client,epochIds,new CertificateKeyPolicy(config,certificateKey),id);
+        }finally{try{await client.query('ROLLBACK');}finally{client.release();}}
+      };
+      assert.equal(await persistRotatedCertificateCandidate(env.pool,epochIds[0]!,certificateKey,[oldKey]),'inserted');
+      assert.equal(await persistRotatedCertificateCandidate(env.pool,epochIds[0]!,certificateKey,[oldKey]),'duplicate');
+      assert.deepEqual(await readEpoch([oldKey],oldKey.id),[first.result]);
+      assert.deepEqual(await readEpoch(rotatedConfig,newKey.id),[]);
+      assert.deepEqual(await readEpoch(rotatedConfig,oldKey.id),[first.result]);
+      assert.equal(await persistRotatedCertificateCandidate(env.pool,epochIds[0]!,certificateKey,rotatedConfig),'inserted');
+      assert.equal(await persistRotatedCertificateCandidate(env.pool,epochIds[1]!,certificateKey,rotatedConfig),'inserted');
+      assert.deepEqual(await readEpoch(revokedConfig,oldKey.id),[]);
+      assert.deepEqual(await readEpoch(revokedConfig,'cert-v99'),[]);
+      const rotatedResults=await readEpoch(revokedConfig,newKey.id);
+      assert.deepEqual(rotatedResults.sort((a,b)=>a.seriesId.localeCompare(b.seriesId)),certificates.map(c=>c.result).sort((a,b)=>a.seriesId.localeCompare(b.seriesId)));
+      assert.equal(await persistRotatedCertificateCandidate(env.pool,epochIds[0]!,certificateKey,rotatedConfig),'duplicate');
+      assert.equal(await persistRotatedCertificateCandidate(env.pool,epochIds[0]!,certificateKey,[{...newKey,secretHex:'33'.repeat(32)}]),'rejected');
+      assert.deepEqual(await readEpoch([{...newKey,secretHex:'33'.repeat(32)}],newKey.id),[]);
+      assert.equal(await persistRotatedCertificateCandidate(env.pool,epochIds[0]!,'wrong-key-'.repeat(4),rotatedConfig),'rejected');
+      assert.equal(Number((await env.pool.query('SELECT count(*) AS n FROM public.tournament_rotatable_evidence_certificate')).rows[0].n),3);
+      assert.equal(await storedCount(),2);
+      for(const statement of [
+        'UPDATE public.tournament_rotatable_evidence_certificate SET certificate_seal=certificate_seal',
+        'DELETE FROM public.tournament_rotatable_evidence_certificate',
+        'TRUNCATE public.tournament_rotatable_evidence_certificate',
+      ]) await assert.rejects(env.pool.query(statement),/IMMUTABLE_VERIFIED_EVIDENCE_CERTIFICATE/);
+      console.log('PZD66_DURABLE_ROTATION '+JSON.stringify({epochs:2,rows:3,prototypeRows:2,retired:'verified',revoked:'denied',unknown:'denied',sameIdReplacement:'denied',missingEpoch:'no fallback',immutability:'verified'}));
       // Actual concurrent reader/write snapshot isolation, on disposable PG.
       // Temporarily alter one mutable ledger field in a separate transaction.
       // The already-open reader must retain its old coherent view; a newly
