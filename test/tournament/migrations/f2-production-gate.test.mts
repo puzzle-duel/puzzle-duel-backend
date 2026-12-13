@@ -515,6 +515,87 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
     }
   });
 
+  it('staging 0016 preserves canonical bytes/checksums, rejects wrong database and atomically advances both histories', async () => {
+    const canonicalFiles = loadMigrationFiles();
+    const target = canonicalFiles.at(-1)!;
+    assert.equal(target.id,'0016_verified_evidence_certificate');
+    const wrapper = readFileSync(new URL('../../../migrations/staging/0016_verified_evidence_certificate.sql',import.meta.url),'utf8');
+    const verify = readFileSync(new URL('../../../migrations/staging/0016_verified_evidence_certificate.verify.sql',import.meta.url),'utf8');
+    const embedded = wrapper.split('-- BEGIN CANONICAL F2 0016\n')[1]!.split('-- END CANONICAL F2 0016')[0]!;
+    assert.equal(embedded,target.sql);
+    for(const file of canonicalFiles){
+      assert.ok(wrapper.includes("('"+file.id+"','"+file.checksum+"'"),file.id);
+      assert.ok(verify.includes("('"+file.id+"','"+file.checksum+"'"),file.id);
+    }
+    // Never drop an existing DB by this name. A pre-existing DB blocks this
+    // isolated CI fixture instead of being reused or overwritten.
+    const admin=new pg.Client({connectionString:urlFor('postgres')});
+    await admin.connect();
+    let created=false;
+    let pool:pg.Pool|undefined;
+    try{
+      await admin.query('CREATE DATABASE pzd_staging');
+      created=true;
+      pool=new pg.Pool({connectionString:urlFor('pzd_staging')});
+      await applyMigrations(pool,canonicalFiles.slice(0,-1));
+      const client=await pool.connect();
+      const checksum=createHash('sha256').update(wrapper).digest('hex');
+      const bridgeEnv:Record<string,string|undefined>={NODE_ENV:'test',PZD_RUNTIME_PROFILE:'staging',PZD_STAGING_TOURNAMENT_ENABLED:'true',PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED:'true',PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED:undefined,PZD_STAGING_DATABASE_URL:urlFor('pzd_staging'),PZD_RANKED_CELESTIAL_FLOW_RULES:'core-001.v3.celestial-flow.v1',PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE:'2026-12-14'};
+      const previousEnv=Object.fromEntries(Object.keys(bridgeEnv).map(key=>[key,process.env[key]]));
+      function setEnv(values:Record<string,string|undefined>){for(const [key,value] of Object.entries(values)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+      try{
+        setEnv(bridgeEnv);
+        await assertStagingCelestialMigrationReady(client);
+        await assert.rejects(assertMigrationStartupReady(client),/0016_verified_evidence_certificate is not applied/);
+        process.env.PZD_RANKED_CERTIFICATE_FLOW_RULES='core-001.v3.celestial-flow.v1';
+        await assert.rejects(assertStagingCelestialMigrationReady(client),/0016_verified_evidence_certificate is not applied/);
+        setEnv(bridgeEnv);
+        await client.query('BEGIN');
+        await client.query('CREATE TABLE public.tournament_verified_evidence_certificate(id int)');
+        await assert.rejects(assertStagingCelestialMigrationReady(client),/Partial certificate migration/);
+        await client.query('ROLLBACK');
+        // Refuse a superuser executing the staging wrapper directly.
+        await client.query('BEGIN');
+        await assert.rejects(client.query(wrapper),/CERTIFICATE_STAGING_IDENTITY_REQUIRED/);
+        await client.query('ROLLBACK');
+        await client.query('BEGIN');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        await client.query('CREATE TABLE public.pzd_staging_migration_history(migration_id TEXT PRIMARY KEY,sha256 CHAR(64) NOT NULL,applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())');
+        await client.query(wrapper);
+        await client.query('INSERT INTO pzd_staging_migration_history(migration_id,sha256) VALUES ($1,$2)',[target.id,checksum]);
+        // Simulate a late runner failure; both histories and table roll back.
+        await client.query('ROLLBACK');
+        assert.equal((await client.query("SELECT to_regclass('public.tournament_verified_evidence_certificate') AS t")).rows[0].t,null);
+        assert.equal((await client.query("SELECT count(*)::int AS n FROM pzd_schema_migration")).rows[0].n,14);
+        assert.equal((await client.query("SELECT to_regclass('public.pzd_staging_migration_history') AS t")).rows[0].t,null);
+        await client.query('BEGIN');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        await client.query('CREATE TABLE public.pzd_staging_migration_history(migration_id TEXT PRIMARY KEY,sha256 CHAR(64) NOT NULL,applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())');
+        await client.query(wrapper);
+        await client.query('INSERT INTO pzd_staging_migration_history(migration_id,sha256) VALUES ($1,$2)',[target.id,checksum]);
+        await client.query('COMMIT');
+        await assertMigrationStartupReady(client);
+        await assertStagingCelestialMigrationReady(client);
+        await client.query('BEGIN READ ONLY');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        const checked=await client.query(verify);
+        const results=Array.isArray(checked)?checked:[checked];
+        assert.equal(results.at(-1)?.rows[0]?.['?column?'],'PASS');
+        await client.query('ROLLBACK');
+        assert.equal((await client.query('SELECT checksum FROM pzd_schema_migration WHERE migration_id=$1',[target.id])).rows[0].checksum,target.checksum);
+        assert.equal((await client.query('SELECT sha256 FROM pzd_staging_migration_history WHERE migration_id=$1',[target.id])).rows[0].sha256,checksum);
+        await client.query('BEGIN');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        await assert.rejects(client.query(wrapper),/CERTIFICATE_F2_HISTORY_CONFLICT/);
+        await client.query('ROLLBACK');
+      }finally{setEnv(previousEnv);await client.query('ROLLBACK');client.release();}
+    }finally{
+      if(pool)await pool.end();
+      if(created)await admin.query('DROP DATABASE pzd_staging');
+      await admin.end();
+    }
+  });
+
   it('prepares a future whole UTC week atomically, refuses mixed or incomplete cutover, and preserves plans on retry', async () => {
     await recreate(CELESTIAL);
     const pool = new pg.Pool({connectionString:urlFor(CELESTIAL)});
