@@ -1234,6 +1234,76 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       const loadPlayers=[...players];
       const loadRanks=new F2CRankingService(env.pool,{provenanceKey:certificateKey,
         testOnlyCertifiedProvisionalCandidate:true,testOnlyRotation:{config:rotatedConfig,keyId:newKey.id}});
+      // Real committed mutation while an older authorization is in flight.
+      // Disposable database only; restore exact original value in finally.
+      const isolationWriter=await env.pool.connect();
+      let unblock!:()=>void;
+      const blocked=new Promise<void>(resolve=>{unblock=resolve;});
+      let entered!:()=>void;
+      const reached=new Promise<void>(resolve=>{entered=resolve;});
+      let digestCalls=0;
+      const isolationPool=new Proxy(env.pool,{
+        get(target,property){
+          const value:unknown=Reflect.get(target,property,target);
+          if(typeof value!=='function')return value;
+          if(property!=='connect')return value.bind(target);
+          return async()=>{
+            const client=await target.connect();
+            return new Proxy(client,{
+              get(c,k){
+                const fn:unknown=Reflect.get(c,k,c);
+                if(typeof fn!=='function')return fn;
+                if(k!=='query')return fn.bind(c);
+                return async (...args:unknown[])=>{
+                  if(typeof args[0]==='string' && args[0].includes('pzd-evidence-pg18-v2')){
+                    digestCalls++;
+                    if(digestCalls===1){entered();await blocked;}
+                  }
+                  return Reflect.apply(fn,c,args);
+                };
+              },
+            });
+          };
+        },
+      });
+      const isolationRanks=new F2CRankingService(isolationPool,{provenanceKey:certificateKey,
+        testOnlyCertifiedProvisionalCandidate:true,testOnlyRotation:{config:rotatedConfig,keyId:newKey.id}});
+      const isolationRead=()=>isolationRanks.readDaily({date:env.today,category:'ALL',pageSize:50});
+      const expectedIsolation=await loadRanks.readDaily({date:env.today,category:'ALL',pageSize:50});
+      assert.ok(expectedIsolation.ok);
+      let oldRead:ReturnType<typeof isolationRead>|undefined;
+      let changed=false;
+      let timeout:ReturnType<typeof setTimeout>|undefined;
+      const mutate=async(delta:number)=>{
+        await isolationWriter.query('BEGIN');
+        try{
+          await isolationWriter.query("SET LOCAL session_replication_role = 'replica'");
+          const result=await isolationWriter.query('UPDATE public.series_fence_state SET score=score+$2 WHERE series_key=$1',[first.result.seriesId,delta]);
+          assert.equal(result.rowCount,1);
+          await isolationWriter.query('COMMIT');
+        }catch(err){await isolationWriter.query('ROLLBACK');throw err;}
+      };
+      try{
+        const identity=await isolationWriter.query<{name:string}>('SELECT current_database() AS name');
+        assert.match(identity.rows[0]!.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
+        oldRead=isolationRead();
+        await Promise.race([reached,oldRead.then(()=>{throw new Error('snapshot gate not reached');}),new Promise<never>((_,reject)=>{timeout=setTimeout(()=>reject(new Error('snapshot gate timeout')),15000);})]);
+        await mutate(1);changed=true;
+        const denied=await isolationRead();
+        assert.deepEqual(denied,{ok:false,reason:'INCOMPLETE_SNAPSHOT'});
+        assert.equal(digestCalls,2,'new snapshot must independently verify');
+        unblock();
+        assert.deepEqual(await oldRead,expectedIsolation,'older RR snapshot remains coherent');
+        await mutate(-1);changed=false;
+        assert.deepEqual(await isolationRead(),expectedIsolation);
+        assert.equal(digestCalls,3,'settled authorization must not be cached');
+        console.log('PZD66_SNAPSHOT_MUTATION_ISOLATION '+JSON.stringify({old:'coherent',new:'denied',restored:'exact',digestCalls}));
+      }finally{
+        if(timeout)clearTimeout(timeout);
+        unblock();
+        try{if(oldRead)await oldRead.catch(()=>{});if(changed)await mutate(-1);}
+        finally{isolationWriter.release();}
+      }
       const addLoadPlayer=async(index:number)=>{
         const player=await claim(await open('celestial-load-'+index));
         for(let ordinal=1;ordinal<=6;ordinal++){
