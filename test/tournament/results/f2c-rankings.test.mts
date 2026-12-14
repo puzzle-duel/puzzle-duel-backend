@@ -49,6 +49,7 @@ import {
   F2C_PAGE_SIZE_LIMIT,
   F2C_RANKING_DROP_DDL,
   F2CRankingService,
+  SnapshotAuthorizationFlight,
   type F2CSettlementResult,
   f2cSnapshotLabels,
   formatUtcDate,
@@ -1152,4 +1153,24 @@ describe('PZD-66 genuine legacy ranking parity', () => {
     }
     console.log('PZD66_GENUINE_LEGACY_FIXTURE '+JSON.stringify({v3:'replayed',dynamicFun:'replayed',dailyBoards:8,weeklyBoards:8,certificateSchema:'absent'}));
   });
+});
+
+it('PZD-66 snapshot authorization flight shares only pending identical keys and evicts failures', async () => {
+  const flight = new SnapshotAuthorizationFlight<number>();
+  let calls = 0;
+  let release!: (value:number)=>void;
+  const first = flight.run('snapshot-a:claims-a', () => { calls++; return new Promise<number>(resolve=>{release=resolve;}); });
+  const second = flight.run('snapshot-a:claims-a', async()=>{calls++;return 99;});
+  assert.equal(first,second);
+  assert.equal(await flight.run('snapshot-b:claims-a',async()=>{calls++;return 2;}),2);
+  assert.equal(await flight.run('snapshot-a:claims-b',async()=>{calls++;return 3;}),3);
+  release(1);
+  assert.deepEqual(await Promise.all([first,second]),[1,1]);
+  assert.equal(calls,3);
+  assert.equal(await flight.run('snapshot-a:claims-a',async()=>{calls++;return 4;}),4);
+  const failure=flight.run('failure',async()=>{throw new Error('denied');});
+  const follower=flight.run('failure',async()=>99);
+  assert.equal(failure,follower);
+  await assert.rejects(failure,/denied/);
+  assert.equal(await flight.run('failure',async()=>5),5);
 });

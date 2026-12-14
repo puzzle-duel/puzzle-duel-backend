@@ -453,7 +453,23 @@ function intOf(value: unknown, reason: F2CProvisionalReason): number {
   return asNumber;
 }
 
+// In-flight only: never retain a settled authorization or share across MVCC
+// snapshots. Callers must establish their own read-only repeatable-read snapshot.
+export class SnapshotAuthorizationFlight<T> {
+  readonly #pending = new Map<string, Promise<T>>();
+  run(key: string, work: () => Promise<T>): Promise<T> {
+    const existing = this.#pending.get(key);
+    if (existing) return existing;
+    const pending = Promise.resolve().then(work).finally(() => {
+      if (this.#pending.get(key) === pending) this.#pending.delete(key);
+    });
+    this.#pending.set(key, pending);
+    return pending;
+  }
+}
+
 export class F2CRankingService {
+  readonly #authorizationFlight = new SnapshotAuthorizationFlight<AuthorizedDaily[]>();
   readonly #pool: pg.Pool;
   readonly #key: string;
   readonly #certifiedCandidate: boolean;
@@ -699,7 +715,7 @@ export class F2CRankingService {
         const claims = await timeAsync('ranking_claims', () => this.#loadClaims(db, dates));
         await timeAsync('ranking_epoch', () => this.#assertCelestialEpochHomogeneous(db, claims));
         authorized = await timeAsync('ranking_authorization', () => certifiedClient
-          ? this.#authorizeCertifiedCandidate(certifiedClient,claims)
+          ? this.#authorizeSnapshotFlight(certifiedClient,claims)
           : this.#authorizeCompleted(db, claims, false));
       } catch (err) {
         if (err instanceof SettlementClosed && err.reason === 'DUPLICATE_DAILY_CREDIT') {
@@ -860,6 +876,16 @@ export class F2CRankingService {
 
   /** Explicit test-only candidate. No runtime caller opts in. FINAL settlement
    * continues to use strict replay; no fallback on missing certificates. */
+  async #authorizeSnapshotFlight(client: pg.PoolClient, claims: readonly {seriesId:string;playerId:string;originalUtcDate:string;status:string}[]): Promise<AuthorizedDaily[]> {
+    // pg_current_snapshot is evaluated in the caller's already established RR
+    // transaction. No TTL, revision shortcut, or cross-instance sharing.
+    const snapshot = await client.query<{snapshot:string}>('SELECT pg_current_snapshot()::text AS snapshot');
+    const identity = snapshot.rows[0]?.snapshot;
+    if (typeof identity !== 'string' || !identity) throw new SettlementClosed('AUTHORIZATION_FAILED');
+    const key = JSON.stringify([identity, claims.map(c=>[c.seriesId,c.playerId,c.originalUtcDate,c.status]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))]);
+    return this.#authorizationFlight.run(key, () => this.#authorizeCertifiedCandidate(client,claims));
+  }
+
   async #authorizeCertifiedCandidate(client: pg.PoolClient, claims: readonly {seriesId:string;playerId:string;originalUtcDate:string;status:string}[]): Promise<AuthorizedDaily[]> {
     const completed = claims.filter(c=>c.status==='COMPLETED');
     if (!completed.length) return [];
