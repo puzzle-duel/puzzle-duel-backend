@@ -19,9 +19,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { timeAsync, timeSync } from '../../diagnostics/request-performance.mts';
 import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR } from '../../engine/dynamic-fun/celestial-ranked.mts';
+import { LEGACY_RANKED_RULES, DYNAMIC_FUN_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
 import { parseUtcDateMs, utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import { evaluateLeaderboardReadEligibility } from './f2a-publication-schema.mts';
+import { readVerifiedCertificateBatchCandidate, readRotatedCertificateBatchCandidate } from './verified-evidence-certificate.mts';
+import { CertificateKeyPolicy, type CertificateKeyConfig } from './certificate-key-policy.mts';
 
 export const F2C_CATEGORIES = ['EASY', 'MEDIUM', 'HARD', 'ALL'] as const;
 export type F2CCategory = (typeof F2C_CATEGORIES)[number];
@@ -450,16 +453,37 @@ function intOf(value: unknown, reason: F2CProvisionalReason): number {
   return asNumber;
 }
 
+// In-flight only: never retain a settled authorization or share across MVCC
+// snapshots. Callers must establish their own read-only repeatable-read snapshot.
+export class SnapshotAuthorizationFlight<T> {
+  readonly #pending = new Map<string, Promise<T>>();
+  run(key: string, work: () => Promise<T>): Promise<T> {
+    const existing = this.#pending.get(key);
+    if (existing) return existing;
+    const pending = Promise.resolve().then(work).finally(() => {
+      if (this.#pending.get(key) === pending) this.#pending.delete(key);
+    });
+    this.#pending.set(key, pending);
+    return pending;
+  }
+}
+
 export class F2CRankingService {
+  readonly #authorizationFlight = new SnapshotAuthorizationFlight<AuthorizedDaily[]>();
   readonly #pool: pg.Pool;
   readonly #key: string;
+  readonly #certifiedCandidate: boolean;
+  readonly #rotation: Readonly<{policy:CertificateKeyPolicy;keyId:string}> | null;
 
-  constructor(pool: pg.Pool, options: { readonly provenanceKey: string }) {
+  constructor(pool: pg.Pool, options: { readonly provenanceKey: string; readonly testOnlyCertifiedProvisionalCandidate?: boolean; readonly testOnlyRotation?: Readonly<{config:readonly CertificateKeyConfig[];keyId:string}> }) {
     if (typeof options.provenanceKey !== 'string' || options.provenanceKey.length < 32) {
       throw new Error('F2B_PROVENANCE_KEY_UNCONFIGURED');
     }
     this.#pool = pool;
     this.#key = options.provenanceKey;
+    this.#certifiedCandidate = options.testOnlyCertifiedProvisionalCandidate === true;
+    this.#rotation = options.testOnlyRotation ? Object.freeze({policy:new CertificateKeyPolicy(options.testOnlyRotation.config,options.provenanceKey),keyId:options.testOnlyRotation.keyId}) : null;
+    if(this.#rotation && (!this.#certifiedCandidate || !this.#rotation.policy.canVerifyWith(this.#rotation.keyId))) throw new Error('CERTIFICATE_ROTATION_CONFIG_INVALID');
   }
 
   async migrate(): Promise<void> {
@@ -623,6 +647,27 @@ export class F2CRankingService {
     pageSize: number;
     cursor?: string;
   }): Promise<F2CReadResult> {
+    if (!this.#certifiedCandidate) return this.#readSnapshot(args,this.#pool,null);
+    const client = await this.#pool.connect();
+    let destroy = false;
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const result = await this.#readSnapshot(args,client,client);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      try { await client.query('ROLLBACK'); } catch { destroy = true; }
+      throw err;
+    } finally { client.release(destroy); }
+  }
+
+  async #readSnapshot(args: {
+    board: F2CBoard;
+    period: string;
+    category: F2CCategory;
+    pageSize: number;
+    cursor?: string;
+  }, db: Queryable, certifiedClient: pg.PoolClient | null): Promise<F2CReadResult> {
     if (!isCategory(args.category)) return { ok: false, reason: 'INVALID_PERIOD' };
     if (pageSizeError(args.pageSize)) return { ok: false, reason: 'INVALID_PAGE_SIZE' };
     const periodMs = parseUtcDateMs(args.period);
@@ -647,10 +692,10 @@ export class F2CRankingService {
     }
     let frozen: { ok: true; settlementId: string; rows: F2CRankRow[] } | F2CReadResult | null;
     try {
-      const now = await dbNowMs(this.#pool);
+      const now = await dbNowMs(db);
       const visible = new Set(visibleWeekStarts(now));
       if (!visible.has(weekStart)) return { ok: false, reason: 'PERIOD_NOT_VISIBLE' };
-      frozen = await this.#frozenBoard(args.board, args.period, weekStart, args.category);
+      frozen = await this.#frozenBoard(db, args.board, args.period, weekStart, args.category);
     } catch (err) {
       if (err instanceof SettlementClosed) return { ok: false, reason: 'INCOMPLETE_SNAPSHOT' };
       throw err;
@@ -667,9 +712,11 @@ export class F2CRankingService {
       const dates = args.board === 'daily' ? [args.period] : weekDates(weekStart);
       let authorized: readonly AuthorizedDaily[];
       try {
-        const claims = await timeAsync('ranking_claims', () => this.#loadClaims(this.#pool, dates));
-        await timeAsync('ranking_epoch', () => this.#assertCelestialEpochHomogeneous(this.#pool, claims));
-        authorized = await timeAsync('ranking_authorization', () => this.#authorizeCompleted(this.#pool, claims, false));
+        const claims = await timeAsync('ranking_claims', () => this.#loadClaims(db, dates));
+        await timeAsync('ranking_epoch', () => this.#assertCelestialEpochHomogeneous(db, claims));
+        authorized = await timeAsync('ranking_authorization', () => certifiedClient
+          ? this.#authorizeSnapshotFlight(certifiedClient,claims)
+          : this.#authorizeCompleted(db, claims, false));
       } catch (err) {
         if (err instanceof SettlementClosed && err.reason === 'DUPLICATE_DAILY_CREDIT') {
           return { ok: false, reason: 'DUPLICATE_DAILY_CREDIT' };
@@ -740,25 +787,26 @@ export class F2CRankingService {
   }
 
   async #frozenBoard(
+    db: Queryable,
     board: F2CBoard,
     period: string,
     weekStart: string,
     category: F2CCategory,
   ): Promise<{ ok: true; settlementId: string; rows: F2CRankRow[] } | F2CReadResult | null> {
-    const settlement = await this.#pool.query(
+    const settlement = await db.query(
       `SELECT settlement_id::text AS settlement_id
        FROM tournament_f2c_settlement WHERE week_start = $1::date`,
       [weekStart],
     );
     if (settlement.rows.length !== 1) return null;
     const settlementId = String(settlement.rows[0]!.settlement_id);
-    const header = await this.#pool.query(
+    const header = await db.query(
       `SELECT row_count FROM tournament_f2c_board_header
        WHERE settlement_id = $1 AND board = $2 AND period_start = $3::date AND category = $4`,
       [settlementId, board, period, category],
     );
     if (header.rows.length !== 1) return { ok: false, reason: 'INCOMPLETE_SNAPSHOT' };
-    const stored = await this.#pool.query(
+    const stored = await db.query(
       `SELECT player_id, score, rank, display_position, on_time_awarded
        FROM tournament_f2c_rank_snapshot
        WHERE settlement_id = $1 AND board = $2 AND period_start = $3::date AND category = $4
@@ -824,6 +872,81 @@ export class F2CRankingService {
       if (Number(row.subgame_ordinal) === 1) first.add(String(row.series_key));
     }
     if (first.size !== claims.length) throw new SettlementClosed('AUTHORIZATION_FAILED');
+  }
+
+  /** Explicit test-only candidate. No runtime caller opts in. FINAL settlement
+   * continues to use strict replay; no fallback on missing certificates. */
+  async #authorizeSnapshotFlight(client: pg.PoolClient, claims: readonly {seriesId:string;playerId:string;originalUtcDate:string;status:string}[]): Promise<AuthorizedDaily[]> {
+    // pg_current_snapshot is evaluated in the caller's already established RR
+    // transaction. No TTL, revision shortcut, or cross-instance sharing.
+    const snapshot = await client.query<{snapshot:string}>('SELECT pg_current_snapshot()::text AS snapshot');
+    const identity = snapshot.rows[0]?.snapshot;
+    if (typeof identity !== 'string' || !identity) throw new SettlementClosed('AUTHORIZATION_FAILED');
+    const key = JSON.stringify([identity, claims.map(c=>[c.seriesId,c.playerId,c.originalUtcDate,c.status]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))]);
+    return this.#authorizationFlight.run(key, () => this.#authorizeCertifiedCandidate(client,claims));
+  }
+
+  async #authorizeCertifiedCandidate(client: pg.PoolClient, claims: readonly {seriesId:string;playerId:string;originalUtcDate:string;status:string}[]): Promise<AuthorizedDaily[]> {
+    const completed = claims.filter(c=>c.status==='COMPLETED');
+    if (!completed.length) return [];
+    if(new Set(completed.map(c=>c.seriesId)).size!==completed.length) throw new SettlementClosed('AUTHORIZATION_FAILED');
+    // Route only from durable owned bindings, never from certificate presence
+    // or a client header. A missing Celestial certificate cannot select replay.
+    const routes=await client.query(
+      `SELECT series_key, player_id, subgame_ordinal, rules_version, generator_version
+         FROM public.trusted_challenge_binding WHERE series_key=ANY($1::text[])`,
+      [completed.map(c=>c.seriesId)]);
+    const ownedBySeries=new Map<string,typeof routes.rows>();
+    const owners=new Map(completed.map(c=>[c.seriesId,c.playerId]));
+    for(const binding of routes.rows){
+      if(owners.get(binding.series_key)!==binding.player_id)continue;
+      const rows=ownedBySeries.get(binding.series_key)??[];
+      rows.push(binding);
+      ownedBySeries.set(binding.series_key,rows);
+    }
+    const epochs=new Set<string>();
+    for(const claim of completed){
+      const bindings=ownedBySeries.get(claim.seriesId)??[];
+      if(bindings.length!==6 || new Set(bindings.map(b=>Number(b.subgame_ordinal))).size!==6 ||
+          bindings.some(b=>!Number.isInteger(Number(b.subgame_ordinal)) || Number(b.subgame_ordinal)<1 || Number(b.subgame_ordinal)>6))
+        throw new SettlementClosed('AUTHORIZATION_FAILED');
+      const rules=bindings[0]!.rules_version;
+      if(bindings.some(b=>b.rules_version!==rules) ||
+          (rules!==LEGACY_RANKED_RULES && rules!==DYNAMIC_FUN_RANKED_RULES && rules!==CELESTIAL_RANKED_RULES) ||
+          (rules===CELESTIAL_RANKED_RULES && bindings.some(b=>b.generator_version!==CELESTIAL_RANKED_GENERATOR)))
+        throw new SettlementClosed('AUTHORIZATION_FAILED');
+      epochs.add(rules);
+    }
+    // Preserve homogeneous competition epochs. Older homogeneous boards
+    // use strict authorization for the whole board; unknown/mixed deny.
+    if(epochs.size!==1) throw new SettlementClosed('AUTHORIZATION_FAILED');
+    if(!epochs.has(CELESTIAL_RANKED_RULES)) return this.#authorizeCompleted(client,claims,true);
+    const byId = new Map(completed.map(c=>[c.seriesId,c]));
+    if (byId.size !== completed.length) throw new SettlementClosed('AUTHORIZATION_FAILED');
+    const seen = new Set<string>();
+    const authorized: AuthorizedDaily[] = [];
+    for (let offset=0;offset<completed.length;offset+=1000) {
+      const batch = completed.slice(offset,offset+1000);
+      const ids=batch.map(c=>c.seriesId);
+      const results = this.#rotation
+        ? await readRotatedCertificateBatchCandidate(client,ids,this.#rotation.policy,this.#rotation.keyId)
+        : await readVerifiedCertificateBatchCandidate(client,ids,this.#key);
+      // A missing or invalid certificate must never produce a plausible but
+      // incomplete provisional board. No per-row strict fallback.
+      const expected = new Set(batch.map(c=>c.seriesId));
+      if (results.length!==expected.size) throw new SettlementClosed('AUTHORIZATION_FAILED');
+      for (const result of results) {
+        const claim = byId.get(result.seriesId);
+        if (!expected.delete(result.seriesId) || !claim || claim.playerId!==result.playerId || claim.originalUtcDate!==result.originalUtcDate)
+          throw new SettlementClosed('AUTHORIZATION_FAILED');
+        const key = `${claim.playerId}|${claim.originalUtcDate}`;
+        if (seen.has(key)) throw new SettlementClosed('DUPLICATE_DAILY_CREDIT');
+        seen.add(key);
+        authorized.push({seriesId:result.seriesId,playerId:result.playerId,originalUtcDate:result.originalUtcDate,
+          easy:result.easy,medium:result.medium,hard:result.hard,all:result.all,onTimeAwarded:result.onTimeAwarded});
+      }
+    }
+    return authorized;
   }
 
   async #authorizeCompleted(

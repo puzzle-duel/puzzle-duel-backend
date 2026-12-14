@@ -15,6 +15,85 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  pzd66-extended-load:
+    name: pzd66-extended-load
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: pzd
+          POSTGRES_PASSWORD: pzd
+          POSTGRES_DB: pzd_ingress
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U pzd -d pzd_ingress"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PZD_INGRESS_DATABASE_URL: postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress
+      PZD66_EXTENDED_LOAD: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26'
+      - run: npm ci
+      - name: Extended real replay and sustained ranking benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types --test --test-name-pattern='two authenticated players complete all six shared boards' test/tournament/auth/tournament-http-e2e.test.mts | tee /tmp/pzd66-load.log
+          python3 - <<'PY'
+          import json
+          rows = [json.loads(line.split('PZD66_SUSTAINED_LOAD ',1)[1]) for line in open('/tmp/pzd66-load.log') if 'PZD66_SUSTAINED_LOAD ' in line]
+          assert len(rows) == 4
+          assert {(r['players'],r['board']) for r in rows} == {(n,b) for n in (25,100) for b in ('daily','weekly')}
+          assert all(r['errors']==0 and r['parity']=='exact' and r['elapsedMs']>=30000 and r['requests']>=r['concurrency'] for r in rows)
+          PY
+  pzd66-scale-load:
+    name: pzd66-scale-load
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: pzd
+          POSTGRES_PASSWORD: pzd
+          POSTGRES_DB: pzd_ingress
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U pzd -d pzd_ingress"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PZD_INGRESS_DATABASE_URL: postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress
+      PZD66_EXTENDED_LOAD: '1'
+      PZD66_SCALE_LOAD: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26'
+      - run: npm ci
+      - name: Large real replay and sustained ranking benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types --test --test-name-pattern='two authenticated players complete all six shared boards' test/tournament/auth/tournament-http-e2e.test.mts | tee /tmp/pzd66-load.log
+          python3 - <<'PY'
+          import json
+          rows = [json.loads(line.split('PZD66_SUSTAINED_LOAD ',1)[1]) for line in open('/tmp/pzd66-load.log') if 'PZD66_SUSTAINED_LOAD ' in line]
+          assert len(rows) == 4
+          assert {(r['players'],r['board']) for r in rows} == {(n,b) for n in (500,1000) for b in ('daily','weekly')}
+          assert all(r['errors']==0 and r['parity']=='exact' and r['elapsedMs']>=30000 and r['requests']>=r['concurrency'] for r in rows)
+          PY
   stage-e-pg:
     name: stage-e-pg
     runs-on: ubuntu-latest

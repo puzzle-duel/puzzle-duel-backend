@@ -137,6 +137,8 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       '0011_journal_receipt_immutable',
       '0012_utc_daily_manifest',
       '0015_celestial_row_plan',
+      '0016_verified_evidence_certificate',
+      '0017_rotatable_evidence_certificate',
     ]);
     for (const file of files) {
       assert.equal(file.reversible, false, file.id);
@@ -167,11 +169,11 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       const version = await pool.query('SHOW server_version_num');
       assert.ok(Number(version.rows[0].server_version_num) >= 180000);
       const first = await applyMigrations(pool);
-      assert.equal(first.applied.length, 14);
+      assert.equal(first.applied.length, 16);
       assert.equal(first.skipped.length, 0);
       const second = await applyMigrations(pool);
       assert.deepEqual(second.applied, []);
-      assert.equal(second.skipped.length, 14);
+      assert.equal(second.skipped.length, 16);
       await verifyMigrations(pool);
       const settlements = await pool.query(`SELECT count(*)::int AS n FROM tournament_f2c_settlement`);
       assert.equal(Number(settlements.rows[0].n), 0, 'migration does not publish FINAL');
@@ -220,14 +222,14 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
     const pool = new pg.Pool({ connectionString: urlFor(CELESTIAL) });
     try {
       const files = loadMigrationFiles();
-      await applyMigrations(pool, files.slice(0, -1));
+      await applyMigrations(pool, files.slice(0, -3));
       const legacy = generateUtcDailyManifest('2026-12-10');
       await pool.query(
         'INSERT INTO public.tournament_utc_daily_manifest (utc_date,manifest_digest,content_version,manifest_text) VALUES ($1,$2,$3,$4)',
         ['2026-12-10', legacy.digest, legacy.contentVersion, JSON.stringify(legacy)],
       );
       const migrated = await applyMigrations(pool, files);
-      assert.deepEqual(migrated.applied, ['0015_celestial_row_plan']);
+      assert.deepEqual(migrated.applied, ['0015_celestial_row_plan','0016_verified_evidence_certificate','0017_rotatable_evidence_certificate']);
       await assertMigrationStartupReady(pool);
       const legacyRow = await pool.query(
         "SELECT manifest_text FROM public.tournament_utc_daily_manifest WHERE utc_date='2026-12-10'",
@@ -434,7 +436,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
   });
 
   it('staging 0015 preserves canonical bytes/checksums, rejects wrong database and atomically advances both histories', async () => {
-    const canonicalFiles = loadMigrationFiles();
+    const canonicalFiles = loadMigrationFiles().slice(0,-2);
     const target = canonicalFiles.at(-1)!;
     assert.equal(target.id,'0015_celestial_row_plan');
     const wrapper = readFileSync(new URL('../../../migrations/staging/0015_celestial_row_plan.sql',import.meta.url),'utf8');
@@ -463,14 +465,14 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
       function setEnv(values:Record<string,string|undefined>){for(const [key,value] of Object.entries(values)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
       try{
         setEnv(bridgeEnv);
-        await assertStagingCelestialMigrationReady(client);
-        await assert.rejects(assertMigrationStartupReady(client),/0015_celestial_row_plan is not applied/);
+        await assertStagingCelestialMigrationReady(client,canonicalFiles);
+        await assert.rejects(assertMigrationStartupReady(client,canonicalFiles),/0015_celestial_row_plan is not applied/);
         process.env.PZD_RANKED_CELESTIAL_FLOW_RULES='core-001.v3.celestial-flow.v1';
-        await assert.rejects(assertStagingCelestialMigrationReady(client),/0015_celestial_row_plan is not applied/);
+        await assert.rejects(assertStagingCelestialMigrationReady(client,canonicalFiles),/0015_celestial_row_plan is not applied/);
         setEnv(bridgeEnv);
         await client.query('BEGIN');
         await client.query('CREATE TABLE public.tournament_celestial_row_plan(id int)');
-        await assert.rejects(assertStagingCelestialMigrationReady(client),/Partial Celestial migration/);
+        await assert.rejects(assertStagingCelestialMigrationReady(client,canonicalFiles),/Partial Celestial migration/);
         await client.query('ROLLBACK');
         // Refuse a superuser executing the staging wrapper directly.
         await client.query('BEGIN');
@@ -492,8 +494,8 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
         await client.query(wrapper);
         await client.query('INSERT INTO pzd_staging_migration_history(migration_id,sha256) VALUES ($1,$2)',[target.id,checksum]);
         await client.query('COMMIT');
-        await assertMigrationStartupReady(client);
-        await assertStagingCelestialMigrationReady(client);
+        await assertMigrationStartupReady(client,canonicalFiles);
+        await assertStagingCelestialMigrationReady(client,canonicalFiles);
         await client.query('BEGIN READ ONLY');
         await client.query('SET LOCAL ROLE pzd_migration_owner');
         const checked=await client.query(verify);
@@ -508,6 +510,135 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
         await client.query('ROLLBACK');
       }finally{setEnv(previousEnv);await client.query('ROLLBACK');client.release();}
     }finally{
+      if(pool)await pool.end();
+      if(created)await admin.query('DROP DATABASE pzd_staging');
+      await admin.end();
+    }
+  });
+
+  it('staging 0016 preserves canonical bytes/checksums, rejects wrong database and atomically advances both histories', async () => {
+    const canonicalFiles = loadMigrationFiles().slice(0,-1);
+    const target = canonicalFiles.at(-1)!;
+    assert.equal(target.id,'0016_verified_evidence_certificate');
+    const wrapper = readFileSync(new URL('../../../migrations/staging/0016_verified_evidence_certificate.sql',import.meta.url),'utf8');
+    const verify = readFileSync(new URL('../../../migrations/staging/0016_verified_evidence_certificate.verify.sql',import.meta.url),'utf8');
+    const embedded = wrapper.split('-- BEGIN CANONICAL F2 0016\n')[1]!.split('-- END CANONICAL F2 0016')[0]!;
+    assert.equal(embedded,target.sql);
+    for(const file of canonicalFiles){
+      assert.ok(wrapper.includes("('"+file.id+"','"+file.checksum+"'"),file.id);
+      assert.ok(verify.includes("('"+file.id+"','"+file.checksum+"'"),file.id);
+    }
+    // Never drop an existing DB by this name. A pre-existing DB blocks this
+    // isolated CI fixture instead of being reused or overwritten.
+    const admin=new pg.Client({connectionString:urlFor('postgres')});
+    await admin.connect();
+    let created=false;
+    let pool:pg.Pool|undefined;
+    try{
+      await admin.query('CREATE DATABASE pzd_staging');
+      created=true;
+      pool=new pg.Pool({connectionString:urlFor('pzd_staging')});
+      await applyMigrations(pool,canonicalFiles.slice(0,-1));
+      const client=await pool.connect();
+      const checksum=createHash('sha256').update(wrapper).digest('hex');
+      const bridgeEnv:Record<string,string|undefined>={NODE_ENV:'test',PZD_RUNTIME_PROFILE:'staging',PZD_STAGING_TOURNAMENT_ENABLED:'true',PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED:'true',PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED:undefined,PZD_STAGING_DATABASE_URL:urlFor('pzd_staging'),PZD_RANKED_CELESTIAL_FLOW_RULES:'core-001.v3.celestial-flow.v1',PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE:'2026-12-14'};
+      const previousEnv=Object.fromEntries(Object.keys(bridgeEnv).map(key=>[key,process.env[key]]));
+      function setEnv(values:Record<string,string|undefined>){for(const [key,value] of Object.entries(values)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+      try{
+        setEnv(bridgeEnv);
+        await assertStagingCelestialMigrationReady(client,canonicalFiles);
+        await assert.rejects(assertMigrationStartupReady(client,canonicalFiles),/0016_verified_evidence_certificate is not applied/);
+        process.env.PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED='false';
+        await assert.rejects(assertStagingCelestialMigrationReady(client,canonicalFiles),/0016_verified_evidence_certificate is not applied/);
+        setEnv(bridgeEnv);
+        await client.query('BEGIN');
+        await client.query('CREATE TABLE public.tournament_verified_evidence_certificate(id int)');
+        await assert.rejects(assertStagingCelestialMigrationReady(client,canonicalFiles),/Partial certificate migration/);
+        await client.query('ROLLBACK');
+        // Refuse a superuser executing the staging wrapper directly.
+        await client.query('BEGIN');
+        await assert.rejects(client.query(wrapper),/CERTIFICATE_STAGING_IDENTITY_REQUIRED/);
+        await client.query('ROLLBACK');
+        await client.query('BEGIN');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        await client.query('CREATE TABLE public.pzd_staging_migration_history(migration_id TEXT PRIMARY KEY,sha256 CHAR(64) NOT NULL,applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())');
+        await client.query(wrapper);
+        await client.query('INSERT INTO pzd_staging_migration_history(migration_id,sha256) VALUES ($1,$2)',[target.id,checksum]);
+        // Simulate a late runner failure; both histories and table roll back.
+        await client.query('ROLLBACK');
+        assert.equal((await client.query("SELECT to_regclass('public.tournament_verified_evidence_certificate') AS t")).rows[0].t,null);
+        assert.equal((await client.query("SELECT count(*)::int AS n FROM pzd_schema_migration")).rows[0].n,14);
+        assert.equal((await client.query("SELECT to_regclass('public.pzd_staging_migration_history') AS t")).rows[0].t,null);
+        await client.query('BEGIN');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        await client.query('CREATE TABLE public.pzd_staging_migration_history(migration_id TEXT PRIMARY KEY,sha256 CHAR(64) NOT NULL,applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())');
+        await client.query(wrapper);
+        await client.query('INSERT INTO pzd_staging_migration_history(migration_id,sha256) VALUES ($1,$2)',[target.id,checksum]);
+        await client.query('COMMIT');
+        await assertMigrationStartupReady(client,canonicalFiles);
+        await assertStagingCelestialMigrationReady(client,canonicalFiles);
+        await client.query('BEGIN READ ONLY');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        const checked=await client.query(verify);
+        const results=Array.isArray(checked)?checked:[checked];
+        assert.equal(results.at(-1)?.rows[0]?.['?column?'],'PASS');
+        await client.query('ROLLBACK');
+        assert.equal((await client.query('SELECT checksum FROM pzd_schema_migration WHERE migration_id=$1',[target.id])).rows[0].checksum,target.checksum);
+        assert.equal((await client.query('SELECT sha256 FROM pzd_staging_migration_history WHERE migration_id=$1',[target.id])).rows[0].sha256,checksum);
+        await client.query('BEGIN');
+        await client.query('SET LOCAL ROLE pzd_migration_owner');
+        await assert.rejects(client.query(wrapper),/CERTIFICATE_F2_HISTORY_CONFLICT/);
+        await client.query('ROLLBACK');
+      }finally{setEnv(previousEnv);await client.query('ROLLBACK');client.release();}
+    }finally{
+      if(pool)await pool.end();
+      if(created)await admin.query('DROP DATABASE pzd_staging');
+      await admin.end();
+    }
+  });
+
+  it('staging 0017 environment bridge accepts only the exact dormant predecessor or current schema', async () => {
+    const files=loadMigrationFiles();
+    const target=files.at(-1)!;
+    assert.equal(target.id,'0017_rotatable_evidence_certificate');
+    const wrapper=readFileSync(new URL('../../../migrations/staging/0017_rotatable_evidence_certificate.sql',import.meta.url),'utf8');
+    const verify=readFileSync(new URL('../../../migrations/staging/0017_rotatable_evidence_certificate.verify.sql',import.meta.url),'utf8');
+    assert.equal(wrapper,readFileSync(new URL('../../../migrations/stage_f2/proposals/0017_staging_wrapper.sql',import.meta.url),'utf8'));
+    assert.equal(verify,readFileSync(new URL('../../../migrations/stage_f2/proposals/0017_staging_wrapper.verify.sql',import.meta.url),'utf8'));
+    const admin=new pg.Client({connectionString:urlFor('postgres')});
+    await admin.connect();
+    let created=false;
+    let pool:pg.Pool|undefined;
+    const env:Record<string,string|undefined>={NODE_ENV:'test',PZD_RUNTIME_PROFILE:'staging',PZD_STAGING_TOURNAMENT_ENABLED:'true',PZD_STAGING_ROTATION_SCHEMA_BRIDGE_ENABLED:'true',PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED:undefined,PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED:undefined,PZD_STAGING_DATABASE_URL:urlFor('pzd_staging')};
+    const previous=Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
+    function setEnv(values:Record<string,string|undefined>){for(const [key,value] of Object.entries(values)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+    try{
+      await admin.query('CREATE DATABASE pzd_staging');
+      created=true;
+      pool=new pg.Pool({connectionString:urlFor('pzd_staging')});
+      await applyMigrations(pool,files.slice(0,-1));
+      setEnv(env);
+      await assertStagingCelestialMigrationReady(pool);
+      await assert.rejects(assertMigrationStartupReady(pool));
+      for(const override of [{NODE_ENV:'production'},{PZD_RUNTIME_PROFILE:'production'},{PZD_STAGING_TOURNAMENT_ENABLED:'false'},{PZD_STAGING_CERTIFICATE_SCHEMA_BRIDGE_ENABLED:'true'},{PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED:'true'},{PZD_STAGING_DATABASE_URL:'postgresql://remote.example/pzd_staging'},{PZD_STAGING_DATABASE_URL:'postgresql://localhost/other'}]){
+        setEnv({...env,...override});
+        await assert.rejects(assertStagingCelestialMigrationReady(pool),/Rotation bridge requires/);
+      }
+      setEnv(env);
+      const probe=await pool.connect();
+      try{
+        await probe.query('BEGIN');
+        await probe.query('CREATE TABLE public.tournament_rotatable_evidence_certificate (unused integer)');
+        await assert.rejects(assertStagingCelestialMigrationReady(probe));
+      }finally{try{await probe.query('ROLLBACK');}finally{probe.release();}}
+      await applyMigrations(pool,files);
+      await assertStagingCelestialMigrationReady(pool);
+      process.env.PZD_STAGING_ROTATION_SCHEMA_BRIDGE_ENABLED='false';
+      await assertStagingCelestialMigrationReady(pool);
+      await assertMigrationStartupReady(pool);
+      console.log('PZD66_ROTATION_ENV_BRIDGE '+JSON.stringify({predecessor:'accepted',strictPredecessor:'denied',invalidEnvironments:'denied',partial:'denied',current:'accepted',canonicalWrappers:'exact'}));
+    }finally{
+      setEnv(previous);
       if(pool)await pool.end();
       if(created)await admin.query('DROP DATABASE pzd_staging');
       await admin.end();
@@ -931,7 +1062,7 @@ describe('PZD-41 F2 versioned migrations and privileges', () => {
         (err: { code?: string }) => err.code === '42501',
       );
       const auditRows = await audit.query(`SELECT count(*)::int AS n FROM pzd_schema_migration`);
-      assert.equal(Number(auditRows.rows[0].n), 14);
+      assert.equal(Number(auditRows.rows[0].n), 16);
       await assert.rejects(
         audit.query(`DELETE FROM tournament_f2c_rank_snapshot`),
         (err: { code?: string }) => err.code === '42501',
@@ -1405,12 +1536,12 @@ async function dumpAndRestore(
   if ((await commandExists('pg_dump')) && (await commandExists('pg_restore'))) {
     await command('pg_dump', [
       '-h', source.hostname, '-p', port, '-U', user, '-d', sourceDb,
-      '--format=custom', '--no-owner', '--file', dumpFile,
+      '--format=custom', '--file', dumpFile,
     ], password);
     await recreate(targetDb);
     await command('pg_restore', [
       '-h', source.hostname, '-p', port, '-U', user, '-d', targetDb,
-      '--no-owner', '--exit-on-error', dumpFile,
+      '--exit-on-error', dumpFile,
     ], password);
     return 'host-binaries';
   }
@@ -1426,7 +1557,7 @@ async function dumpAndRestore(
       '-e', `PGPASSWORD=${password}`, '-v', volume,
       'postgres:18', 'pg_dump',
       '-h', 'host.docker.internal', '-p', port, '-U', user, '-d', sourceDb,
-      '--format=custom', '--no-owner', '--file', '/dump/pzd.dump',
+      '--format=custom', '--file', '/dump/pzd.dump',
     ]);
     await recreate(targetDb);
     await command('docker', [
@@ -1434,7 +1565,7 @@ async function dumpAndRestore(
       '-e', `PGPASSWORD=${password}`, '-v', volume,
       'postgres:18', 'pg_restore',
       '-h', 'host.docker.internal', '-p', port, '-U', user, '-d', targetDb,
-      '--no-owner', '--exit-on-error', '/dump/pzd.dump',
+      '--exit-on-error', '/dump/pzd.dump',
     ]);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
