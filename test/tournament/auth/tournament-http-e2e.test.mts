@@ -1364,7 +1364,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       // Opt-in extended run: real independent HTTP completions, no cloned seals.
       // Keep mandatory PR regression bounded; dedicated CI job runs this ladder.
       if(process.env.PZD66_EXTENDED_LOAD==='1'){
-        for(const target of [25,100]){
+        for(const target of (process.env.PZD66_SCALE_LOAD==='1'?[500,1000]:[25,100])){
           while(loadPlayers.length<target){
             const start=loadPlayers.length;
             const batch=await Promise.all(Array.from({length:Math.min(4,target-start)},(_,i)=>addLoadPlayer(start+i)));
@@ -1392,12 +1392,19 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             const readPage=(service:F2CRankingService,cursor?:string)=>board==='daily'
               ?service.readDaily({date:env.today,category:'ALL',pageSize:50,cursor})
               :service.readWeekly({weekStart,category:'ALL',pageSize:50,cursor});
+            // Large ladder: strict full-board oracle once, then compare every
+            // candidate page to its exact ordered slice (no repeated strict replay).
+            const fullOracle=target>=500?await (board==='daily'
+              ?strictRanks.readDaily({date:env.today,category:'ALL',pageSize:1000})
+              :strictRanks.readWeekly({weekStart,category:'ALL',pageSize:1000})):undefined;
+            if(fullOracle){assert.ok(fullOracle.ok);assert.equal(fullOracle.rows.length,target);assert.ok(!fullOracle.nextCursor);}
             const expectedPages:Awaited<ReturnType<typeof readPage>>[]=[];
             const ids=new Set<string>();
             let cursor:string|undefined;
             do{
-              const page=await readPage(strictRanks,cursor);
+              const page=await readPage(fullOracle?loadRanks:strictRanks,cursor);
               assert.ok(page.ok);
+              if(fullOracle?.ok)assert.deepEqual(page.rows,fullOracle.rows.slice(expectedPages.length*50,(expectedPages.length+1)*50));
               expectedPages.push(page);
               for(const row of page.rows){
                 assert.equal(row.rank,1);
@@ -1405,7 +1412,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
                 assert.ok(!ids.has(row.playerId));
                 ids.add(row.playerId);
               }
-              assert.deepEqual(await readPage(loadRanks,cursor),page);
+              if(!fullOracle)assert.deepEqual(await readPage(loadRanks,cursor),page);
               cursor=page.nextCursor??undefined;
             }while(cursor);
             assert.deepEqual(ids,new Set(loadPlayers.map(p=>p.playerId)));
