@@ -39,7 +39,7 @@ const VERIFIED_EVIDENCE_SQL = `
       SELECT DISTINCT c.series_id,l.admission_id
       FROM selected c JOIN public.accepted_move_ledger l
         ON l.series_key=c.series_id::text AND l.player_id=c.player_id
-    ), journal_evidence AS (
+    ), journal_evidence AS MATERIALIZED (
       SELECT k.series_id,jsonb_agg(jsonb_build_array(j.admission_id,j.outcome,j.command_type,j.admission_seq,j.player_id,j.series_key,j.trusted_received_at_ms) ORDER BY j.admission_id) AS evidence
       FROM journal_keys k JOIN public.command_admission_journal j
         ON j.series_key=k.series_id::text AND j.admission_id=k.admission_id
