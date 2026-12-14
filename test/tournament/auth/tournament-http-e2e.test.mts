@@ -1316,7 +1316,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               if(Array.isArray(node.Plans))for(const child of node.Plans)walk(child);
             };
             walk(root.Plan);
-            console.log('PZD66_DIGEST_EXPLAIN '+JSON.stringify({players:target,executionMs:root['Execution Time'],planningMs:root['Planning Time'],nodes}));
+            console.log('PZD66_DIGEST_EXPLAIN '+JSON.stringify({players:target,executionMs:root['Execution Time'],planningMs:root['Planning Time'],tempReadBlocks:root.Plan['Temp Read Blocks'],tempWrittenBlocks:root.Plan['Temp Written Blocks'],nodes}));
           }finally{try{await diagnostic.query('ROLLBACK');}finally{diagnostic.release();}}
           for(const board of ['daily','weekly'] as const){
             const readPage=(service:F2CRankingService,cursor?:string)=>board==='daily'

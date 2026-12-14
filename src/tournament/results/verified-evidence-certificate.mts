@@ -35,16 +35,11 @@ const VERIFIED_EVIDENCE_SQL = `
       WHERE (SELECT count(*) FROM public.tournament_utc_daily_manifest m WHERE m.manifest_digest=d.manifest_digest)=1
         AND (SELECT count(*) FROM public.tournament_celestial_row_plan p WHERE p.manifest_digest=d.manifest_digest)=6
     )
-    , selected_ledger AS MATERIALIZED (
-      SELECT c.series_id, l AS ledger_row
+    , journal_keys AS MATERIALIZED (
+      SELECT DISTINCT c.series_id,l.admission_id
       FROM selected c JOIN public.accepted_move_ledger l
         ON l.series_key=c.series_id::text AND l.player_id=c.player_id
-    ), ledger_evidence AS MATERIALIZED (
-      SELECT series_id, jsonb_agg(to_jsonb(ledger_row) ORDER BY (ledger_row).subgame_ordinal,(ledger_row).admission_seq,(ledger_row).admission_id) AS evidence
-      FROM selected_ledger GROUP BY series_id
-    ), journal_keys AS MATERIALIZED (
-      SELECT DISTINCT series_id,(ledger_row).admission_id AS admission_id FROM selected_ledger
-    ), journal_evidence AS MATERIALIZED (
+    ), journal_evidence AS (
       SELECT k.series_id,jsonb_agg(jsonb_build_array(j.admission_id,j.outcome,j.command_type,j.admission_seq,j.player_id,j.series_key,j.trusted_received_at_ms) ORDER BY j.admission_id) AS evidence
       FROM journal_keys k JOIN public.command_admission_journal j
         ON j.series_key=k.series_id::text AND j.admission_id=k.admission_id
@@ -56,7 +51,7 @@ const VERIFIED_EVIDENCE_SQL = `
       'fence', (SELECT jsonb_build_array(f.status, f.writer_generation, f.score, f.results_published) FROM public.series_fence_state f WHERE f.series_key=c.series_id::text),
       'bindings', (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.subgame_ordinal) FROM public.trusted_challenge_binding b WHERE b.series_key=c.series_id::text AND b.player_id=c.player_id),
       'snapshots', (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.subgame_ordinal) FROM public.authoritative_game_snapshot s WHERE s.series_key=c.series_id::text AND s.player_id=c.player_id),
-      'ledger', ledger.evidence,
+      'ledger', (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.subgame_ordinal,l.admission_seq,l.admission_id) FROM public.accepted_move_ledger l WHERE l.series_key=c.series_id::text AND l.player_id=c.player_id),
       'journal', journal.evidence,
       'shared_manifest_evidence', shared.digest,
       'completion', (SELECT to_jsonb(x) FROM public.tournament_daily_series_completion x WHERE x.series_id=c.series_id),
@@ -66,7 +61,6 @@ const VERIFIED_EVIDENCE_SQL = `
       'provenance', (SELECT to_jsonb(x) FROM public.tournament_f2b_trusted_provenance x WHERE x.series_id=c.series_id)
     )::text,'UTF8')), 'hex') AS digest
     FROM selected c JOIN shared_evidence shared ON shared.manifest_digest=c.manifest_digest
-    LEFT JOIN ledger_evidence ledger ON ledger.series_id=c.series_id
     LEFT JOIN journal_evidence journal ON journal.series_id=c.series_id
   `;
 
