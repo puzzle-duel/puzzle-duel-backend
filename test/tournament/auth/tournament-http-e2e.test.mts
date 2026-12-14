@@ -39,7 +39,7 @@ import { F2CRankingService, formatUtcDate } from '../../../src/tournament/result
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
 import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
-import { explainVerifiedEvidenceCandidate, issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate, persistRotatedCertificateCandidate, readRotatedCertificateBatchCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
+import { assertEvidenceQueryParityCandidate, explainVerifiedEvidenceCandidate, issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate, persistRotatedCertificateCandidate, readRotatedCertificateBatchCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
 import { CertificateKeyPolicy, type CertificateKeyConfig } from '../../../src/tournament/results/certificate-key-policy.mts';
 import { backfillCertificateBatchCandidate, auditCertificateCoverageCandidate } from '../../../src/tournament/results/certificate-backfill-candidate.mts';
 import { resolveActiveSubgameOrdinal } from '../../../src/tournament/claims/active-ordinal.mts';
@@ -1306,6 +1306,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           try{
             await diagnostic.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
             const ids=loadPlayers.map(p=>p.seriesId);
+            await assertEvidenceQueryParityCandidate(diagnostic,ids);
             const plan=await explainVerifiedEvidenceCandidate(diagnostic,ids);
             assert.ok(Array.isArray(plan)&&plan.length===1);
             const root=plan[0];

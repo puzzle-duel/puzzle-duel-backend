@@ -35,6 +35,58 @@ const VERIFIED_EVIDENCE_SQL = `
       WHERE (SELECT count(*) FROM public.tournament_utc_daily_manifest m WHERE m.manifest_digest=d.manifest_digest)=1
         AND (SELECT count(*) FROM public.tournament_celestial_row_plan p WHERE p.manifest_digest=d.manifest_digest)=6
     )
+    , selected_ledger AS MATERIALIZED (
+      SELECT c.series_id, l AS ledger_row
+      FROM selected c JOIN public.accepted_move_ledger l
+        ON l.series_key=c.series_id::text AND l.player_id=c.player_id
+    ), ledger_evidence AS MATERIALIZED (
+      SELECT series_id, jsonb_agg(to_jsonb(ledger_row) ORDER BY (ledger_row).subgame_ordinal,(ledger_row).admission_seq,(ledger_row).admission_id) AS evidence
+      FROM selected_ledger GROUP BY series_id
+    ), journal_keys AS MATERIALIZED (
+      SELECT DISTINCT series_id,(ledger_row).admission_id AS admission_id FROM selected_ledger
+    ), journal_evidence AS MATERIALIZED (
+      SELECT k.series_id,jsonb_agg(jsonb_build_array(j.admission_id,j.outcome,j.command_type,j.admission_seq,j.player_id,j.series_key,j.trusted_received_at_ms) ORDER BY j.admission_id) AS evidence
+      FROM journal_keys k JOIN public.command_admission_journal j
+        ON j.series_key=k.series_id::text AND j.admission_id=k.admission_id
+      GROUP BY k.series_id
+    )
+    SELECT c.series_id::text AS series_id, encode(sha256(convert_to(jsonb_build_object(
+      'encoding', 'pzd-evidence-pg18-v2',
+      'claim', jsonb_build_array(c.series_id, c.player_id, to_char(c.original_utc_date,'YYYY-MM-DD'), c.started_at_ms, c.manifest_digest, c.status),
+      'fence', (SELECT jsonb_build_array(f.status, f.writer_generation, f.score, f.results_published) FROM public.series_fence_state f WHERE f.series_key=c.series_id::text),
+      'bindings', (SELECT jsonb_agg(to_jsonb(b) ORDER BY b.subgame_ordinal) FROM public.trusted_challenge_binding b WHERE b.series_key=c.series_id::text AND b.player_id=c.player_id),
+      'snapshots', (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.subgame_ordinal) FROM public.authoritative_game_snapshot s WHERE s.series_key=c.series_id::text AND s.player_id=c.player_id),
+      'ledger', ledger.evidence,
+      'journal', journal.evidence,
+      'shared_manifest_evidence', shared.digest,
+      'completion', (SELECT to_jsonb(x) FROM public.tournament_daily_series_completion x WHERE x.series_id=c.series_id),
+      'scores', (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.subgame_ordinal) FROM public.tournament_verified_subgame_score x WHERE x.series_id=c.series_id),
+      'categories', (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.category) FROM public.tournament_daily_result_category x WHERE x.series_id=c.series_id),
+      'badge', (SELECT to_jsonb(x) FROM public.tournament_on_time_badge x WHERE x.series_id=c.series_id),
+      'provenance', (SELECT to_jsonb(x) FROM public.tournament_f2b_trusted_provenance x WHERE x.series_id=c.series_id)
+    )::text,'UTF8')), 'hex') AS digest
+    FROM selected c JOIN shared_evidence shared ON shared.manifest_digest=c.manifest_digest
+    LEFT JOIN ledger_evidence ledger ON ledger.series_id=c.series_id
+    LEFT JOIN journal_evidence journal ON journal.series_id=c.series_id
+  `;
+
+// Frozen pre-optimization query, used only by explicit CI parity diagnostics.
+const BASELINE_EVIDENCE_SQL = `
+    WITH selected AS MATERIALIZED (
+      SELECT series_id, player_id, original_utc_date, started_at_ms, manifest_digest, status
+      FROM public.tournament_daily_claim WHERE series_id=ANY($1::uuid[]) AND status='COMPLETED'
+    ), distinct_manifests AS MATERIALIZED (
+      SELECT DISTINCT manifest_digest FROM selected
+    ), shared_evidence AS MATERIALIZED (
+      SELECT d.manifest_digest, encode(sha256(convert_to(jsonb_build_object(
+        'encoding', 'pzd-shared-manifest-pg18-v1',
+        'manifest', (SELECT jsonb_agg(jsonb_build_array(m.manifest_digest,m.content_version,m.manifest_text) ORDER BY m.utc_date) FROM public.tournament_utc_daily_manifest m WHERE m.manifest_digest=d.manifest_digest),
+        'plans', (SELECT jsonb_agg(jsonb_build_array(p.subgame_ordinal,p.manifest_id,p.row_plan_version,p.board_size,p.move_limit,p.row_capacity,encode(p.row_payload,'hex'),p.row_plan_digest) ORDER BY p.subgame_ordinal) FROM public.tournament_celestial_row_plan p WHERE p.manifest_digest=d.manifest_digest)
+      )::text,'UTF8')), 'hex') AS digest
+      FROM distinct_manifests d
+      WHERE (SELECT count(*) FROM public.tournament_utc_daily_manifest m WHERE m.manifest_digest=d.manifest_digest)=1
+        AND (SELECT count(*) FROM public.tournament_celestial_row_plan p WHERE p.manifest_digest=d.manifest_digest)=6
+    )
     SELECT c.series_id::text AS series_id, encode(sha256(convert_to(jsonb_build_object(
       'encoding', 'pzd-evidence-pg18-v2',
       'claim', jsonb_build_array(c.series_id, c.player_id, to_char(c.original_utc_date,'YYYY-MM-DD'), c.started_at_ms, c.manifest_digest, c.status),
@@ -54,6 +106,12 @@ const VERIFIED_EVIDENCE_SQL = `
     )::text,'UTF8')), 'hex') AS digest
     FROM selected c JOIN shared_evidence shared ON shared.manifest_digest=c.manifest_digest
   `;
+
+export async function assertEvidenceQueryParityCandidate(client:pg.PoolClient,seriesIds:readonly string[]):Promise<void>{
+  const baseline=await client.query(BASELINE_EVIDENCE_SQL,[seriesIds]);
+  const candidate=await verifiedEvidenceDigests(client,seriesIds);
+  if(baseline.rows.length!==candidate.size||baseline.rows.some(row=>candidate.get(row.series_id)!==row.digest))throw new Error('CERTIFICATE_DIGEST_PARITY_MISMATCH');
+}
 
 /** Diagnostic only: executes the identical digest query, never changes authority. */
 export async function explainVerifiedEvidenceCandidate(client:pg.PoolClient,seriesIds:readonly string[]):Promise<unknown>{
