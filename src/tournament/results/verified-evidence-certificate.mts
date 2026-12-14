@@ -19,10 +19,7 @@ const HEX = /^[0-9a-f]{64}$/;
 // Include full selected row JSON for ledger/snapshot/binding/publication and
 // explicit journal fields used by loadProof. Hex encode binary plans independent
 // of bytea_output. This prototype supports durable Celestial manifests only.
-export async function verifiedEvidenceDigests(db: Db, seriesIds: readonly string[]): Promise<Map<string, string>> {
-  if (seriesIds.length > 1000 || new Set(seriesIds).size !== seriesIds.length) throw new Error('CERTIFICATE_BATCH_INVALID');
-  if (seriesIds.length === 0) return new Map();
-  const response = await db.query<{ series_id: string; digest: string }>(`
+const VERIFIED_EVIDENCE_SQL = `
     WITH selected AS MATERIALIZED (
       SELECT series_id, player_id, original_utc_date, started_at_ms, manifest_digest, status
       FROM public.tournament_daily_claim WHERE series_id=ANY($1::uuid[]) AND status='COMPLETED'
@@ -56,7 +53,21 @@ export async function verifiedEvidenceDigests(db: Db, seriesIds: readonly string
       'provenance', (SELECT to_jsonb(x) FROM public.tournament_f2b_trusted_provenance x WHERE x.series_id=c.series_id)
     )::text,'UTF8')), 'hex') AS digest
     FROM selected c JOIN shared_evidence shared ON shared.manifest_digest=c.manifest_digest
-  `, [seriesIds]);
+  `;
+
+/** Diagnostic only: executes the identical digest query, never changes authority. */
+export async function explainVerifiedEvidenceCandidate(client:pg.PoolClient,seriesIds:readonly string[]):Promise<unknown>{
+  if(!seriesIds.length||seriesIds.length>1000||new Set(seriesIds).size!==seriesIds.length)throw new Error('CERTIFICATE_BATCH_INVALID');
+  const isolation=await client.query("SELECT current_setting('transaction_isolation') AS isolation, current_setting('transaction_read_only') AS read_only");
+  if(isolation.rows[0]?.isolation!=='repeatable read'||isolation.rows[0]?.read_only!=='on')throw new Error('CERTIFICATE_SNAPSHOT_REQUIRED');
+  const result=await client.query('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON, TIMING OFF) '+VERIFIED_EVIDENCE_SQL,[seriesIds]);
+  return result.rows[0]?.['QUERY PLAN'];
+}
+
+export async function verifiedEvidenceDigests(db: Db, seriesIds: readonly string[]): Promise<Map<string, string>> {
+  if (seriesIds.length > 1000 || new Set(seriesIds).size !== seriesIds.length) throw new Error('CERTIFICATE_BATCH_INVALID');
+  if (seriesIds.length === 0) return new Map();
+  const response = await db.query<{ series_id: string; digest: string }>(VERIFIED_EVIDENCE_SQL, [seriesIds]);
   const digests = new Map<string,string>();
   const requested = new Set(seriesIds);
   for (const row of response.rows) {

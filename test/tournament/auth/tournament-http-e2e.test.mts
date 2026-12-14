@@ -39,7 +39,7 @@ import { F2CRankingService, formatUtcDate } from '../../../src/tournament/result
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
 import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
-import { issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate, persistRotatedCertificateCandidate, readRotatedCertificateBatchCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
+import { explainVerifiedEvidenceCandidate, issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate, persistRotatedCertificateCandidate, readRotatedCertificateBatchCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
 import { CertificateKeyPolicy, type CertificateKeyConfig } from '../../../src/tournament/results/certificate-key-policy.mts';
 import { backfillCertificateBatchCandidate, auditCertificateCoverageCandidate } from '../../../src/tournament/results/certificate-backfill-candidate.mts';
 import { resolveActiveSubgameOrdinal } from '../../../src/tournament/claims/active-ordinal.mts';
@@ -1302,6 +1302,21 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           }
           const count=await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion');
           assert.equal(count.rows[0].n,target);
+          const diagnostic=await env.pool.connect();
+          try{
+            await diagnostic.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+            const ids=loadPlayers.map(p=>p.seriesId);
+            const plan=await explainVerifiedEvidenceCandidate(diagnostic,ids);
+            assert.ok(Array.isArray(plan)&&plan.length===1);
+            const root=plan[0];
+            const nodes:Record<string,unknown>[]=[];
+            const walk=(node:Record<string,unknown>)=>{
+              nodes.push(Object.fromEntries(['Node Type','Relation Name','Index Name','Actual Rows','Actual Loops','Shared Hit Blocks','Shared Read Blocks','Temp Read Blocks','Temp Written Blocks','Rows Removed by Filter'].map(k=>[k,node[k]])));
+              if(Array.isArray(node.Plans))for(const child of node.Plans)walk(child);
+            };
+            walk(root.Plan);
+            console.log('PZD66_DIGEST_EXPLAIN '+JSON.stringify({players:target,executionMs:root['Execution Time'],planningMs:root['Planning Time'],nodes}));
+          }finally{try{await diagnostic.query('ROLLBACK');}finally{diagnostic.release();}}
           for(const board of ['daily','weekly'] as const){
             const readPage=(service:F2CRankingService,cursor?:string)=>board==='daily'
               ?service.readDaily({date:env.today,category:'ALL',pageSize:50,cursor})
