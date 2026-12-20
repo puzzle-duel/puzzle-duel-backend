@@ -88,10 +88,27 @@ export function stagingConfig(env: NodeJS.ProcessEnv = process.env) {
   }
   const appleAudiences = csvAudiences(env.PZD_STAGING_APPLE_AUDIENCES);
   const googleAudiences = csvAudiences(env.PZD_STAGING_GOOGLE_AUDIENCES);
+  assertStagingAppleAudiences(appleAudiences);
   return {
     host, port, databaseUrl, guestAuthEnabled, guestRetryEnabled, keyPath, keyId,
     appleAudiences, googleAudiences,
   };
+}
+
+/** Staging Apple audience is the staging iOS Bundle ID only. Production Bundle
+ * ID and mixed lists fail closed so a production identity token cannot mint a
+ * staging session. Empty remains allowed until the owner sets the env var. */
+export const STAGING_APPLE_BUNDLE_ID = 'app.puzzleduel.puzzleDuelMobile.staging';
+export const PRODUCTION_APPLE_BUNDLE_ID = 'app.puzzleduel.puzzleDuelMobile';
+
+export function assertStagingAppleAudiences(audiences: readonly string[]): void {
+  if (!audiences.length) return;
+  if (audiences.includes(PRODUCTION_APPLE_BUNDLE_ID)) {
+    throw new Error('Staging Apple audiences must not include the production Bundle ID');
+  }
+  if (audiences.length !== 1 || audiences[0] !== STAGING_APPLE_BUNDLE_ID) {
+    throw new Error('Staging Apple audiences must be exactly the staging Bundle ID');
+  }
 }
 
 export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
