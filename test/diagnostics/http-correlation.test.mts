@@ -38,6 +38,8 @@ test('structured output is allowlisted and excludes request data', () => {
 test('staging error reasons are exact allowlisted codes, never raw exception text', () => {
   assert.equal(safeDiagnosticErrorCode('WRITER_NOT_AUTHORIZED'), 'WRITER_NOT_AUTHORIZED');
   assert.equal(safeDiagnosticErrorCode('ADVANCE_NOT_ELIGIBLE'), 'ADVANCE_NOT_ELIGIBLE');
+  assert.equal(safeDiagnosticErrorCode('IDEMPOTENCY_PAYLOAD_CONFLICT'), 'IDEMPOTENCY_PAYLOAD_CONFLICT');
+  assert.equal(safeDiagnosticErrorCode('NO_NEXT_ORDINAL'), 'NO_NEXT_ORDINAL');
   assert.equal(safeDiagnosticErrorCode('STALE_WRITER'), 'STALE_WRITER');
   assert.equal(safeDiagnosticErrorCode('WRITER_STILL_ACTIVE'), 'WRITER_STILL_ACTIVE');
   for (const code of ['INVALID_REFRESH', 'REFRESH_REPLAY', 'REFRESH_EXPIRED',
@@ -82,6 +84,16 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
     inspectorAllowlist,
     /\bADVANCE_NOT_ELIGIBLE\b/,
     'Inspector allowed_codes must include ADVANCE_NOT_ELIGIBLE',
+  );
+  assert.match(
+    inspectorAllowlist,
+    /\bIDEMPOTENCY_PAYLOAD_CONFLICT\b/,
+    'Inspector allowed_codes must include IDEMPOTENCY_PAYLOAD_CONFLICT',
+  );
+  assert.match(
+    inspectorAllowlist,
+    /\bNO_NEXT_ORDINAL\b/,
+    'Inspector allowed_codes must include NO_NEXT_ORDINAL',
   );
   assert.equal(diagnosticRoute('/v1/tournament/series/secret-series-id/command'), 'tournament_command');
   assert.equal(diagnosticRoute('/v1/tournament/series/secret-series-id'), 'tournament_series');
