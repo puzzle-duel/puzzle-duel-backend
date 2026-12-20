@@ -880,6 +880,9 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           send(res, 409, {
             error: decision.reason,
             admissionResult: decision.admissionResult ?? null,
+            ...(decision.advanceAdmission
+              ? { advanceAdmission: decision.advanceAdmission }
+              : {}),
           });
           return;
         }

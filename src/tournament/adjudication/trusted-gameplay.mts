@@ -107,6 +107,13 @@ export type TrustedGameplayDecision =
       checkpointUnchanged?: boolean;
       ledgerUnchanged?: boolean;
       admissionResult?: ImmutableAdmissionResult;
+      /** Privacy-safe historical admission; never includes IDs, hashes or keys. */
+      advanceAdmission?: {
+        outcome: 'applied' | 'rejected' | 'pending';
+        rejectReason?: string;
+        awaitAdvance?: boolean;
+        subgameOrdinal?: number;
+      };
     }
   | { decision: 'unavailable'; reason: 'INGRESS_UNAVAILABLE' };
 
@@ -1020,7 +1027,35 @@ export class TrustedGameplayService {
       if (admit.reason === 'INGRESS_UNAVAILABLE') {
         return { decision: 'unavailable', reason: 'INGRESS_UNAVAILABLE' };
       }
-      return { decision: 'reject', reason: 'IDEMPOTENCY_PAYLOAD_CONFLICT' };
+      // Same key, different actor/session digest. Keep the immutable historical
+      // admission; expose only its frozen outcome so the client can reconcile
+      // without minting a new key blindly.
+      const frozen =
+        admit.outcome === 'pending'
+          ? null
+          : await this.#journal.getResult(admit.existing.admissionId);
+      const rejectReason =
+        typeof frozen?.rejectReason === 'string' ? frozen.rejectReason : undefined;
+      const outcome =
+        admit.outcome === 'applied' ||
+        admit.outcome === 'rejected' ||
+        admit.outcome === 'pending'
+          ? admit.outcome
+          : 'pending';
+      return {
+        decision: 'reject',
+        reason: 'IDEMPOTENCY_PAYLOAD_CONFLICT',
+        advanceAdmission: {
+          outcome,
+          ...(rejectReason ? { rejectReason } : {}),
+          ...(typeof frozen?.awaitAdvance === 'boolean'
+            ? { awaitAdvance: frozen.awaitAdvance }
+            : {}),
+          ...(typeof frozen?.subgameOrdinal === 'number'
+            ? { subgameOrdinal: frozen.subgameOrdinal }
+            : {}),
+        },
+      };
     }
     if (admit.command.status === 'duplicate' && admit.outcome !== 'pending') {
       return this.#duplicateFromAdmission(admit.command.admissionId, auth);
