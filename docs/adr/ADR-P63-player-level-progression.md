@@ -52,6 +52,15 @@ rights, or PZD-56 badge prestige.
 Tests must cover threshold−1 / exact / threshold+1 for these and other
 boundaries (99/100/101, 249/250, 499/500, 999/1000/1001, large values).
 
+### Profile frame presentation supersede (PZD-71, 2026-12-21)
+
+Owner-approved PZD-71 supersedes **only** the Level→frame presentation mapping.
+Level/XP economy, awards, storage, and badge prestige stay unchanged. When
+`PZD_ADAPTIVE_LEAGUE_ENABLED` is ON, public/own profile JSON may include an
+optional `league` object. Existing `progression.frameTier` remains Level-derived
+so old clients stay compatible. New clients present frames from `league.leagueId`.
+Hiçlik has no league ornament. Flag OFF omits `league`.
+
 ### Profile frame tiers (automatic; not purchasable)
 
 | Min level | Tier wire |

@@ -70,6 +70,12 @@ import {
   isPublicProfilePath,
 } from '../profile/player-public-profile.mts';
 import { progressionAwardWireForOfficialSeries } from '../progression/progression-awards.mts';
+import {
+  drainLeagueProjectionOutbox,
+  LeagueReadError,
+  readLeagueStandings,
+  readLeagueToday,
+} from '../league/league-store.mts';
 
 const MAX_BODY = 16_384;
 export const RANKED_AUTH_REQUIRED_ERROR = 'RANKED_AUTH_REQUIRED' as const;
@@ -92,6 +98,8 @@ export function isAccountScopedReadPath(path: string): boolean {
     || path === PRACTICE_BADGE_SYNC_PATH
     || path === '/v1/diagnostics/reports'
     || path === WEEKLY_CALENDAR_PATH
+    || path === '/v1/tournament/league/standings'
+    || path === '/v1/tournament/league/today'
     || isPublicProfilePath(path);
 }
 
@@ -560,6 +568,22 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           }
           return;
         }
+        if (path === '/v1/tournament/league/standings' && method === 'GET') {
+          if (!accountScopedRequiresVerified(identity)) {
+            send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+            return;
+          }
+          await sendLeagueStandings(res, deps, account.playerId);
+          return;
+        }
+        if (path === '/v1/tournament/league/today' && method === 'GET') {
+          if (!accountScopedRequiresVerified(identity)) {
+            send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+            return;
+          }
+          await sendLeagueToday(res, deps, account.playerId, url);
+          return;
+        }
         if (path === WEEKLY_CALENDAR_PATH && method === 'GET') {
           const verified = accountScopedRequiresVerified(identity);
           const overview = await loadWeeklyTournamentOverview(deps.pool, {
@@ -949,6 +973,22 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         await sendLeaderboard(res, deps, session.playerId, 'weekly', url, identity.accountType !== 'guest');
         return;
       }
+      if (path === '/v1/tournament/league/standings' && method === 'GET') {
+        if (identity.accountType === 'guest') {
+          send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+          return;
+        }
+        await sendLeagueStandings(res, deps, session.playerId);
+        return;
+      }
+      if (path === '/v1/tournament/league/today' && method === 'GET') {
+        if (identity.accountType === 'guest') {
+          send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+          return;
+        }
+        await sendLeagueToday(res, deps, session.playerId, url);
+        return;
+      }
       send(res, 404, { error: 'NOT_FOUND' });
     } catch (error) {
       if (
@@ -1308,6 +1348,78 @@ async function sendVisibleWeeks(res: ServerResponse, deps: TournamentHttpDeps): 
   );
   const nowMs = Number(now.rows[0]?.ms);
   send(res, 200, { weeks: visibleWeekStarts(nowMs), serverNowMs: nowMs });
+}
+
+async function sendLeagueStandings(
+  res: ServerResponse,
+  deps: TournamentHttpDeps,
+  playerId: string,
+): Promise<void> {
+  try {
+    await drainLeagueProjectionOutbox(deps.pool);
+    const payload = await readLeagueStandings(deps.pool, playerId);
+    const rows = Array.isArray(payload.rows) ? payload.rows as Array<Record<string, unknown>> : [];
+    payload.rows = await enrichLeaderboardRows(
+      deps.pool,
+      playerId,
+      rows.map((row) => ({
+        playerId: String(row.playerId),
+        score: Number(row.score),
+        rank: Number(row.rank),
+        displayPosition: Number(row.displayPosition),
+        onTimeAwarded: false,
+        self: row.self === true,
+      })),
+      true,
+    );
+    send(res, 200, payload);
+  } catch (error) {
+    if (error instanceof LeagueReadError) {
+      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
+      send(res, status, { error: error.code });
+      return;
+    }
+    throw error;
+  }
+}
+
+async function sendLeagueToday(
+  res: ServerResponse,
+  deps: TournamentHttpDeps,
+  playerId: string,
+  url: URL,
+): Promise<void> {
+  const date = url.searchParams.get('date');
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    send(res, 400, { error: 'MALFORMED_REQUEST' });
+    return;
+  }
+  try {
+    await drainLeagueProjectionOutbox(deps.pool);
+    const payload = await readLeagueToday(deps.pool, playerId, date);
+    const rows = Array.isArray(payload.rows) ? payload.rows as Array<Record<string, unknown>> : [];
+    payload.rows = await enrichLeaderboardRows(
+      deps.pool,
+      playerId,
+      rows.map((row) => ({
+        playerId: String(row.playerId),
+        score: Number(row.score),
+        rank: Number(row.displayPosition),
+        displayPosition: Number(row.displayPosition),
+        onTimeAwarded: row.onTimeAwarded === true,
+        self: row.self === true,
+      })),
+      true,
+    );
+    send(res, 200, payload);
+  } catch (error) {
+    if (error instanceof LeagueReadError) {
+      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
+      send(res, status, { error: error.code });
+      return;
+    }
+    throw error;
+  }
 }
 
 async function sendLeaderboard(
