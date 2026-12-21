@@ -34,6 +34,24 @@ test('rejects missing runtime profile', () => {
 test('guest auth remains disabled by default', () => {
   assert.equal(stagingConfig(base).guestAuthEnabled, false);
 });
+test('staging Apple audiences accept only the staging Bundle ID', () => {
+  assert.deepEqual(stagingConfig(base).appleAudiences, []);
+  const config = stagingConfig({
+    ...base,
+    PZD_STAGING_APPLE_AUDIENCES: 'app.puzzleduel.puzzleDuelMobile.staging',
+  });
+  assert.deepEqual(config.appleAudiences, ['app.puzzleduel.puzzleDuelMobile.staging']);
+});
+test('staging Apple audiences reject production Bundle ID and mixed lists', () => {
+  assert.throws(() => stagingConfig({
+    ...base,
+    PZD_STAGING_APPLE_AUDIENCES: 'app.puzzleduel.puzzleDuelMobile',
+  }));
+  assert.throws(() => stagingConfig({
+    ...base,
+    PZD_STAGING_APPLE_AUDIENCES: 'app.puzzleduel.puzzleDuelMobile.staging,app.puzzleduel.puzzleDuelMobile',
+  }));
+});
 test('guest auth requires explicit private key path and key ID', () => {
   assert.throws(() => stagingConfig({ ...base, PZD_STAGING_GUEST_AUTH_ENABLED: 'true' }));
   assert.throws(() => stagingConfig({

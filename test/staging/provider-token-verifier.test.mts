@@ -124,6 +124,35 @@ test('reject missing expected nonce', () =>
     ProviderAssertionError,
   ));
 
+test('staging Apple audience rejects production Bundle ID tokens', () => {
+  const stagingAud = 'app.puzzleduel.puzzleDuelMobile.staging';
+  const productionAud = 'app.puzzleduel.puzzleDuelMobile';
+  assert.deepEqual(
+    verifyProviderAssertion({
+      ...input,
+      audiences: [stagingAud],
+      token: token({ aud: stagingAud }),
+    }),
+    { provider: 'apple', subject: 'subject' },
+  );
+  assert.throws(
+    () => verifyProviderAssertion({
+      ...input,
+      audiences: [stagingAud],
+      token: token({ aud: productionAud }),
+    }),
+    ProviderAssertionError,
+  );
+  assert.throws(
+    () => verifyProviderAssertion({
+      ...input,
+      audiences: [productionAud],
+      token: token({ aud: stagingAud }),
+    }),
+    ProviderAssertionError,
+  );
+});
+
 test('providerNonceMatches distinguishes Apple hash vs Google raw', () => {
   assert.equal(providerNonceMatches('apple', rawNonce, appleNonce), true);
   assert.equal(providerNonceMatches('apple', rawNonce, rawNonce), false);
