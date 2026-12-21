@@ -132,6 +132,7 @@ export function diagnosticRoute(url: string | undefined): string {
   if (path.includes('/leaderboards/weekly')) return 'leaderboard_weekly';
   if (path === '/v1/tournament/league/standings') return 'league_standings';
   if (path === '/v1/tournament/league/today') return 'league_today';
+  if (path === '/v1/tournament/league/summit') return 'league_summit';
   if (path === '/v1/tournament/calendar') return 'tournament_calendar';
   if (path.includes('/manifests/')) return 'tournament_manifest';
   if (path === '/v1/tournament/devices/register') return 'tournament_device_register';

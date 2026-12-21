@@ -74,7 +74,9 @@ import {
   drainLeagueProjectionOutbox,
   LeagueReadError,
   readLeagueStandings,
+  readLeagueSummit,
   readLeagueToday,
+  summitQueryRejected,
 } from '../league/league-store.mts';
 
 const MAX_BODY = 16_384;
@@ -100,6 +102,7 @@ export function isAccountScopedReadPath(path: string): boolean {
     || path === WEEKLY_CALENDAR_PATH
     || path === '/v1/tournament/league/standings'
     || path === '/v1/tournament/league/today'
+    || path === '/v1/tournament/league/summit'
     || isPublicProfilePath(path);
 }
 
@@ -584,6 +587,14 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           await sendLeagueToday(res, deps, account.playerId, url);
           return;
         }
+        if (path === '/v1/tournament/league/summit' && method === 'GET') {
+          if (!accountScopedRequiresVerified(identity)) {
+            send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+            return;
+          }
+          await sendLeagueSummit(res, deps, account.playerId, url);
+          return;
+        }
         if (path === WEEKLY_CALENDAR_PATH && method === 'GET') {
           const verified = accountScopedRequiresVerified(identity);
           const overview = await loadWeeklyTournamentOverview(deps.pool, {
@@ -989,6 +1000,14 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         await sendLeagueToday(res, deps, session.playerId, url);
         return;
       }
+      if (path === '/v1/tournament/league/summit' && method === 'GET') {
+        if (identity.accountType === 'guest') {
+          send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+          return;
+        }
+        await sendLeagueSummit(res, deps, session.playerId, url);
+        return;
+      }
       send(res, 404, { error: 'NOT_FOUND' });
     } catch (error) {
       if (
@@ -1376,6 +1395,66 @@ async function sendLeagueStandings(
   } catch (error) {
     if (error instanceof LeagueReadError) {
       const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
+      send(res, status, { error: error.code });
+      return;
+    }
+    throw error;
+  }
+}
+
+async function sendLeagueSummit(
+  res: ServerResponse,
+  deps: TournamentHttpDeps,
+  playerId: string,
+  url: URL,
+): Promise<void> {
+  if (summitQueryRejected(url)) {
+    send(res, 400, { error: 'MALFORMED_REQUEST' });
+    return;
+  }
+  try {
+    const payload = await readLeagueSummit(
+      deps.pool,
+      playerId,
+      url.searchParams.get('cursor'),
+    );
+    const rows = Array.isArray(payload.rows) ? payload.rows as Array<Record<string, unknown>> : [];
+    const leagueByPlayer = new Map(
+      rows.map((row) => [String(row.playerId), {
+        leagueId: String(row.leagueId),
+        division: Number(row.division),
+      }]),
+    );
+    const enriched = await enrichLeaderboardRows(
+      deps.pool,
+      playerId,
+      rows.map((row) => ({
+        playerId: String(row.playerId),
+        score: Number(row.score),
+        rank: Number(row.rank),
+        displayPosition: Number(row.displayPosition),
+        onTimeAwarded: false,
+        self: row.self === true,
+      })),
+      true,
+    );
+    payload.rows = enriched.map((row, index) => {
+      const source = rows[index]!;
+      const league = leagueByPlayer.get(String(source.playerId));
+      return {
+        ...row,
+        leagueId: league?.leagueId,
+        division: league?.division,
+      };
+    });
+    send(res, 200, payload);
+  } catch (error) {
+    if (error instanceof LeagueReadError) {
+      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY'
+        ? 404
+        : error.code === 'MALFORMED_REQUEST'
+          ? 400
+          : 409;
       send(res, status, { error: error.code });
       return;
     }

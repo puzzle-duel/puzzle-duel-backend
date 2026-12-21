@@ -131,6 +131,19 @@ CREATE INDEX IF NOT EXISTS league_projection_week_player_idx
 CREATE INDEX IF NOT EXISTS league_weekly_group_score_idx
   ON public.league_weekly_score_projection (season_id, group_id, total_score DESC, player_id);
 
+CREATE TABLE IF NOT EXISTS public.league_summit_tier (
+  season_id TEXT PRIMARY KEY REFERENCES public.league_season (season_id),
+  tier_index INT NOT NULL CHECK (tier_index >= 0),
+  league_id TEXT NOT NULL,
+  division INT NOT NULL CHECK (division >= 0),
+  eligible_count INT NOT NULL CHECK (eligible_count >= 0),
+  revision BIGINT NOT NULL CHECK (revision >= 1),
+  updated_at_ms BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS league_membership_tier_idx
+  ON public.league_player_membership (season_id, tier_index, player_id);
+
 COMMENT ON TABLE public.league_verified_score_projection IS
   'PZD-71 verified weekly score projection. Written only after trusted F2-B publication. League GET never replays gameplay.';
 
@@ -143,6 +156,7 @@ REVOKE ALL ON public.league_weekly_score_projection FROM PUBLIC;
 REVOKE ALL ON public.league_score_projection_outbox FROM PUBLIC;
 REVOKE ALL ON public.league_season_result FROM PUBLIC;
 REVOKE ALL ON public.league_movement_journal FROM PUBLIC;
+REVOKE ALL ON public.league_summit_tier FROM PUBLIC;
 
 GRANT SELECT, INSERT, UPDATE ON public.league_policy_version TO pzd_app_runtime;
 GRANT SELECT, INSERT, UPDATE ON public.league_season TO pzd_app_runtime;
@@ -153,3 +167,4 @@ GRANT SELECT, INSERT, UPDATE ON public.league_weekly_score_projection TO pzd_app
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.league_score_projection_outbox TO pzd_app_runtime;
 GRANT SELECT, INSERT ON public.league_season_result TO pzd_app_runtime;
 GRANT SELECT, INSERT ON public.league_movement_journal TO pzd_app_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.league_summit_tier TO pzd_app_runtime;

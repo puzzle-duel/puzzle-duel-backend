@@ -40,6 +40,15 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'VERIFY_FAIL: league_group_rank_idx missing';
   END IF;
+  IF to_regclass('public.league_summit_tier') IS NULL THEN
+    RAISE EXCEPTION 'VERIFY_FAIL: league_summit_tier missing';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE schemaname = 'public' AND indexname = 'league_membership_tier_idx'
+  ) THEN
+    RAISE EXCEPTION 'VERIFY_FAIL: league_membership_tier_idx missing';
+  END IF;
   IF has_table_privilege('pzd_app_runtime', 'public.league_verified_score_projection', 'UPDATE')
      OR has_table_privilege('pzd_app_runtime', 'public.league_verified_score_projection', 'DELETE')
   THEN

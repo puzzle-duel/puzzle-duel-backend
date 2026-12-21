@@ -72,6 +72,7 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
   assert.equal(diagnosticRoute('/v1/tournament/calendar'), 'tournament_calendar');
   assert.equal(diagnosticRoute('/v1/tournament/league/standings'), 'league_standings');
   assert.equal(diagnosticRoute('/v1/tournament/league/today?date=2026-12-21'), 'league_today');
+  assert.equal(diagnosticRoute('/v1/tournament/league/summit?cursor=abc'), 'league_summit');
   // Inspector staging-diagnostic-status.yml allowed_routes must keep parity.
   const inspectorAllowlist = readFileSync(
     join(repoRoot, '.github/workflows/staging-diagnostic-status.yml'),
