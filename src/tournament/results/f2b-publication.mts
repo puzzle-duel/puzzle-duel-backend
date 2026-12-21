@@ -58,6 +58,7 @@ import {
 import { onTournamentSeriesCompleted } from '../badges/badge-evaluators.mts';
 import { awardOfficialSeriesXp } from '../progression/progression-awards.mts';
 import { enqueueOfficialSeriesLiveRecoveryInTx } from '../progression/progression-live-recovery.mts';
+import { enqueueLeagueProjectionInTx } from '../league/league-store.mts';
 
 export const F2B_PROVENANCE_KEY_MIN_LENGTH = 32;
 
@@ -1289,6 +1290,15 @@ export class F2BPublicationService {
     // Publication-linked XP outbox INSIDE the same TX (savepoint-fenced).
     // Flag OFF / schema missing → no progression write. Failure never aborts F2-B.
     await enqueueOfficialSeriesLiveRecoveryInTx(
+      client,
+      proof.seriesId,
+      proof.playerId,
+      proof.completedAtMs,
+    );
+
+    // PZD-71: publication-linked league projection outbox. Flag OFF / schema
+    // missing → no write. Failure never aborts trusted F2-B publication.
+    await enqueueLeagueProjectionInTx(
       client,
       proof.seriesId,
       proof.playerId,
