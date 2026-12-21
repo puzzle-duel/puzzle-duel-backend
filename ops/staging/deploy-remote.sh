@@ -25,6 +25,50 @@ test -x /opt/pzd-node26/bin/node
 /opt/pzd-node26/bin/node /opt/pzd-node26/lib/node_modules/npm/bin/npm-cli.js ci --omit=dev --ignore-scripts
 ln -sfn "$release" "$base/current.next"
 mv -Tf "$base/current.next" "$current"
+# PZD-69: enable the owner-approved staging Apple audience without printing staging.env.
+# Google audiences, database URL and other keys stay untouched. Production Bundle ID is never written.
+ensure_staging_apple_audience() {
+  local envfile="$1"
+  local expected='app.puzzleduel.puzzleDuelMobile.staging'
+  local tmp count
+  [[ -f "$envfile" && ! -L "$envfile" ]] || { echo "staging.env missing or unsafe" >&2; return 1; }
+  tmp="$(mktemp "${envfile}.pzd69.XXXXXX")"
+  chmod 600 "$tmp"
+  if ! awk -v expected="$expected" '
+    BEGIN { found=0 }
+    /^PZD_STAGING_APPLE_AUDIENCES=/ {
+      found += 1
+      if (found > 1) exit 2
+      print "PZD_STAGING_APPLE_AUDIENCES=" expected
+      next
+    }
+    { print }
+    END {
+      if (found == 0) print "PZD_STAGING_APPLE_AUDIENCES=" expected
+    }
+  ' "$envfile" > "$tmp"; then
+    rm -f "$tmp"
+    echo "staging Apple audience update refused" >&2
+    return 1
+  fi
+  count="$(grep -c '^PZD_STAGING_APPLE_AUDIENCES=app.puzzleduel.puzzleDuelMobile.staging$' "$tmp" || true)"
+  if [[ "$count" != "1" ]] || grep -Eq '^PZD_STAGING_APPLE_AUDIENCES=.*app\.puzzleduel\.puzzleDuelMobile([^-.]|$)' "$tmp"; then
+    rm -f "$tmp"
+    echo "staging Apple audience verification failed" >&2
+    return 1
+  fi
+  mv -f "$tmp" "$envfile"
+  chmod 600 "$envfile"
+  echo "staging Apple audience configured"
+}
+if ! ensure_staging_apple_audience "$base/staging.env"; then
+  echo "staging Apple audience enablement failed; rolling back application release" >&2
+  if [[ -n "$previous" && "$previous" == "$releases/"* ]]; then
+    ln -sfn "$previous" "$base/current.next"
+    mv -Tf "$base/current.next" "$current"
+  fi
+  exit 10
+fi
 # Dedicated pre-provisioned user service. No privileged systemctl, Forest Dash or Caddy mutations.
 if ! sudo -n /usr/bin/systemctl restart pzd-staging.service; then
   echo "staging service restart failed" >&2

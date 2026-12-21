@@ -180,6 +180,16 @@ See `puzzle-duel-client/docs/staging/SERVER-CONFIG.md` on `version/0.0.2`.
 - Provider routes **not mounted**: migrations `0005`/`0006`/`0007` not applied; `PZD_STAGING_GOOGLE_AUDIENCES` missing → challenge returns **404**.
 - Exact owner plan: `docs/staging/PZD-26-GOOGLE-STAGING-READINESS.md`. Do not apply migrations or edit `staging.env` without owner approval.
 
+## 8B. PZD-69 staging Apple audience (2026-12-21)
+
+Owner approved enabling Sign in with Apple on staging only:
+
+```text
+PZD_STAGING_APPLE_AUDIENCES=app.puzzleduel.puzzleDuelMobile.staging
+```
+
+`ops/staging/deploy-remote.sh` writes that exact key into private `staging.env` during authorized `version/**` CD, without printing other env values, then restarts only `pzd-staging.service`. Production Bundle ID `app.puzzleduel.puzzleDuelMobile` is rejected at staging startup and is never written. Google audiences, accounts, XP, records and tournament data are unchanged. Empty Apple audiences keep Apple fail-closed (`PROVIDER_CONFIG_MISSING` / HTTP 503 `AUTH_UNAVAILABLE`).
+
 ## 8A. PZD-61 public profile / provider photo (2026-12-06 scope)
 
 Binding product revision (Jira PZD-61, 2026-12-06): **no in-app avatar picker/upload**. Photo is **read-only Google OIDC `picture`** when consent + gates pass; Apple-only / missing / invalid → omit URL (client shows neutral person icon).

@@ -29,7 +29,7 @@ Safe errors include `INVALID_PROVIDER_ASSERTION`, `INVALID_PROVIDER_CHALLENGE`, 
 Never log ID tokens, refresh/access tokens, raw nonces, Authorization headers, provider subjects, or email.
 
 ## Configuration (owner-supplied; never commit secrets)
-- `PZD_STAGING_APPLE_AUDIENCES` — comma-separated Apple client IDs (bundle / Services ID).
+- `PZD_STAGING_APPLE_AUDIENCES` — staging iOS Bundle ID only: `app.puzzleduel.puzzleDuelMobile.staging`. Production Bundle ID is rejected at staging startup. Empty keeps Apple fail-closed.
 - `PZD_STAGING_GOOGLE_AUDIENCES` — comma-separated Google OAuth client IDs (iOS/Android/Web as required).
 - Existing guest signing key path/kid remain required for backend-minted JWTs.
 
