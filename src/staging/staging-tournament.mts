@@ -20,6 +20,7 @@ import { PostgresSeriesFenceStore } from '../tournament/ingress/series-fence.mts
 import { assertStagingCelestialMigrationReady } from '../tournament/migrations/f2-migrator.mts';
 import { F2BPublicationService } from '../tournament/results/f2b-publication.mts';
 import { F2CRankingService } from '../tournament/results/f2c-rankings.mts';
+import { startAdaptiveLeagueLifecycleLoop } from '../tournament/league/league-lifecycle.mts';
 import { loadUatManifest } from '../tournament/uat/uat-manifest.mts';
 import { practiceRecordIdentityPolicy } from '../tournament/results/player-personal-records.mts';
 import { GUEST_ISSUER, GUEST_AUDIENCE } from './guest-auth-service.mts';
@@ -117,13 +118,15 @@ export async function createStagingTournamentHandler(
     },
   });
   const diagnosticFiles = new StagingDiagnosticReportFiles();
+  const rankings = new F2CRankingService(pool, { provenanceKey });
+  startAdaptiveLeagueLifecycleLoop(pool, rankings, { provenanceKey });
   return createTournamentHttpHandler({
     diagnosticReportPersist: (reportId, events) => diagnosticFiles.save(reportId, events),
     ...(options?.diagnosticSink ? { diagnosticSink: options.diagnosticSink } : {}),
     verifier, sessions, claims, writers, fence, pool, provenanceKey,
     ...(recovery ? { sameDeviceRecovery: recovery } : {}),
     unanchoredWriterReclaim,
-    rankings: new F2CRankingService(pool, { provenanceKey }),
+    rankings,
     practiceRecordPolicy: practiceRecordIdentityPolicy(),
     rankedHttpGate: { runtimeProfile: 'staging', enableFlag: 'true' },
     gameplayForSession: (gateway) => new TrustedGameplayService({

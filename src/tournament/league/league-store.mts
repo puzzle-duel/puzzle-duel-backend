@@ -8,6 +8,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { utcWeekMondayMs } from '../claims/hard-cutoff.mts';
+import { authorizePublishedSeries } from '../results/f2b-publication.mts';
 import {
   assignBalancedGroups,
   settleLeagueSeason,
@@ -22,7 +23,7 @@ import {
   type PinnedLeaguePolicy,
 } from './league-policy.mts';
 
-type Queryable = {
+export type Queryable = {
   query(
     text: string,
     params?: readonly unknown[],
@@ -86,10 +87,41 @@ export async function enqueueLeagueProjectionInTx(
   }
 }
 
+function isPool(db: Queryable): db is pg.Pool {
+  return typeof (db as pg.Pool).connect === 'function' && typeof (db as pg.Pool).totalCount === 'number';
+}
+
 export async function writeVerifiedLeagueProjection(
   db: Queryable,
   seriesId: string,
-): Promise<'written' | 'duplicate' | 'rejected'> {
+  provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+): Promise<'written' | 'duplicate' | 'rejected' | 'deferred'> {
+  if (!isPool(db)) return writeVerifiedLeagueProjectionInTx(db, seriesId, provenanceKey);
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const outcome = await writeVerifiedLeagueProjectionInTx(client, seriesId, provenanceKey);
+    await client.query('COMMIT');
+    return outcome;
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // The transaction may already be aborted.
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function writeVerifiedLeagueProjectionInTx(
+  db: Queryable,
+  seriesId: string,
+  provenanceKey: string,
+): Promise<'written' | 'duplicate' | 'rejected' | 'deferred'> {
+  const authorized = await authorizePublishedSeries(db as pg.Pool, seriesId, provenanceKey);
+  if (!authorized.authorized) return 'rejected';
   const proof = await db.query(
     `SELECT c.series_id::text AS series_id,
             c.player_id,
@@ -98,7 +130,7 @@ export async function writeVerifiedLeagueProjection(
             easy.score AS score_easy,
             medium.score AS score_medium,
             hard.score AS score_hard,
-            COALESCE(b.on_time_awarded, FALSE) AS on_time_awarded,
+            COALESCE(b.awarded, FALSE) AS on_time_awarded,
             p.provenance_seal
        FROM tournament_daily_claim c
        JOIN tournament_daily_series_completion done ON done.series_id = c.series_id
@@ -118,11 +150,22 @@ export async function writeVerifiedLeagueProjection(
   );
   if (proof.rows.length !== 1) return 'rejected';
   const row = proof.rows[0]!;
-  const playerId = String(row.player_id);
-  const originalUtcDate = String(row.original_utc_date).slice(0, 10);
+  const playerId = authorized.playerId;
+  const originalUtcDate = authorized.originalUtcDate;
   const weekStart = weekStartUtc(originalUtcDate);
-  const scoreAll = Number(row.score_all);
+  const scoreAll = authorized.all;
   const seal = String(row.provenance_seal);
+  if (
+    String(row.player_id) !== playerId ||
+    String(row.original_utc_date).slice(0, 10) !== originalUtcDate ||
+    Number(row.score_all) !== scoreAll ||
+    Number(row.score_easy) !== authorized.easy ||
+    Number(row.score_medium) !== authorized.medium ||
+    Number(row.score_hard) !== authorized.hard ||
+    (row.on_time_awarded === true) !== authorized.onTimeAwarded
+  ) {
+    return 'rejected';
+  }
   const digest = projectionDigest({
     seriesId,
     playerId,
@@ -130,11 +173,20 @@ export async function writeVerifiedLeagueProjection(
     scoreAll,
     provenanceSeal: seal,
   });
+  const season = await db.query(
+    `SELECT season_id, state FROM league_season WHERE week_start = $1::date FOR UPDATE`,
+    [weekStart],
+  );
+  if (season.rows.length === 1 && String(season.rows[0]!.state) === 'FINAL') {
+    return 'rejected';
+  }
   const existing = await db.query(
     `SELECT projection_digest, score_all, player_id
        FROM league_verified_score_projection WHERE series_id = $1::uuid`,
     [seriesId],
   );
+  const nowMs = Date.now();
+  let outcome: 'written' | 'duplicate' = 'written';
   if (existing.rows.length === 1) {
     const prev = existing.rows[0]!;
     if (
@@ -144,34 +196,59 @@ export async function writeVerifiedLeagueProjection(
     ) {
       throw new LeagueReadError('PROJECTION_TAMPERED');
     }
-    return 'duplicate';
+    outcome = 'duplicate';
+  } else {
+    await db.query(
+      `INSERT INTO league_verified_score_projection (
+          series_id, player_id, original_utc_date, week_start, score_all,
+          score_easy, score_medium, score_hard, on_time_awarded,
+          provenance_seal, projection_digest, written_at_ms
+        ) VALUES ($1::uuid,$2,$3::date,$4::date,$5,$6,$7,$8,$9,$10,$11,$12)
+        ON CONFLICT (series_id) DO NOTHING`,
+      [
+        seriesId,
+        playerId,
+        originalUtcDate,
+        weekStart,
+        scoreAll,
+        authorized.easy,
+        authorized.medium,
+        authorized.hard,
+        authorized.onTimeAwarded,
+        seal,
+        digest,
+        nowMs,
+      ],
+    );
+    const raced = await db.query(
+      `SELECT projection_digest, score_all, player_id
+         FROM league_verified_score_projection WHERE series_id = $1::uuid`,
+      [seriesId],
+    );
+    if (raced.rows.length !== 1) return 'rejected';
+    const stored = raced.rows[0]!;
+    if (
+      String(stored.projection_digest) !== digest ||
+      Number(stored.score_all) !== scoreAll ||
+      String(stored.player_id) !== playerId
+    ) {
+      throw new LeagueReadError('PROJECTION_TAMPERED');
+    }
   }
-  const nowMs = Date.now();
-  await db.query(
-    `INSERT INTO league_verified_score_projection (
-        series_id, player_id, original_utc_date, week_start, score_all,
-        score_easy, score_medium, score_hard, on_time_awarded,
-        provenance_seal, projection_digest, written_at_ms
-      ) VALUES ($1::uuid,$2,$3::date,$4::date,$5,$6,$7,$8,$9,$10,$11,$12)`,
-    [
-      seriesId,
-      playerId,
-      originalUtcDate,
-      weekStart,
-      scoreAll,
-      Number(row.score_easy),
-      Number(row.score_medium),
-      Number(row.score_hard),
-      row.on_time_awarded === true,
-      seal,
-      digest,
-      nowMs,
-    ],
-  );
+  if (season.rows.length !== 1) return 'deferred';
   await ensureLateEntrantMembership(db, playerId, weekStart, nowMs);
   await refreshWeeklyProjection(db, playerId, weekStart, nowMs);
+  const ready = await db.query(
+    `SELECT 1
+       FROM league_player_membership m
+       JOIN league_weekly_score_projection w
+         ON w.season_id = m.season_id AND w.player_id = m.player_id
+      WHERE m.season_id = $1 AND m.player_id = $2`,
+    [String(season.rows[0]!.season_id), playerId],
+  );
+  if (ready.rows.length !== 1) return 'deferred';
   await db.query(`DELETE FROM league_score_projection_outbox WHERE series_id = $1::uuid`, [seriesId]);
-  return 'written';
+  return outcome;
 }
 
 async function leagueSummitSchemaReady(db: Queryable): Promise<boolean> {
@@ -434,19 +511,130 @@ async function refreshWeeklyProjection(
   await refreshSummitTier(db, seasonId, nowMs);
 }
 
-export async function drainLeagueProjectionOutbox(db: Queryable, limit = 25): Promise<number> {
+export async function drainLeagueProjectionOutbox(
+  db: Queryable,
+  limit = 25,
+  provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+): Promise<number> {
+  if (!adaptiveLeagueEnabled()) return 0;
   if (!(await leagueSchemaReady(db))) return 0;
-  const pending = await db.query(
-    `SELECT series_id::text AS series_id FROM league_score_projection_outbox
-      ORDER BY enqueued_at_ms ASC LIMIT $1`,
-    [limit],
-  );
+  const pending = (await relationReady(db, 'tournament_daily_claim'))
+    ? await db.query(
+        `SELECT o.series_id::text AS series_id
+           FROM league_score_projection_outbox o
+           LEFT JOIN tournament_daily_claim c ON c.series_id = o.series_id
+           LEFT JOIN league_season s
+             ON s.week_start = (
+               c.original_utc_date - ((EXTRACT(ISODOW FROM c.original_utc_date)::int) - 1)
+             )
+          ORDER BY CASE WHEN c.series_id IS NOT NULL AND s.season_id IS NULL THEN 1 ELSE 0 END,
+                   o.enqueued_at_ms ASC
+          LIMIT $1`,
+        [limit],
+      )
+    : await db.query(
+        `SELECT series_id::text AS series_id FROM league_score_projection_outbox
+          ORDER BY enqueued_at_ms ASC LIMIT $1`,
+        [limit],
+      );
   let written = 0;
   for (const row of pending.rows) {
-    const outcome = await writeVerifiedLeagueProjection(db, String(row.series_id));
+    const outcome = await writeVerifiedLeagueProjection(db, String(row.series_id), provenanceKey);
     if (outcome === 'written' || outcome === 'duplicate') written += 1;
   }
   return written;
+}
+
+export async function drainLeagueProjectionOutboxUntilIdle(
+  db: Queryable,
+  provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+  batchSize = 25,
+): Promise<number> {
+  let written = 0;
+  for (let i = 0; i < 40; i++) {
+    const batch = await drainLeagueProjectionOutbox(db, batchSize, provenanceKey);
+    written += batch;
+    if (batch < batchSize) break;
+  }
+  return written;
+}
+
+async function relationReady(db: Queryable, name: string): Promise<boolean> {
+  const result = await db.query(`SELECT to_regclass($1) AS rel`, [`public.${name}`]);
+  return result.rows[0]?.rel != null;
+}
+
+export async function weekLeagueProjectionComplete(
+  db: Queryable,
+  weekStart: string,
+  provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+): Promise<boolean> {
+  if (await relationReady(db, 'league_score_projection_outbox') && await relationReady(db, 'tournament_daily_claim')) {
+    const pending = await db.query(
+      `SELECT 1
+         FROM league_score_projection_outbox o
+         JOIN tournament_daily_claim c ON c.series_id = o.series_id
+        WHERE c.original_utc_date >= $1::date
+          AND c.original_utc_date < ($1::date + 7)
+        LIMIT 1`,
+      [weekStart],
+    );
+    if (pending.rows.length > 0) return false;
+  }
+  const authorizedByPlayer = new Map<string, number>();
+  if (
+    await relationReady(db, 'tournament_daily_claim') &&
+    await relationReady(db, 'tournament_f2b_trusted_provenance')
+  ) {
+    const series = await db.query(
+      `SELECT c.series_id::text AS series_id
+         FROM tournament_daily_claim c
+         JOIN tournament_daily_series_completion done ON done.series_id = c.series_id
+         JOIN tournament_f2b_trusted_provenance p ON p.series_id = c.series_id
+        WHERE c.status = 'COMPLETED'
+          AND c.original_utc_date >= $1::date
+          AND c.original_utc_date < ($1::date + 7)`,
+      [weekStart],
+    );
+    for (const row of series.rows) {
+      const seriesId = String(row.series_id);
+      const authorized = await authorizePublishedSeries(db as pg.Pool, seriesId, provenanceKey);
+      if (!authorized.authorized) return false;
+      const projected = await db.query(
+        `SELECT 1 FROM league_verified_score_projection WHERE series_id = $1::uuid`,
+        [seriesId],
+      );
+      if (projected.rows.length !== 1) return false;
+      authorizedByPlayer.set(
+        authorized.playerId,
+        (authorizedByPlayer.get(authorized.playerId) ?? 0) + authorized.all,
+      );
+    }
+  }
+  if (await relationReady(db, 'tournament_f2c_settlement')) {
+    const settlement = await db.query(
+      `SELECT 1 FROM tournament_f2c_settlement WHERE week_start = $1::date`,
+      [weekStart],
+    );
+    if (settlement.rows.length === 1 && authorizedByPlayer.size > 0) {
+      const season = await db.query(
+        `SELECT season_id FROM league_season WHERE week_start = $1::date`,
+        [weekStart],
+      );
+      if (season.rows.length !== 1) return false;
+      for (const [playerId, total] of authorizedByPlayer) {
+        const weekly = await db.query(
+          `SELECT total_score FROM league_weekly_score_projection
+            WHERE season_id = $1 AND player_id = $2`,
+          [String(season.rows[0]!.season_id), playerId],
+        );
+        if (weekly.rows.length !== 1 || Number(weekly.rows[0]!.total_score) !== total) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 function policyFromRow(row: Record<string, unknown>): PinnedLeaguePolicy {
@@ -632,15 +820,46 @@ export async function readLeagueToday(
   };
 }
 
+/** Called only after trusted F2-C FINAL exists for the same UTC week. */
+export async function settleLeagueAfterTrustedFinal(
+  pool: pg.Pool,
+  weekStart: string,
+  provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+): Promise<'settled' | 'already_final' | 'skipped'> {
+  if (!adaptiveLeagueEnabled()) return 'skipped';
+  if (!(await leagueSchemaReady(pool))) return 'skipped';
+  const season = await pool.query(
+    `SELECT season_id, state FROM league_season WHERE week_start = $1::date`,
+    [weekStart],
+  );
+  if (season.rows.length !== 1) return 'skipped';
+  await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
+  if (String(season.rows[0]!.state) === 'FINAL') {
+    await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
+    return 'already_final';
+  }
+  if (!(await weekLeagueProjectionComplete(pool, weekStart, provenanceKey))) return 'skipped';
+  try {
+    const result = await persistLeagueSettlement(pool, String(season.rows[0]!.season_id), provenanceKey);
+    await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
+    return result.alreadyFinal ? 'already_final' : 'settled';
+  } catch (error) {
+    if (error instanceof LeagueReadError && error.code === 'PROJECTION_PENDING') return 'skipped';
+    throw error;
+  }
+}
+
 export async function persistLeagueSettlement(
   pool: pg.Pool,
   seasonId: string,
+  provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
 ): Promise<{ alreadyFinal: boolean; settlementId: string }> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const season = await client.query(
-      `SELECT s.*, p.open_main_leagues, p.subdivision_count, p.nothingness_open, p.nothingness_quota, p.rule_version
+      `SELECT s.*, s.week_start::text AS week_start_text,
+              p.open_main_leagues, p.subdivision_count, p.nothingness_open, p.nothingness_quota, p.rule_version
          FROM league_season s
          JOIN league_policy_version p ON p.policy_id = s.policy_id
         WHERE s.season_id = $1
@@ -649,15 +868,19 @@ export async function persistLeagueSettlement(
     );
     if (season.rows.length !== 1) throw new LeagueReadError('LEAGUE_SEASON_MISSING');
     const row = season.rows[0]!;
+    const weekStart = String(row.week_start_text).slice(0, 10);
     if (String(row.state) === 'FINAL' && row.settlement_id) {
       await client.query('COMMIT');
       return { alreadyFinal: true, settlementId: String(row.settlement_id) };
     }
     const f2c = await client.query(
       `SELECT settlement_id::text AS settlement_id FROM tournament_f2c_settlement WHERE week_start = $1::date`,
-      [String(row.week_start).slice(0, 10)],
+      [weekStart],
     );
     if (f2c.rows.length !== 1) throw new LeagueReadError('WEEK_NOT_FINAL');
+    if (!(await weekLeagueProjectionComplete(client, weekStart, provenanceKey))) {
+      throw new LeagueReadError('PROJECTION_PENDING');
+    }
     const seed = String(row.lottery_seed_hex ?? '');
     const commitment = String(row.lottery_commitment);
     const revealed = createHash('sha256').update(Buffer.from(seed, 'hex')).digest('hex');
@@ -701,7 +924,7 @@ export async function persistLeagueSettlement(
     }));
     const ordinal = await client.query(
       `SELECT COUNT(*)::int AS n FROM league_season WHERE week_start <= $1::date`,
-      [String(row.week_start).slice(0, 10)],
+      [weekStart],
     );
     const settled = settleLeagueSeason({
       seasonId,
@@ -764,7 +987,7 @@ export async function persistLeagueSettlement(
     );
     await persistNextSeasonMemberships(client, {
       previousSeasonId: seasonId,
-      previousWeekStart: String(row.week_start).slice(0, 10),
+      previousWeekStart: weekStart,
       policyId: String(row.policy_id),
       policy,
       nextMemberships: settled.nextMemberships,
@@ -1054,19 +1277,23 @@ export async function readLeagueSummit(
       Number(row.total_score),
     );
   }
-  const scoreCounts = await db.query(
-    `SELECT w.total_score, COUNT(*)::int AS n
-       FROM league_player_membership m
-       JOIN league_weekly_score_projection w
-         ON w.season_id = m.season_id AND w.player_id = m.player_id
-      WHERE m.season_id = $1 AND m.tier_index = $2 AND w.series_count > 0
-      GROUP BY w.total_score`,
-    [seasonId, resolved.tierIndex],
-  );
-  const higherThan = (score: number) =>
-    scoreCounts.rows
-      .filter((row) => Number(row.total_score) > score)
-      .reduce((sum, row) => sum + Number(row.n), 0);
+  const pageScores = [...new Set(page.map((row) => Number(row.total_score)))];
+  const higherByScore = new Map<number, number>();
+  for (const score of pageScores) {
+    const higher = await db.query(
+      `SELECT COUNT(*)::int AS n
+         FROM league_player_membership m
+         JOIN league_weekly_score_projection w
+           ON w.season_id = m.season_id AND w.player_id = m.player_id
+        WHERE m.season_id = $1
+          AND m.tier_index = $2
+          AND w.series_count > 0
+          AND w.total_score > $3`,
+      [seasonId, resolved.tierIndex, score],
+    );
+    higherByScore.set(score, Number(higher.rows[0]?.n ?? 0));
+  }
+  const higherThan = (score: number) => higherByScore.get(score) ?? 0;
   const rows = page.map((row, index) => {
     const score = Number(row.total_score);
     return {

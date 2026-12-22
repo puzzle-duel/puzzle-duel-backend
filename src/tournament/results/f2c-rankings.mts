@@ -25,6 +25,7 @@ import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/serie
 import { evaluateLeaderboardReadEligibility } from './f2a-publication-schema.mts';
 import { readVerifiedCertificateBatchCandidate, readRotatedCertificateBatchCandidate } from './verified-evidence-certificate.mts';
 import { CertificateKeyPolicy, type CertificateKeyConfig } from './certificate-key-policy.mts';
+import { settleLeagueAfterTrustedFinal } from '../league/league-store.mts';
 
 export const F2C_CATEGORIES = ['EASY', 'MEDIUM', 'HARD', 'ALL'] as const;
 export type F2CCategory = (typeof F2C_CATEGORIES)[number];
@@ -560,6 +561,7 @@ export class F2CRankingService {
         const row = existing.rows[0]!;
         await client.query('COMMIT');
         committed = true;
+        await settleLeagueAfterTrustedFinal(this.#pool, weekStart, this.#key);
         return {
           outcome: 'final',
           alreadyFinal: true,
@@ -610,6 +612,7 @@ export class F2CRankingService {
       if (options?.inject) await options.inject('before_commit');
       await client.query('COMMIT');
       committed = true;
+      await settleLeagueAfterTrustedFinal(this.#pool, weekStart, this.#key);
       return {
         outcome: 'final',
         alreadyFinal: false,
