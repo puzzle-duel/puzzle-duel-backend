@@ -32,7 +32,10 @@ import {
 } from '../progression/progression-awards.mts';
 import type { ProfileFrameTier } from '../progression/progression-math.mts';
 import { adaptiveLeagueEnabled } from '../league/league-flag.mts';
-import { readPlayerLeagueMembership } from '../league/league-store.mts';
+import {
+  readPlayerLeagueMembership,
+  readPublicLeagueCompetition,
+} from '../league/league-store.mts';
 
 export { stablePublicId };
 
@@ -912,11 +915,25 @@ export async function readPublicPlayer(
     progression = publicProgressionProjection(prog?.xp ?? 0);
   }
   let league: { leagueId: string; division: number } | null | undefined;
+  let competition:
+    | {
+        weekStart: string;
+        state: string;
+        weeklyScore: number | null;
+        leagueRank: number | null;
+        summitRank: number | null;
+      }
+    | undefined;
   if (adaptiveLeagueEnabled() && consented) {
     const membership = await readPlayerLeagueMembership(pool, row.player_id);
     league = membership
       ? { leagueId: membership.leagueId, division: membership.division }
       : null;
+    try {
+      competition = (await readPublicLeagueCompetition(pool, row.player_id)) ?? undefined;
+    } catch {
+      competition = undefined;
+    }
   }
   return {
     publicId: row.public_id,
@@ -931,6 +948,7 @@ export async function readPublicPlayer(
     tournamentRecords: records,
     ...(progression === undefined ? {} : { progression }),
     ...(league === undefined ? {} : { league }),
+    ...(competition === undefined ? {} : { competition }),
   };
 }
 

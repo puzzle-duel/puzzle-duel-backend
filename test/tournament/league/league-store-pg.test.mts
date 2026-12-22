@@ -8,6 +8,7 @@ import {
   ensureLateEntrantMembership,
   projectionDigest,
   readLeagueStandings,
+  readPublicLeagueCompetition,
   LeagueReadError,
 } from '../../../src/tournament/league/league-store.mts';
 
@@ -102,6 +103,13 @@ test('league group read uses projection, bounds 20 rows, fail-closed on tamper',
   assert.equal((standings.rows as unknown[]).length, 8);
   assert.equal(standings.engineReplayCount, 0);
   assert.equal((standings.self as { rank: number }).rank, 1);
+  const competition = await readPublicLeagueCompetition(pool, 'player-0');
+  assert.equal(competition?.weeklyScore, 100);
+  assert.equal(competition?.leagueRank, 1);
+  assert.equal(competition?.summitRank, 1);
+  const missing = await readPublicLeagueCompetition(pool, 'missing-player');
+  assert.equal(missing?.leagueRank, null);
+  assert.equal(missing?.weeklyScore, null);
 
   const index = await pool.query(
     `SELECT 1 FROM pg_indexes
