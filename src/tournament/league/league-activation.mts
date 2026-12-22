@@ -178,6 +178,7 @@ export async function preflightLeagueActivation(
 export async function reconcileCurrentWeekVerifiedScores(
   db: Queryable,
   weekStart: string,
+  provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
 ): Promise<{
   scanned: number;
   written: number;
@@ -206,7 +207,7 @@ export async function reconcileCurrentWeekVerifiedScores(
   let duplicate = 0;
   let rejected = 0;
   for (const row of series.rows) {
-    const outcome = await writeVerifiedLeagueProjection(db, String(row.series_id));
+    const outcome = await writeVerifiedLeagueProjection(db, String(row.series_id), provenanceKey);
     if (outcome === 'written') written += 1;
     else if (outcome === 'duplicate') duplicate += 1;
     else rejected += 1;

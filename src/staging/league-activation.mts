@@ -71,7 +71,11 @@ try {
       console.error('current-week season missing; bootstrap first');
       process.exit(3);
     }
-    const report = await reconcileCurrentWeekVerifiedScores(pool, weekStart);
+    const report = await reconcileCurrentWeekVerifiedScores(
+      pool,
+      weekStart,
+      process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+    );
     console.log(JSON.stringify({
       mode,
       weekStart,

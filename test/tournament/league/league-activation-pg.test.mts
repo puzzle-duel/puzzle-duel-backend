@@ -14,7 +14,6 @@ import {
   readLeagueStandings,
   readLeagueSummit,
   settleLeagueAfterTrustedFinal,
-  writeVerifiedLeagueProjection,
 } from '../../../src/tournament/league/league-store.mts';
 import { reconcileCurrentWeekVerifiedScores } from '../../../src/tournament/league/league-activation.mts';
 
@@ -225,97 +224,6 @@ test('activation bootstrap, 8-player finals, restart and read-only GET', async (
   );
   assert.deepEqual(frozen.rows.map((row) => row.player_id), ['kept']);
 
-  await pool.query(
-    `CREATE TABLE tournament_daily_claim (
-        series_id uuid PRIMARY KEY,
-        player_id text NOT NULL,
-        original_utc_date date NOT NULL,
-        status text NOT NULL
-      )`,
-  );
-  await pool.query(
-    `CREATE TABLE tournament_daily_series_completion (series_id uuid PRIMARY KEY)`,
-  );
-  await pool.query(
-    `CREATE TABLE tournament_f2b_trusted_provenance (
-        series_id uuid PRIMARY KEY,
-        provenance_seal text NOT NULL
-      )`,
-  );
-  await pool.query(
-    `CREATE TABLE tournament_daily_result_category (
-        series_id uuid NOT NULL,
-        category text NOT NULL,
-        score int NOT NULL,
-        PRIMARY KEY (series_id, category)
-      )`,
-  );
-  await pool.query(
-    `CREATE TABLE tournament_on_time_badge (series_id uuid PRIMARY KEY, on_time_awarded boolean)`,
-  );
-  const seriesId = '44444444-4444-4444-8444-444444444444';
-  await pool.query(
-    `INSERT INTO tournament_daily_claim (series_id, player_id, original_utc_date, status)
-     VALUES ($1::uuid,'p1','2026-12-14','COMPLETED')`,
-    [seriesId],
-  );
-  await pool.query(
-    `INSERT INTO tournament_daily_series_completion (series_id) VALUES ($1::uuid)`,
-    [seriesId],
-  );
-  await pool.query(
-    `INSERT INTO tournament_f2b_trusted_provenance (series_id, provenance_seal)
-     VALUES ($1::uuid,'seal-restart')`,
-    [seriesId],
-  );
-  for (const category of ['ALL', 'EASY', 'MEDIUM', 'HARD']) {
-    await pool.query(
-      `INSERT INTO tournament_daily_result_category (series_id, category, score)
-       VALUES ($1::uuid,$2,9)`,
-      [seriesId, category],
-    );
-  }
-  const { projectionDigest } = await import(
-    '../../../src/tournament/league/league-store.mts'
-  );
-  const digest = projectionDigest({
-    seriesId,
-    playerId: 'p1',
-    originalUtcDate: '2026-12-14',
-    scoreAll: 9,
-    provenanceSeal: 'seal-restart',
-  });
-  await pool.query(
-    `INSERT INTO league_verified_score_projection (
-        series_id, player_id, original_utc_date, week_start, score_all,
-        score_easy, score_medium, score_hard, on_time_awarded,
-        provenance_seal, projection_digest, written_at_ms
-      ) VALUES ($1::uuid,'p1','2026-12-14','2026-12-14',9,9,9,9,FALSE,'seal-restart',$2,1)`,
-    [seriesId, digest],
-  );
-  await pool.query(
-    `DELETE FROM league_weekly_score_projection WHERE season_id = $1 AND player_id = 'p1'`,
-    [first.seasonId],
-  );
-  await pool.query(
-    `INSERT INTO league_score_projection_outbox (series_id, player_id, enqueued_at_ms)
-     VALUES ($1::uuid,'p1',1)`,
-    [seriesId],
-  );
-  const recovered = await writeVerifiedLeagueProjection(pool, seriesId);
-  assert.equal(recovered, 'duplicate');
-  const restored = await pool.query(
-    `SELECT series_count FROM league_weekly_score_projection
-      WHERE season_id = $1 AND player_id = 'p1'`,
-    [first.seasonId],
-  );
-  assert.equal(Number(restored.rows[0]?.series_count), 1);
-  const outbox = await pool.query(
-    `SELECT COUNT(*)::int AS n FROM league_score_projection_outbox WHERE series_id = $1::uuid`,
-    [seriesId],
-  );
-  assert.equal(outbox.rows[0]?.n, 0);
-
   const writes: string[] = [];
   const original = pool.query.bind(pool);
   pool.query = ((text: string, params?: unknown[]) => {
@@ -369,38 +277,11 @@ test('activation bootstrap, 8-player finals, restart and read-only GET', async (
   const rankPlanText = rankPlan.rows.map((row) => String(row['QUERY PLAN'])).join('\n');
   assert.doesNotMatch(rankPlanText, /GROUP BY|tournament_daily_claim|replay/i);
 
-  const pastSeries = '55555555-5555-4555-8555-555555555555';
-  await pool.query(
-    `INSERT INTO tournament_daily_claim (series_id, player_id, original_utc_date, status)
-     VALUES ($1::uuid,'p2','2026-12-07','COMPLETED')`,
-    [pastSeries],
-  );
-  await pool.query(
-    `INSERT INTO tournament_daily_series_completion (series_id) VALUES ($1::uuid)`,
-    [pastSeries],
-  );
-  await pool.query(
-    `INSERT INTO tournament_f2b_trusted_provenance (series_id, provenance_seal)
-     VALUES ($1::uuid,'seal-past')`,
-    [pastSeries],
-  );
-  for (const category of ['ALL', 'EASY', 'MEDIUM', 'HARD']) {
-    await pool.query(
-      `INSERT INTO tournament_daily_result_category (series_id, category, score)
-       VALUES ($1::uuid,$2,3)`,
-      [pastSeries, category],
-    );
-  }
-  const reconciled = await reconcileCurrentWeekVerifiedScores(pool, '2026-12-14');
-  assert.equal(reconciled.historicalWeeksTouched, 0);
-  assert.equal(reconciled.scanned, 1);
-  const pastProjection = await pool.query(
-    `SELECT COUNT(*)::int AS n FROM league_verified_score_projection WHERE series_id = $1::uuid`,
-    [pastSeries],
-  );
-  assert.equal(pastProjection.rows[0]?.n, 0);
-
   const preflight = await preflightLeagueActivation(pool, '2026-12-14');
   assert.equal(preflight.policyPresent, true);
   assert.equal(preflight.seasonPresent, true);
+  await assert.rejects(
+    () => reconcileCurrentWeekVerifiedScores(pool, '2026-12-14'),
+    /TOURNAMENT_SCHEMA_MISSING/,
+  );
 });

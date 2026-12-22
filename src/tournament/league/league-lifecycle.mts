@@ -8,7 +8,7 @@ import { utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { weeklyFinalCutoffMs } from '../results/f2c-rankings.mts';
 import { adaptiveLeagueEnabled } from './league-flag.mts';
 import {
-  drainLeagueProjectionOutbox,
+  drainLeagueProjectionOutboxUntilIdle,
   leagueSchemaReady,
   settleLeagueAfterTrustedFinal,
 } from './league-store.mts';
@@ -27,9 +27,10 @@ export function dueLeagueSettlementWeeks(
 export function startAdaptiveLeagueLifecycleLoop(
   pool: pg.Pool,
   rankings: { finalizeWeek(weekStart: string): Promise<{ outcome: string }> },
-  options?: { readonly intervalMs?: number },
+  options?: { readonly intervalMs?: number; readonly provenanceKey?: string },
 ): { stop: () => void } {
   const intervalMs = options?.intervalMs ?? 60_000;
+  const provenanceKey = options?.provenanceKey ?? process.env.PZD_F2B_PROVENANCE_KEY ?? '';
   let stopped = false;
   let running = false;
   const tick = async (): Promise<void> => {
@@ -37,7 +38,7 @@ export function startAdaptiveLeagueLifecycleLoop(
     running = true;
     try {
       if (!(await leagueSchemaReady(pool))) return;
-      await drainLeagueProjectionOutbox(pool, 25);
+      await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
       const nowRow = await pool.query(
         `SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS ms`,
       );
@@ -58,7 +59,7 @@ export function startAdaptiveLeagueLifecycleLoop(
       );
       for (const weekStart of due) {
         await rankings.finalizeWeek(weekStart);
-        await settleLeagueAfterTrustedFinal(pool, weekStart);
+        await settleLeagueAfterTrustedFinal(pool, weekStart, provenanceKey);
       }
     } catch {
       // The next tick retries. Staging time is not accelerated.

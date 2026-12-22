@@ -561,7 +561,7 @@ export class F2CRankingService {
         const row = existing.rows[0]!;
         await client.query('COMMIT');
         committed = true;
-        await settleLeagueAfterTrustedFinal(this.#pool, weekStart);
+        await settleLeagueAfterTrustedFinal(this.#pool, weekStart, this.#key);
         return {
           outcome: 'final',
           alreadyFinal: true,
@@ -612,7 +612,7 @@ export class F2CRankingService {
       if (options?.inject) await options.inject('before_commit');
       await client.query('COMMIT');
       committed = true;
-      await settleLeagueAfterTrustedFinal(this.#pool, weekStart);
+      await settleLeagueAfterTrustedFinal(this.#pool, weekStart, this.#key);
       return {
         outcome: 'final',
         alreadyFinal: false,

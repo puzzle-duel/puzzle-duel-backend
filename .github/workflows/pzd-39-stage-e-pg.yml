@@ -414,6 +414,7 @@ jobs:
             test/tournament/league/league-store-pg.test.mts \
             test/tournament/league/league-summit-pg.test.mts \
             test/tournament/league/league-activation-pg.test.mts \
+            test/tournament/league/league-canonical-pg.test.mts \
             | tee /tmp/pzd71-league.log
           python3 - <<'PY'
           import pathlib, re, sys

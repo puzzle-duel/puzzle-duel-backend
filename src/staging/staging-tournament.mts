@@ -119,7 +119,7 @@ export async function createStagingTournamentHandler(
   });
   const diagnosticFiles = new StagingDiagnosticReportFiles();
   const rankings = new F2CRankingService(pool, { provenanceKey });
-  startAdaptiveLeagueLifecycleLoop(pool, rankings);
+  startAdaptiveLeagueLifecycleLoop(pool, rankings, { provenanceKey });
   return createTournamentHttpHandler({
     diagnosticReportPersist: (reportId, events) => diagnosticFiles.save(reportId, events),
     ...(options?.diagnosticSink ? { diagnosticSink: options.diagnosticSink } : {}),
