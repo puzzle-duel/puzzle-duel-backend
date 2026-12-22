@@ -344,6 +344,8 @@ test('public profile competition stays read-only and omits private identity fiel
   const competitionBody = competitionFn.slice(0, competitionFn.indexOf('export function newLotteryCommitment'));
   assert.doesNotMatch(competitionBody, /\b(INSERT|UPDATE|DELETE)\b/);
   assert.match(http, /zone: rows\[index\]\?\.zone/);
+  assert.match(http, /payload\.self = enrichedSelf/);
+  assert.match(http, /delete self\.playerId/);
   const publicFn = profile.slice(profile.indexOf('export async function readPublicPlayer'));
   assert.doesNotMatch(publicFn.slice(0, 2500), /email|apple_sub|google_sub|session_secret/);
 });

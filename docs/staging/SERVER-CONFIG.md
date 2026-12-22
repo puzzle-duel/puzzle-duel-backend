@@ -220,7 +220,7 @@ Binding product revision (Jira PZD-61, 2026-12-06): **no in-app avatar picker/up
 - `PZD_MODERATOR_PLAYER_IDS` and `PZD_SUPPORT_CONTACT` are unset. Resolution and support stay closed.
 - Guests receive `403 RANKED_AUTH_REQUIRED` on every public-profile route. Practice profile is unchanged.
 - Transport origin is unchanged: `https://84-13-66-211.sslip.io`. Issuer remains `https://staging.puzzle-duel.app`.
-- **PZD-73 (2026-12-22):** `GET /v1/players/{publicId}/profile` may include additive `competition` `{ weekStart, state, weeklyScore, leagueRank, summitRank }` when adaptive league is enabled and visibility consent is current. Values are server-authoritative. Missing membership yields null ranks/score. No new route, migration, or env flag. League standings enrichment now preserves `zone`. Deploy backend before a client that displays competition fields; older clients ignore the additive object.
+- **PZD-73 (2026-12-22):** `GET /v1/players/{publicId}/profile` may include additive `competition` `{ weekStart, state, weeklyScore, leagueRank, summitRank }` when adaptive league is enabled and visibility consent is current. Values are server-authoritative. Missing membership yields null ranks/score. No new route, migration, or env flag. League standings enrichment now preserves `zone` and replaces `self` with the same public identity row used in `rows`, without internal `playerId`. Deploy backend before a client that displays competition fields; older clients ignore the additive object.
 
 ### Owner approval package (not executed)
 
