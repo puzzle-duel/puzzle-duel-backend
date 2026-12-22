@@ -1,0 +1,90 @@
+name: PZD-71 Staging league activation
+
+# Manual only. Does not run on pull request or version push.
+# Does not deploy, apply migration 0018, or set PZD_ADAPTIVE_LEAGUE_ENABLED.
+# The remote command uses the already deployed release. If this source is not
+# deployed, the script is missing and the job fails closed.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "preflight is read-only; bootstrap inserts the current-week season; reconcile projects current-week verified scores only"
+        required: true
+        default: preflight
+        type: choice
+        options:
+          - preflight
+          - bootstrap
+          - reconcile
+      confirmation:
+        description: "Type PREPARE PZD-71 LEAGUE ACTIVATION"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pzd-71-league-activation
+  cancel-in-progress: false
+
+jobs:
+  activate:
+    name: Prepare current-week league season
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/version/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pzd-staging
+    steps:
+      - name: Refuse unconfirmed invocation
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || exit 2
+          [[ "$MODE" == preflight || "$MODE" == bootstrap || "$MODE" == reconcile ]] || exit 2
+          [[ "$CONFIRMATION" == "PREPARE PZD-71 LEAGUE ACTIVATION" ]] || {
+            echo "::error::Exact confirmation required"
+            exit 2
+          }
+          echo "PZD_ADAPTIVE_LEAGUE_ENABLED is not changed"
+          echo "migration 0018 is not applied"
+
+      - name: Configure staging SSH identity
+        env:
+          SSH_KEY: ${{ secrets.PZD_STAGING_SSH_PRIVATE_KEY }}
+          KNOWN_HOSTS: ${{ secrets.PZD_STAGING_SSH_KNOWN_HOSTS }}
+          HOST: ${{ secrets.PZD_STAGING_HOST }}
+          USER: ${{ secrets.PZD_STAGING_USER }}
+        run: |
+          set -euo pipefail
+          test -n "$SSH_KEY" && test -n "$KNOWN_HOSTS" && test -n "$HOST" && test -n "$USER"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Run deployed activation helper
+        env:
+          HOST: ${{ secrets.PZD_STAGING_HOST }}
+          USER: ${{ secrets.PZD_STAGING_USER }}
+          MODE: ${{ inputs.mode }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ConnectTimeout=10)
+          ssh "${opts[@]}" "$USER@$HOST" "MODE='$MODE' CONFIRM='$CONFIRMATION' bash -s" <<'EOS'
+          set -euo pipefail
+          base="/home/pzd-staging/pzd-staging"
+          script="$base/current/src/staging/league-activation.mts"
+          test -f "$script" || { echo "activation source is not deployed; refusing" >&2; exit 3; }
+          test ! -L "$script"
+          cd "$base/current"
+          PZD_ADAPTIVE_LEAGUE_ACTIVATION_CONFIRM="$CONFIRM" \
+            /opt/pzd-node26/bin/node --env-file="$base/staging.env" --experimental-strip-types \
+            src/staging/league-activation.mts "$MODE"
+          EOS
