@@ -71,7 +71,6 @@ import {
 } from '../profile/player-public-profile.mts';
 import { progressionAwardWireForOfficialSeries } from '../progression/progression-awards.mts';
 import {
-  drainLeagueProjectionOutbox,
   LeagueReadError,
   readLeagueStandings,
   readLeagueSummit,
@@ -1375,7 +1374,6 @@ async function sendLeagueStandings(
   playerId: string,
 ): Promise<void> {
   try {
-    await drainLeagueProjectionOutbox(deps.pool);
     const payload = await readLeagueStandings(deps.pool, playerId);
     const rows = Array.isArray(payload.rows) ? payload.rows as Array<Record<string, unknown>> : [];
     payload.rows = await enrichLeaderboardRows(
@@ -1474,7 +1472,6 @@ async function sendLeagueToday(
     return;
   }
   try {
-    await drainLeagueProjectionOutbox(deps.pool);
     const payload = await readLeagueToday(deps.pool, playerId, date);
     const rows = Array.isArray(payload.rows) ? payload.rows as Array<Record<string, unknown>> : [];
     payload.rows = await enrichLeaderboardRows(
