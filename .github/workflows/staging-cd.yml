@@ -48,6 +48,8 @@ jobs:
           ! grep -Eq 'systemctl restart forest-dash|/var/www/forest-dash' ops/staging/deploy-remote.sh
           grep -Fq 'PZD_STAGING_APPLE_AUDIENCES=app.puzzleduel.puzzleDuelMobile.staging' ops/staging/deploy-remote.sh
           ! grep -Eq 'PZD_STAGING_APPLE_AUDIENCES=.*app\.puzzleduel\.puzzleDuelMobile$' ops/staging/deploy-remote.sh
+          grep -Fq 'PZD_ADAPTIVE_LEAGUE_ENABLED=true' ops/staging/deploy-remote.sh
+          grep -Fq '/v1/tournament/league/standings' ops/staging/deploy-remote.sh
 
   deploy:
     name: Deploy to isolated Puzzle Duel staging

@@ -69,6 +69,50 @@ if ! ensure_staging_apple_audience "$base/staging.env"; then
   fi
   exit 10
 fi
+# PZD-71: enable the owner-approved staging league flag without printing staging.env.
+# Production is never written. Other keys stay untouched. Migration 0018 is not applied.
+ensure_staging_adaptive_league_flag() {
+  local envfile="$1"
+  local tmp count keys
+  [[ -f "$envfile" && ! -L "$envfile" ]] || { echo "staging.env missing or unsafe" >&2; return 1; }
+  tmp="$(mktemp "${envfile}.pzd71.XXXXXX")"
+  chmod 600 "$tmp"
+  if ! awk '
+    BEGIN { found=0 }
+    /^PZD_ADAPTIVE_LEAGUE_ENABLED=/ {
+      found += 1
+      if (found > 1) exit 2
+      print "PZD_ADAPTIVE_LEAGUE_ENABLED=true"
+      next
+    }
+    { print }
+    END {
+      if (found == 0) print "PZD_ADAPTIVE_LEAGUE_ENABLED=true"
+    }
+  ' "$envfile" > "$tmp"; then
+    rm -f "$tmp"
+    echo "staging adaptive league flag update refused" >&2
+    return 1
+  fi
+  count="$(grep -c '^PZD_ADAPTIVE_LEAGUE_ENABLED=true$' "$tmp" || true)"
+  keys="$(grep -c '^PZD_ADAPTIVE_LEAGUE_ENABLED=' "$tmp" || true)"
+  if [[ "$count" != "1" || "$keys" != "1" ]]; then
+    rm -f "$tmp"
+    echo "staging adaptive league flag verification failed" >&2
+    return 1
+  fi
+  mv -f "$tmp" "$envfile"
+  chmod 600 "$envfile"
+  echo "staging adaptive league flag configured"
+}
+if ! ensure_staging_adaptive_league_flag "$base/staging.env"; then
+  echo "staging adaptive league flag enablement failed; rolling back application release" >&2
+  if [[ -n "$previous" && "$previous" == "$releases/"* ]]; then
+    ln -sfn "$previous" "$base/current.next"
+    mv -Tf "$base/current.next" "$current"
+  fi
+  exit 11
+fi
 # Dedicated pre-provisioned user service. No privileged systemctl, Forest Dash or Caddy mutations.
 if ! sudo -n /usr/bin/systemctl restart pzd-staging.service; then
   echo "staging service restart failed" >&2
@@ -144,5 +188,26 @@ external_status="$(curl --silent --show-error --max-time 15 \
   -d '{"completions":[]}' || true)"
 if [[ "$external_status" != "401" ]]; then
   rollback_release 9 "badge sync external TLS ingress probe failed: expected 401 got ${external_status:-none} via ${public_origin} (live Caddy may omit this exact path — operator must update ingress; Caddyfile.example alone does not change live Caddy)"
+fi
+
+# PZD-71: unauthenticated league reads must hit auth (401), not 404.
+# No credentials, no player mutation. healthz alone is not proof league routes are reachable.
+league_standings_status="$(curl --silent --show-error --max-time 5 \
+  -o /dev/null -w '%{http_code}' \
+  'http://127.0.0.1:8787/v1/tournament/league/standings' || true)"
+if [[ "$league_standings_status" != "401" ]]; then
+  rollback_release 12 "league standings internal route probe failed: expected 401 got ${league_standings_status:-none}"
+fi
+league_summit_status="$(curl --silent --show-error --max-time 5 \
+  -o /dev/null -w '%{http_code}' \
+  'http://127.0.0.1:8787/v1/tournament/league/summit' || true)"
+if [[ "$league_summit_status" != "401" ]]; then
+  rollback_release 13 "league summit internal route probe failed: expected 401 got ${league_summit_status:-none}"
+fi
+external_league_status="$(curl --silent --show-error --max-time 15 \
+  -o /dev/null -w '%{http_code}' \
+  "${public_origin%/}/v1/tournament/league/standings" || true)"
+if [[ "$external_league_status" != "401" ]]; then
+  rollback_release 14 "league standings external TLS ingress probe failed: expected 401 got ${external_league_status:-none} via ${public_origin}"
 fi
 echo "PZD staging deployment healthy: $sha"

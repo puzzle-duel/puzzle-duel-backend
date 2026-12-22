@@ -2,7 +2,7 @@
 
 Jira: https://puzzle-duel-app.atlassian.net/browse/PZD-71  
 Release base: `version/0.0.9` (`1251e4f`).  
-Flag: `PZD_ADAPTIVE_LEAGUE_ENABLED` default OFF.  
+Flag: `PZD_ADAPTIVE_LEAGUE_ENABLED` default OFF until authorized staging CD writes `true` into private `staging.env`.  
 Migration `0018_adaptive_league_engine` is applied on staging and must not be modified or re-run.
 
 ## Activation readiness
