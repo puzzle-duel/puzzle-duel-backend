@@ -1376,7 +1376,7 @@ async function sendLeagueStandings(
   try {
     const payload = await readLeagueStandings(deps.pool, playerId);
     const rows = Array.isArray(payload.rows) ? payload.rows as Array<Record<string, unknown>> : [];
-    payload.rows = await enrichLeaderboardRows(
+    const enriched = await enrichLeaderboardRows(
       deps.pool,
       playerId,
       rows.map((row) => ({
@@ -1389,6 +1389,10 @@ async function sendLeagueStandings(
       })),
       true,
     );
+    payload.rows = enriched.map((row, index) => ({
+      ...row,
+      zone: rows[index]?.zone,
+    }));
     send(res, 200, payload);
   } catch (error) {
     if (error instanceof LeagueReadError) {

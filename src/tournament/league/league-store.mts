@@ -1333,6 +1333,98 @@ export async function readLeagueSummit(
   };
 }
 
+export type PublicLeagueCompetition = {
+  weekStart: string;
+  state: string;
+  weeklyScore: number | null;
+  leagueRank: number | null;
+  summitRank: number | null;
+};
+
+/** Read-only weekly rank/score for one player. Does not replay gameplay. */
+export async function readPublicLeagueCompetition(
+  db: Queryable,
+  playerId: string,
+): Promise<PublicLeagueCompetition | null> {
+  if (!adaptiveLeagueEnabled()) return null;
+  if (!(await leagueSchemaReady(db))) return null;
+  const season = await db.query(
+    `SELECT season_id, week_start::text AS week_start, state
+       FROM league_season
+      ORDER BY week_start DESC LIMIT 1`,
+  );
+  if (season.rows.length !== 1) return null;
+  const seasonId = String(season.rows[0]!.season_id);
+  const weekStart = String(season.rows[0]!.week_start).slice(0, 10);
+  const state = String(season.rows[0]!.state);
+  const membership = await db.query(
+    `SELECT group_id, tier_index
+       FROM league_player_membership
+      WHERE season_id = $1 AND player_id = $2`,
+    [seasonId, playerId],
+  );
+  if (membership.rows.length !== 1) {
+    return {
+      weekStart,
+      state,
+      weeklyScore: null,
+      leagueRank: null,
+      summitRank: null,
+    };
+  }
+  const groupId = String(membership.rows[0]!.group_id);
+  const tierIndex = Number(membership.rows[0]!.tier_index);
+  const scoreRow = await db.query(
+    `SELECT COALESCE(total_score, 0)::bigint AS total_score,
+            COALESCE(series_count, 0)::int AS series_count
+       FROM league_weekly_score_projection
+      WHERE season_id = $1 AND player_id = $2`,
+    [seasonId, playerId],
+  );
+  const weeklyScore = scoreRow.rows.length === 1
+    ? Number(scoreRow.rows[0]!.total_score)
+    : 0;
+  const seriesCount = scoreRow.rows.length === 1
+    ? Number(scoreRow.rows[0]!.series_count)
+    : 0;
+  const leagueRankRow = await db.query(
+    `SELECT 1 + COUNT(*)::int AS rank
+       FROM league_player_membership m
+       LEFT JOIN league_weekly_score_projection w
+         ON w.season_id = m.season_id AND w.player_id = m.player_id
+      WHERE m.season_id = $1
+        AND m.group_id = $2
+        AND COALESCE(w.total_score, 0) > $3`,
+    [seasonId, groupId, weeklyScore],
+  );
+  const leagueRank = Number(leagueRankRow.rows[0]?.rank ?? 1);
+  let summitRank: number | null = null;
+  if (seriesCount > 0 && (await leagueSummitSchemaReady(db))) {
+    const maintained = await db.query(
+      `SELECT tier_index FROM league_summit_tier WHERE season_id = $1`,
+      [seasonId],
+    );
+    const summitTier = maintained.rows.length === 1
+      ? Number(maintained.rows[0]!.tier_index)
+      : (await resolveHighestPopulatedTier(db, seasonId))?.tierIndex ?? null;
+    if (summitTier != null && summitTier === tierIndex) {
+      const summitRankRow = await db.query(
+        `SELECT 1 + COUNT(*)::int AS rank
+           FROM league_player_membership m
+           JOIN league_weekly_score_projection w
+             ON w.season_id = m.season_id AND w.player_id = m.player_id
+          WHERE m.season_id = $1
+            AND m.tier_index = $2
+            AND w.series_count > 0
+            AND w.total_score > $3`,
+        [seasonId, tierIndex, weeklyScore],
+      );
+      summitRank = Number(summitRankRow.rows[0]?.rank ?? 1);
+    }
+  }
+  return { weekStart, state, weeklyScore, leagueRank, summitRank };
+}
+
 export function newLotteryCommitment(): { seedHex: string; commitment: string } {
   const seedHex = randomBytes(32).toString('hex');
   const commitment = createHash('sha256').update(Buffer.from(seedHex, 'hex')).digest('hex');

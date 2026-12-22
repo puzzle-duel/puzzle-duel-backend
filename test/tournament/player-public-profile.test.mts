@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { diagnosticRoute, safeDiagnosticErrorCode } from '../../src/diagnostics/http-correlation.mts';
 import { isStagingRankedRoute } from '../../src/staging/staging-server.mts';
 import { isAccountScopedReadPath } from '../../src/tournament/auth/tournament-http.mts';
@@ -328,6 +330,22 @@ test('guests and non-moderators cannot mutate public profile or resolve reports'
     restoreEnv('PZD_PUBLIC_PROFILE_ENABLED', previous);
     restoreEnv('PZD_MODERATOR_PLAYER_IDS', previousModerators);
   }
+});
+
+test('public profile competition stays read-only and omits private identity fields', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
+  const profile = readFileSync(join(root, 'src/tournament/profile/player-public-profile.mts'), 'utf8');
+  const league = readFileSync(join(root, 'src/tournament/league/league-store.mts'), 'utf8');
+  const http = readFileSync(join(root, 'src/tournament/auth/tournament-http.mts'), 'utf8');
+  assert.match(profile, /readPublicLeagueCompetition/);
+  assert.match(profile, /RANKED_AUTH_REQUIRED/);
+  assert.match(league, /export async function readPublicLeagueCompetition/);
+  const competitionFn = league.slice(league.indexOf('export async function readPublicLeagueCompetition'));
+  const competitionBody = competitionFn.slice(0, competitionFn.indexOf('export function newLotteryCommitment'));
+  assert.doesNotMatch(competitionBody, /\b(INSERT|UPDATE|DELETE)\b/);
+  assert.match(http, /zone: rows\[index\]\?\.zone/);
+  const publicFn = profile.slice(profile.indexOf('export async function readPublicPlayer'));
+  assert.doesNotMatch(publicFn.slice(0, 2500), /email|apple_sub|google_sub|session_secret/);
 });
 
 test('orphan avatar files are removed and referenced files stay', async () => {
