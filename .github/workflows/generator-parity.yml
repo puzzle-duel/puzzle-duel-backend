@@ -5,7 +5,13 @@ on:
     branches:
       - feature/PZD-21-generator-parity
 jobs:
+  scope:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/ci-scope.yml
+
   generator-parity:
+    needs: scope
+    if: always() && !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.full != 'false')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

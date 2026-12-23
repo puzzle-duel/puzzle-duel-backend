@@ -3,18 +3,21 @@ name: PZD-39 Stage E PostgreSQL integration
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Queue a newer push instead of cancelling the run already in progress.
-# A job timeout is reported as CANCELLED, so overlapping runs must not be
-# cancelled by concurrency either.
+# Superseded checks for the same PR may cancel; manual full runs are isolated.
 concurrency:
-  group: pzd-39-stage-e-clock-safe-v2-${{ github.ref }}
-  cancel-in-progress: true
+  group: pzd-39-stage-e-clock-safe-v2-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scope:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/ci-scope.yml
+
   pzd66-extended-load:
     name: pzd66-extended-load
     runs-on: ubuntu-latest

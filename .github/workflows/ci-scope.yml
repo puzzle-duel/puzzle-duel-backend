@@ -1,0 +1,27 @@
+name: PZD-77 CI scope
+on:
+  workflow_call:
+    outputs:
+      full:
+        description: "true requires full checks; false is narrowly scoped"
+        value: ${{ jobs.classify.outputs.full }}
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.diff.outputs.full }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scope regression tests
+        run: python3 -m unittest discover -s tools -p test_ci_scope.py
+      - name: Classify actual PR paths
+        id: diff
+        run: python3 tools/ci_scope.py backend
