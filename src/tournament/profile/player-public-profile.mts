@@ -31,6 +31,11 @@ import {
   readPlayerProgressionBatch,
 } from '../progression/progression-awards.mts';
 import type { ProfileFrameTier } from '../progression/progression-math.mts';
+import { adaptiveLeagueEnabled } from '../league/league-flag.mts';
+import {
+  readPlayerLeagueMembership,
+  readPublicLeagueCompetition,
+} from '../league/league-store.mts';
 
 export { stablePublicId };
 
@@ -608,6 +613,7 @@ function selfDocument(
     pending: boolean;
     blockedPublicIds: string[];
     progression?: ReturnType<typeof privateProgressionProjection>;
+    league?: { leagueId: string; division: number } | null;
   } = { pending: false, blockedPublicIds: [] },
 ) {
   const until = cooldownUntil(
@@ -648,6 +654,7 @@ function selfDocument(
       provisional: NICKNAME_POLICY_PROVISIONAL,
     },
     ...(extras.progression === undefined ? {} : { progression: extras.progression }),
+    ...(extras.league === undefined ? {} : { league: extras.league }),
   };
 }
 
@@ -677,10 +684,18 @@ export async function readOwnPublicSettings(
   if (playerProgressionEnabled() && (await progressionSchemaPresent(pool))) {
     progression = privateProgressionProjection(await readPlayerProgression(pool, playerId));
   }
+  let league: { leagueId: string; division: number } | null | undefined;
+  if (adaptiveLeagueEnabled()) {
+    const membership = await readPlayerLeagueMembership(pool, playerId);
+    league = membership
+      ? { leagueId: membership.leagueId, division: membership.division }
+      : null;
+  }
   return selfDocument(row, showcase, records, verified, nowMs, {
     pending: false,
     blockedPublicIds: blocks.rows.map((item) => item.public_id),
     ...(progression === undefined ? {} : { progression }),
+    ...(league === undefined ? {} : { league }),
   });
 }
 
@@ -899,6 +914,27 @@ export async function readPublicPlayer(
     const prog = await readPlayerProgression(pool, row.player_id);
     progression = publicProgressionProjection(prog?.xp ?? 0);
   }
+  let league: { leagueId: string; division: number } | null | undefined;
+  let competition:
+    | {
+        weekStart: string;
+        state: string;
+        weeklyScore: number | null;
+        leagueRank: number | null;
+        summitRank: number | null;
+      }
+    | undefined;
+  if (adaptiveLeagueEnabled() && consented) {
+    const membership = await readPlayerLeagueMembership(pool, row.player_id);
+    league = membership
+      ? { leagueId: membership.leagueId, division: membership.division }
+      : null;
+    try {
+      competition = (await readPublicLeagueCompetition(pool, row.player_id)) ?? undefined;
+    } catch {
+      competition = undefined;
+    }
+  }
   return {
     publicId: row.public_id,
     nickname: visible.nickname,
@@ -911,6 +947,8 @@ export async function readPublicPlayer(
     showcase: visible.showcase,
     tournamentRecords: records,
     ...(progression === undefined ? {} : { progression }),
+    ...(league === undefined ? {} : { league }),
+    ...(competition === undefined ? {} : { competition }),
   };
 }
 

@@ -22,6 +22,8 @@ import type {
 import { bindingInitialJson } from './trusted-challenge.mts';
 import {
   LEGACY_RANKED_RULES,
+  DYNAMIC_FUN_RANKED_RULES,
+  CELESTIAL_FLOW_RANKED_RULES,
   parseRankedInitial,
   rankedToJson,
   requireRankedRulesVersion,
@@ -192,6 +194,59 @@ export class PostgresAcceptedMoveLedger implements AcceptedMoveLedger {
       [seriesKey, playerId, subgameOrdinal],
     );
     return res.rows.map(mapLedger);
+  }
+
+  /** Board projection only: count and last watermark from one SQL snapshot.
+   * Retain the previous list's structural checks on every row; do not
+   * deserialize or transfer historical move payloads to the Node process.
+   * Full replay and authoritative adjudication still use their original paths.
+   */
+  async projectionCheckpoint(
+    seriesKey: string,
+    playerId: string,
+    subgameOrdinal: number,
+  ): Promise<{ count: number; last: Pick<AcceptedMoveLedgerEntry,
+    'rulesVersion' | 'challengeId' | 'stateHashAfter' | 'boardRevisionAfter' |
+    'scoreAfter' | 'admissionSeq' | 'admissionId'> | null }> {
+    const res = await this.#db.query(
+      `WITH history AS (
+         SELECT rules_version, challenge_id, state_hash_after, board_revision_after,
+                score_after, admission_seq, admission_id, move_json
+         FROM accepted_move_ledger
+         WHERE series_key = $1 AND player_id = $2 AND subgame_ordinal = $3
+       ), stats AS (
+         SELECT count(*)::int AS move_count,
+                COALESCE(bool_and(rules_version = ANY($4::text[])
+                  AND jsonb_typeof(move_json) = 'object'
+                  AND COALESCE(jsonb_typeof(move_json->'tap') = 'object', false)), true) AS structurally_valid
+         FROM history
+       )
+       SELECT stats.*, last.rules_version, last.challenge_id, last.state_hash_after,
+              last.board_revision_after, last.score_after, last.admission_seq, last.admission_id
+       FROM stats LEFT JOIN LATERAL (
+         SELECT rules_version, challenge_id, state_hash_after, board_revision_after,
+                score_after, admission_seq, admission_id
+         FROM history ORDER BY board_revision_after DESC LIMIT 1
+       ) last ON true`,
+      [seriesKey, playerId, subgameOrdinal, [LEGACY_RANKED_RULES, DYNAMIC_FUN_RANKED_RULES, CELESTIAL_FLOW_RANKED_RULES]],
+    );
+    const row = res.rows[0];
+    if (res.rowCount !== 1 || !row || row.structurally_valid !== true ||
+        !Number.isSafeInteger(row.move_count) || row.move_count < 0) {
+      throw new Error('CELESTIAL_PUBLIC_LEDGER_MISMATCH');
+    }
+    return {
+      count: row.move_count,
+      last: row.move_count === 0 ? null : {
+        rulesVersion: requireRankedRulesVersion(String(row.rules_version)),
+        challengeId: String(row.challenge_id),
+        stateHashAfter: String(row.state_hash_after),
+        boardRevisionAfter: Number(row.board_revision_after),
+        scoreAfter: Number(row.score_after),
+        admissionSeq: Number(row.admission_seq),
+        admissionId: String(row.admission_id),
+      },
+    };
   }
 
   async latestWatermark(

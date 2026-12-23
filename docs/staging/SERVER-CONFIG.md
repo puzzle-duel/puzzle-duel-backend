@@ -180,6 +180,26 @@ See `puzzle-duel-client/docs/staging/SERVER-CONFIG.md` on `version/0.0.2`.
 - Provider routes **not mounted**: migrations `0005`/`0006`/`0007` not applied; `PZD_STAGING_GOOGLE_AUDIENCES` missing → challenge returns **404**.
 - Exact owner plan: `docs/staging/PZD-26-GOOGLE-STAGING-READINESS.md`. Do not apply migrations or edit `staging.env` without owner approval.
 
+## 8B. PZD-69 staging Apple audience (2026-12-21)
+
+Owner approved enabling Sign in with Apple on staging only:
+
+```text
+PZD_STAGING_APPLE_AUDIENCES=app.puzzleduel.puzzleDuelMobile.staging
+```
+
+`ops/staging/deploy-remote.sh` writes that exact key into private `staging.env` during authorized `version/**` CD, without printing other env values, then restarts only `pzd-staging.service`. Production Bundle ID `app.puzzleduel.puzzleDuelMobile` is rejected at staging startup and is never written. Google audiences, accounts, XP, records and tournament data are unchanged. Empty Apple audiences keep Apple fail-closed (`PROVIDER_CONFIG_MISSING` / HTTP 503 `AUTH_UNAVAILABLE`).
+
+## 8C. PZD-71 staging adaptive league flag (2026-12-22)
+
+Owner approved enabling the staging league runtime after healthy preflight/bootstrap/reconcile:
+
+```text
+PZD_ADAPTIVE_LEAGUE_ENABLED=true
+```
+
+Authorized `version/**` CD writes that exact key into private `staging.env` without printing other env values, restarts only `pzd-staging.service`, then probes unauthenticated `GET /v1/tournament/league/standings` and `/summit` for HTTP 401. Production is never written. Migration `0018` is not applied by CD.
+
 ## 8A. PZD-61 public profile / provider photo (2026-12-06 scope)
 
 Binding product revision (Jira PZD-61, 2026-12-06): **no in-app avatar picker/upload**. Photo is **read-only Google OIDC `picture`** when consent + gates pass; Apple-only / missing / invalid → omit URL (client shows neutral person icon).
@@ -200,6 +220,7 @@ Binding product revision (Jira PZD-61, 2026-12-06): **no in-app avatar picker/up
 - `PZD_MODERATOR_PLAYER_IDS` and `PZD_SUPPORT_CONTACT` are unset. Resolution and support stay closed.
 - Guests receive `403 RANKED_AUTH_REQUIRED` on every public-profile route. Practice profile is unchanged.
 - Transport origin is unchanged: `https://84-13-66-211.sslip.io`. Issuer remains `https://staging.puzzle-duel.app`.
+- **PZD-73 (2026-12-22):** `GET /v1/players/{publicId}/profile` may include additive `competition` `{ weekStart, state, weeklyScore, leagueRank, summitRank }` when adaptive league is enabled and visibility consent is current. Values are server-authoritative. Missing membership yields null ranks/score. No new route, migration, or env flag. League standings enrichment now preserves `zone` and replaces `self` with the same public identity row used in `rows`, without internal `playerId`. Staging runtime after PR #118: PZD-73 code merge `8088b4dfbd48a0610d73e9f47d57cb6da6aae715`, CD 51086946578 healthy; current healthy SHA after SERVER-CONFIG note `ec2b570b7651bea2e24d3adffd505b7060952b43`, CD 51087906348. Deploy backend before a client that displays competition fields; older clients ignore the additive object.
 
 ### Owner approval package (not executed)
 
@@ -288,3 +309,11 @@ Storage numbers remain unmeasured. The server was not contacted for this inspect
 - **2026-11-22:** `version/0.0.1` backend Oracle CD success: SHA `1508771188487802d7e9ec53c22dfb6eece0bdad`, run `45003330165`.
 - **2026-11-22:** `version/0.0.2` backend Oracle CD success: SHA `a3b0d34b685c73e582c2a7ebd945d935c1c9f574`, run `45003923513`.
 - **2026-11-22:** Client Mac DNS failure and Oracle public HTTPS TLS handshake failure observed; ingress unresolved.
+
+## Celestial manifest scheduler (PZD-64, 2026-12-12)
+
+Operator-only installer: `ops/staging/install-celestial-manifest-timer.sh` (root on the isolated Oracle staging host, after strict-schema Celestial activation and initial week preparation). It installs root-owned `/usr/local/sbin/pzd-celestial-manifest`, `pzd-celestial-manifest.service` (runs as pzd-staging) and `pzd-celestial-manifest.timer`. The timer is persistent and runs daily at 01:00 and 13:00 UTC (04:00 / 16:00 Türkiye). The latter is a retry opportunity, not a second publication. The reviewed future-week preparation CLI computes/validates all 42 pinned plans and never replaces existing plans; the current UTC week is not republished. Key stays private; no new paid service, schema mutation, runtime guard bypass, or staging service restart. The installer refuses differing existing configuration, verifies unit syntax, runs preparation twice, and enables the timer only after successful runs. Inspect with `systemctl list-timers --all pzd-celestial-manifest.timer` and `journalctl -u pzd-celestial-manifest.service`. Disable timer with `sudo systemctl disable --now pzd-celestial-manifest.timer`; existing manifests remain untouched. Prolonged downtime spanning a missed week requires operator recovery; normal future-week guard is unchanged. Monitor nonzero service exit and missing future-week readiness before week boundary. This is staging-only, not production readiness or an automatic retention policy. Owner terminal evidence 2026-12-12: installed and enabled, active; two successful manual runs for week 2026-12-14 each verified 42 plans and identical seven digests. Next scheduled trigger 13:00 UTC. Actual scheduled firing and reboot NOT_RUN. Host-installed worker is semantically equivalent but has formatting differences; compare before rerunning installer (it refuses differing existing files). Oracle monitoring-agent executable-bit warnings were unrelated and nonblocking.
+
+### PZD-66 rotation schema transition (0017)
+
+`PZD_STAGING_ROTATION_SCHEMA_BRIDGE_ENABLED` defaults off. Only for an explicitly authorized dormant staging migration transition: staging runtime, tournament enabled, non-production NODE_ENV, local PostgreSQL DSN targeting pzd_staging primary, and both predecessor bridge flags off. Disable after migration verification. This flag does not activate certificate writers or readers. No live configuration change is implied.

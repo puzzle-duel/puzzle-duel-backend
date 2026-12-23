@@ -35,14 +35,12 @@ import {
 } from './postgres-daily-claim.mts';
 import { computeSeriesHardCutoffMs } from './hard-cutoff.mts';
 import type { PinnedDailyManifest, PinnedManifestRegistry } from './pinned-manifest-registry.mts';
+import { lockUtcManifestPublication } from './manifest-publication-lock.mts';
+import { assertPreparedCelestialWeek, celestialWeekStart } from '../uat/celestial-week-preparation.mts';
+import { rankedCelestialActivation } from '../ruleset/ranked-celestial-flag.mts';
+import { loadCelestialPlan } from '../uat/celestial-manifest-store.mts';
+import { isNodeEnvProductionHardDeny } from '../auth/ranked-feature-gate.mts';
 import { selectOrCreateUtcDailyManifest } from '../uat/postgres-utc-daily-manifests.mts';
-
-function dayManifestAdvisoryKeys(_utcDate: string): [number, number] {
-  // One global lock serializes adjacent-day manifest creation as well:
-  // a backfilled old date cannot race with tomorrow's first claim.
-  const digest = createHash('sha256').update('manifest:all-utc-dates:v1').digest();
-  return [digest.readInt32BE(0), digest.readInt32BE(4)];
-}
 
 function claimAdvisoryKeys(playerId: string, utcDate: string): [number, number] {
   const digest = createHash('sha256')
@@ -91,7 +89,9 @@ export function manifestRulesVersion(manifest: PinnedDailyManifest): RankedRules
 export function clientSupportsRankedRules(
   declared: readonly string[] | undefined,
   rules: RankedRulesVersion,
+  celestialTestAllowed = false,
 ): boolean {
+  if (rules === 'core-001.v3.celestial-flow.v1' && !celestialTestAllowed) return false;
   if (rules === LEGACY_RANKED_RULES) return true;
   return (declared ?? []).includes(rules);
 }
@@ -138,6 +138,7 @@ export class AtomicDailyClaimBootstrap {
   readonly #anchorOriginalDevice: boolean;
   readonly #enableUtcDailyManifests: boolean;
   readonly #dynamicFun: RankedDynamicFunActivation;
+  readonly #celestialTestEnabled: boolean;
 
   constructor(
     pool: pg.Pool,
@@ -146,8 +147,10 @@ export class AtomicDailyClaimBootstrap {
       anchorOriginalDevice?: boolean;
       enableUtcDailyManifests?: boolean;
       rankedDynamicFun?: RankedDynamicFunActivation;
+      celestialTestEnabled?: boolean;
     } = {},
   ) {
+    this.#celestialTestEnabled = options.celestialTestEnabled === true;
     this.#dynamicFun = options.rankedDynamicFun ?? rankedDynamicFunActivation();
     this.#anchorOriginalDevice = options.anchorOriginalDevice === true;
     this.#enableUtcDailyManifests = options.enableUtcDailyManifests === true;
@@ -176,6 +179,8 @@ export class AtomicDailyClaimBootstrap {
     originalUtcDate: string;
     /** Rules versions the client declared it can render (x-pzd-ranked-rules). */
     clientRankedRules?: readonly string[];
+    /** Server-internal test-only gate; never parsed from request body. */
+    celestialWireTestAllowed?: boolean;
   }): Promise<AtomicClaimResult> {
     const requested = dateMs(args.originalUtcDate);
     if (requested === null) return { ok: false, reason: 'INVALID_DATE' };
@@ -201,12 +206,18 @@ export class AtomicDailyClaimBootstrap {
         return { ok: false, reason: 'CLAIM_WINDOW_CLOSED' };
       }
 
+      const stagingActivation = rankedCelestialActivation();
+      const celestialWeekRequired = stagingActivation.enabled &&
+        args.originalUtcDate >= stagingActivation.fromUtcDate;
+      if (celestialWeekRequired && !this.#enableUtcDailyManifests) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'MANIFEST_UNAVAILABLE' };
+      }
       let manifest: PinnedDailyManifest = this.#manifests.requireActive();
       if (this.#enableUtcDailyManifests) {
         // Serialize ALL players' first claim for a UTC day, independently
         // of the existing per-player/day claim lock.
-        const [dayKey1, dayKey2] = dayManifestAdvisoryKeys(args.originalUtcDate);
-        await client.query('SELECT pg_advisory_xact_lock($1, $2)', [dayKey1, dayKey2]);
+        await lockUtcManifestPublication(client);
         const historical = await client.query(
           `SELECT DISTINCT manifest_digest FROM tournament_daily_claim
            WHERE original_utc_date=$1::date`,
@@ -216,7 +227,18 @@ export class AtomicDailyClaimBootstrap {
         const previousDigest = historical.rows.length === 1
           ? String(historical.rows[0].manifest_digest) : null;
         const pinnedLegacy = previousDigest ? this.#manifests.get(previousDigest) : null;
-        if (pinnedLegacy) {
+        if (celestialWeekRequired) {
+          // Never fall back to legacy for a configured Celestial week. The
+          // operator must have prepared all seven days atomically first.
+          try {
+            const prepared = await assertPreparedCelestialWeek(client, celestialWeekStart(args.originalUtcDate), false);
+            manifest = prepared.get(args.originalUtcDate)!;
+            if (previousDigest !== null && previousDigest !== manifest.digest) throw new Error('DAILY_MANIFEST_CUTOVER_CONFLICT');
+          } catch {
+            await client.query('ROLLBACK');
+            return { ok: false, reason: 'MANIFEST_UNAVAILABLE' };
+          }
+        } else if (pinnedLegacy) {
           // On a mid-day opt-in, preserve every existing player's challenge
           // instead of silently giving later arrivals a different set.
           manifest = pinnedLegacy;
@@ -238,9 +260,21 @@ export class AtomicDailyClaimBootstrap {
         await client.query('ROLLBACK');
         return { ok: false, reason: 'MANIFEST_UNAVAILABLE' };
       }
-      if (!clientSupportsRankedRules(args.clientRankedRules, manifestRules)) {
+      const celestialTestAllowed = this.#celestialTestEnabled &&
+        this.#enableUtcDailyManifests && args.celestialWireTestAllowed === true &&
+        !isNodeEnvProductionHardDeny() &&
+        !['production','staging','prod'].includes(process.env.PZD_RUNTIME_PROFILE ?? '');
+      const celestialStagingAllowed = celestialWeekRequired &&
+        this.#enableUtcDailyManifests && args.celestialWireTestAllowed === true;
+      if (!clientSupportsRankedRules(args.clientRankedRules, manifestRules, celestialTestAllowed || celestialStagingAllowed)) {
         await client.query('ROLLBACK');
         return { ok: false, reason: 'CLIENT_UPGRADE_REQUIRED' };
+      }
+
+      // Only already persisted, fully verified plans may be claimed; neither
+      // staging nor the test path can generate Celestial days implicitly.
+      if (manifestRules === 'core-001.v3.celestial-flow.v1') {
+        for (let ordinal = 1; ordinal <= 6; ordinal++) await loadCelestialPlan(client, manifest, ordinal);
       }
 
       const seriesId = randomUUID();

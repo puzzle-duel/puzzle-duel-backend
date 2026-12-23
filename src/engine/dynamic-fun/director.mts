@@ -158,7 +158,7 @@ function pushRecent(recent: readonly Shape[], shape: Shape): Shape[] {
 
 type Cells = readonly (readonly (Piece | null)[])[];
 
-function scanMatchGroups(cells: Cells): { cleared: Set<string>; groups: number } {
+export function scanMatchGroups(cells: Cells): { cleared: Set<string>; groups: number } {
   const size = cells.length;
   const runs: string[][] = [];
   for (let row = 0; row < size; row++) {

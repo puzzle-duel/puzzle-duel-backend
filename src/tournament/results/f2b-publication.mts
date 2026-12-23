@@ -23,8 +23,11 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type pg from 'pg';
+import { CertificateKeyPolicy, type CertificateKeyConfig } from './certificate-key-policy.mts';
+import { timeAsync } from '../../diagnostics/request-performance.mts';
 import {
   DYNAMIC_FUN_RANKED_RULES,
+  CELESTIAL_FLOW_RANKED_RULES,
   isRankedRulesVersion,
   parseRankedInitial,
   parseRankedState,
@@ -35,10 +38,14 @@ import {
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import type { PinnedManifestRegistry } from '../claims/pinned-manifest-registry.mts';
 import type { PinnedDailyManifest } from '../claims/pinned-manifest-registry.mts';
+import { verifyCelestialProofEngine } from '../adjudication/celestial-plan-binding.mts';
+import { loadCelestialEnginesForProof } from '../uat/celestial-manifest-store.mts';
+import type { BoundCelestialRankedEngine } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { findUtcDailyManifestByDigest } from '../uat/postgres-utc-daily-manifests.mts';
 import { computeFourCategoryScores } from './four-category-scores.mts';
 import {
   migrateF2APublicationSchema,
+  evaluateStructuralReadiness,
   onTimeBadgeFromClaim,
   publicationIdempotencyKey,
   type LeaderboardReadEligibility,
@@ -51,6 +58,7 @@ import {
 import { onTournamentSeriesCompleted } from '../badges/badge-evaluators.mts';
 import { awardOfficialSeriesXp } from '../progression/progression-awards.mts';
 import { enqueueOfficialSeriesLiveRecoveryInTx } from '../progression/progression-live-recovery.mts';
+import { enqueueLeagueProjectionInTx } from '../league/league-store.mts';
 
 export const F2B_PROVENANCE_KEY_MIN_LENGTH = 32;
 
@@ -486,6 +494,10 @@ async function loadProof(
   const seenSeq = new Set<number>();
   // One ruleset per series: rules never switch between subgames.
   let seriesRules: RankedRulesVersion | null = null;
+  // Proof-local only: the owned claim above already pins this manifest. Read
+  // the durable manifest once, not once per ordinal. Never cache across proofs.
+  let celestialManifest: PinnedDailyManifest | null = null;
+  let celestialEngines: readonly BoundCelestialRankedEngine[] | null = null;
 
   for (let index = 0; index < 6; index += 1) {
     const ordinal = index + 1;
@@ -532,6 +544,30 @@ async function loadProof(
         fail('CHALLENGE_DIGEST_MISMATCH');
       }
       if (rankedHash(pinnedState) !== initialDigest) fail('CHALLENGE_DIGEST_MISMATCH');
+    }
+
+    // Unlike legacy replay, Celestial must load the exact private supply from
+    // the player's pinned manifest. Never infer it from the public seed.
+    let celestialEngine: BoundCelestialRankedEngine | undefined;
+    if (rules === CELESTIAL_FLOW_RANKED_RULES) {
+      try {
+        if (!celestialManifest) {
+          celestialManifest = await findUtcDailyManifestByDigest(db as pg.PoolClient, manifestDigest.trim());
+          if (!celestialManifest) fail('CHALLENGE_DIGEST_MISMATCH');
+        }
+        celestialEngines ??= await loadCelestialEnginesForProof(db as pg.PoolClient, celestialManifest);
+        const engine = celestialEngines[index];
+        if (!engine) fail('CHALLENGE_DIGEST_MISMATCH');
+        celestialEngine = verifyCelestialProofEngine({
+          seriesKey: seriesId, playerId, subgameOrdinal: ordinal,
+          challengeId: String(binding.challenge_id), rulesVersion: rules,
+          generatorVersion: String(binding.generator_version),
+          contentVersion: String(binding.content_version),
+          initialStateDigest: initialDigest, initialState: initialState.board,
+          rankedInitialJson: initialJson as Record<string, unknown>,
+          assignedAt: new Date(claimStartedAtMs),
+        }, manifestDigest, celestialManifest, engine);
+      } catch { fail('CHALLENGE_DIGEST_MISMATCH'); }
     }
 
     const moves = ledger.filter(
@@ -597,6 +633,7 @@ async function loadProof(
             tap: { row: parsed.tap.row, column: parsed.tap.column },
           };
         }),
+        celestialEngine,
       );
     } catch {
       fail('REPLAY_MISMATCH');
@@ -744,7 +781,7 @@ async function readCommittedBody(
   manifests: PinnedManifestRegistry | null,
   enableUtcDailyManifests = false,
 ): Promise<F2BPublishedBody> {
-  const proof = await loadProof(db, seriesId, manifests, undefined, enableUtcDailyManifests);
+  const proof = await timeAsync('publication_proof', () => loadProof(db, seriesId, manifests, undefined, enableUtcDailyManifests));
   const completionRes = await db.query(
     `SELECT player_id,
             to_char(original_utc_date, 'YYYY-MM-DD') AS original_utc_date,
@@ -904,6 +941,8 @@ export class F2BPublicationService {
   readonly #manifests: PinnedManifestRegistry;
   readonly #enableUtcDailyManifests: boolean;
   readonly #hooks: F2BHooks;
+  readonly testOnlyAtomicCertificateCandidate: boolean;
+  readonly #rotation: Readonly<{keyId:string;secret:Buffer}> | null;
 
   constructor(
     pool: pg.Pool,
@@ -912,6 +951,8 @@ export class F2BPublicationService {
       readonly manifests: PinnedManifestRegistry;
       readonly enableUtcDailyManifests?: boolean;
       readonly hooks?: F2BHooks;
+      readonly testOnlyAtomicCertificateCandidate?: boolean;
+      readonly testOnlyRotation?: readonly CertificateKeyConfig[];
     },
   ) {
     if (
@@ -925,6 +966,14 @@ export class F2BPublicationService {
     this.#manifests = options.manifests;
     this.#enableUtcDailyManifests = options.enableUtcDailyManifests === true;
     this.#hooks = options.hooks ?? {};
+    this.testOnlyAtomicCertificateCandidate = options.testOnlyAtomicCertificateCandidate === true;
+    this.#rotation=null;
+    if(options.testOnlyRotation){
+      if(!this.testOnlyAtomicCertificateCandidate)throw new Error('CERTIFICATE_ROTATION_CONFIG_INVALID');
+      const config=options.testOnlyRotation.map(k=>({...k}));
+      const policy=new CertificateKeyPolicy(config,this.#key);
+      this.#rotation=Object.freeze({keyId:policy.activeKeyId,secret:Buffer.from(config.find(k=>k.id===policy.activeKeyId)!.secretHex!,'hex')});
+    }
   }
 
   async migrate(): Promise<void> {
@@ -933,10 +982,17 @@ export class F2BPublicationService {
   }
 
   async publish(input: F2BPublishInput): Promise<F2BPublishResult> {
+    if (this.testOnlyAtomicCertificateCandidate) throw new Error('CERTIFICATE_UOW_REQUIRED');
     const prepared = this.#prepare(input);
     if ('outcome' in prepared) return prepared;
     const client = await this.#pool.connect();
     let committed = false;
+    let released = false;
+    const release = (destroy = false): void => {
+      if (released) return;
+      released = true;
+      client.release(destroy);
+    };
     try {
       await client.query('BEGIN');
       await lockWeeklySettlement(client);
@@ -944,6 +1000,8 @@ export class F2BPublicationService {
       await this.#step('before_commit', client);
       await client.query('COMMIT');
       committed = true;
+      // Post-commit hooks and award operations can acquire their own clients.
+      release();
       if (this.#hooks.afterCommit) await this.#hooks.afterCommit();
       if (result.outcome === 'published') {
         try {
@@ -980,8 +1038,10 @@ export class F2BPublicationService {
         try {
           await client.query('ROLLBACK');
         } catch {
-          // The transaction may already be aborted.
+          release(true);
         }
+        // Duplicate reconciliation also uses the pool; never hold the old slot.
+        release();
       }
       if (!committed && isUniqueViolation(err)) {
         try {
@@ -1004,7 +1064,7 @@ export class F2BPublicationService {
       }
       throw err;
     } finally {
-      client.release();
+      release();
     }
   }
 
@@ -1016,14 +1076,16 @@ export class F2BPublicationService {
   async publishOnOpenTransaction(
     client: pg.PoolClient,
     input: F2BPublishInput,
+    registerCertificateFinalizer?: (finalize: () => Promise<void>) => void,
   ): Promise<F2BPublishResult> {
+    if (this.testOnlyAtomicCertificateCandidate && !registerCertificateFinalizer) throw new Error('CERTIFICATE_UOW_REQUIRED');
     const prepared = this.#prepare(input);
     if ('outcome' in prepared) return prepared;
     let wrote = false;
     try {
       return await this.#writeVerified(client, prepared, () => {
         wrote = true;
-      });
+      }, registerCertificateFinalizer);
     } catch (err) {
       if (err instanceof PublicationRejection && !wrote) {
         return { outcome: 'rejected', reason: err.reason };
@@ -1069,6 +1131,7 @@ export class F2BPublicationService {
     client: pg.PoolClient,
     input: F2BPublishInput,
     onBeforeWrite: () => void,
+    registerCertificateFinalizer?: (finalize: () => Promise<void>) => void,
   ): Promise<F2BPublishResult> {
     await lockSeriesForTransaction(client, input.seriesId);
     await this.#step('after_lock', client);
@@ -1106,10 +1169,16 @@ export class F2BPublicationService {
       if ((closed.rowCount ?? 0) > 0) return { outcome: 'rejected', reason: 'PERIOD_CLOSED' };
     }
 
-    const proof = await loadProof(client, input.seriesId, this.#manifests, {
+    let certificateTransactionId: string | null = null;
+    if (this.testOnlyAtomicCertificateCandidate) {
+      const tx = await client.query("SELECT pg_current_xact_id()::text AS xid, current_setting('transaction_isolation') AS isolation");
+      if (tx.rows[0]?.isolation !== 'repeatable read' || typeof tx.rows[0]?.xid !== 'string') throw new Error('CERTIFICATE_SNAPSHOT_REQUIRED');
+      certificateTransactionId = tx.rows[0].xid;
+    }
+    const proof = await timeAsync('publication_proof', () => loadProof(client, input.seriesId, this.#manifests, {
       playerId: input.playerId,
       writerGeneration: input.writerGeneration,
-    }, this.#enableUtcDailyManifests);
+    }, this.#enableUtcDailyManifests));
     const seal = sealProof(this.#key, proof, 1, input.commandIdempotencyKey);
     const idempotencyKey = publicationIdempotencyKey(input.seriesId);
     onBeforeWrite();
@@ -1161,7 +1230,7 @@ export class F2BPublicationService {
         score: game.score,
         achievedAtMs: proof.completedAtMs,
         // Score epoch isolation: Dynamic Fun records never compete with legacy records.
-        ...(game.rulesVersion === DYNAMIC_FUN_RANKED_RULES
+        ...((game.rulesVersion === DYNAMIC_FUN_RANKED_RULES || game.rulesVersion === CELESTIAL_FLOW_RANKED_RULES)
           ? { rulesVersion: game.rulesVersion, generatorVersion: game.generatorVersion }
           : { rulesVersion: TOURNAMENT_RULES_VERSION, generatorVersion: TOURNAMENT_GENERATOR_VERSION }),
       });
@@ -1227,6 +1296,29 @@ export class F2BPublicationService {
       proof.completedAtMs,
     );
 
+    // PZD-71: publication-linked league projection outbox. Flag OFF / schema
+    // missing → no write. Failure never aborts trusted F2-B publication.
+    await enqueueLeagueProjectionInTx(
+      client,
+      proof.seriesId,
+      proof.playerId,
+      proof.completedAtMs,
+    );
+
+    if (certificateTransactionId !== null) {
+      if (!registerCertificateFinalizer || proof.subgames.some(game=>game.rulesVersion!==CELESTIAL_FLOW_RANKED_RULES)) throw new Error('CERTIFICATE_CELESTIAL_UOW_REQUIRED');
+      const transactionId = certificateTransactionId;
+      const verified = Object.freeze({
+        authorized: true as const, seriesId: proof.seriesId, playerId: proof.playerId,
+        originalUtcDate: proof.originalUtcDate, revision: 1, easy: proof.easy,
+        medium: proof.medium, hard: proof.hard, all: proof.all, onTimeAwarded: proof.onTimeAwarded,
+      });
+      // Closure captures the private replay result, same client and transaction.
+      // Never return it in the public F2B result or accept client authority.
+      registerCertificateFinalizer(async () => {
+        await persistFreshPublicationCertificateCandidate(client,transactionId,proof.h1AdmissionId,verified,seal,this.#key,this.#rotation);
+      });
+    }
     return { outcome: 'published', ...bodyFromProof(proof, input.commandIdempotencyKey, seal) };
   }
 
@@ -1234,4 +1326,56 @@ export class F2BPublicationService {
     if (this.#hooks.observe) await this.#hooks.observe(point, client);
     if (this.#hooks.inject) await this.#hooks.inject(point);
   }
+}
+/** Private finalizer: only the replay-derived closure in this module can sign
+ * a fresh publication. No exported caller-supplied result signing API. */
+async function persistFreshPublicationCertificateCandidate(
+  client: pg.PoolClient, transactionId: string, h1AdmissionId: string,
+  result: Extract<LeaderboardReadEligibility,{authorized:true}>, publicationSeal: string, key: string,
+  rotation:Readonly<{keyId:string;secret:Buffer}> | null,
+): Promise<void> {
+  const guard = await client.query(`
+    SELECT pg_current_xact_id()::text AS xid,
+      current_setting('transaction_isolation') AS isolation,
+      j.outcome, p.provenance_seal
+    FROM public.command_admission_journal j
+    JOIN public.tournament_daily_series_completion c ON c.h1_admission_id=j.admission_id
+    JOIN public.tournament_f2b_trusted_provenance p ON p.series_id=c.series_id AND p.revision=c.revision
+    WHERE c.series_id=$1 AND c.player_id=$2 AND j.admission_id=$3
+      AND j.series_key=c.series_id::text AND j.player_id=c.player_id
+  `,[result.seriesId,result.playerId,h1AdmissionId]);
+  if (guard.rowCount!==1 || guard.rows[0]?.xid!==transactionId ||
+      guard.rows[0]?.isolation!=='repeatable read' || guard.rows[0]?.outcome!=='applied' || guard.rows[0]?.provenance_seal!==publicationSeal) throw new Error('CERTIFICATE_PUBLICATION_TRANSACTION_REQUIRED');
+  const structural = await evaluateStructuralReadiness(client,result.seriesId);
+  if (!structural.structurallyComplete || structural.seriesId!==result.seriesId || structural.playerId!==result.playerId ||
+      structural.originalUtcDate!==result.originalUtcDate || structural.revision!==result.revision || structural.easy!==result.easy ||
+      structural.medium!==result.medium || structural.hard!==result.hard || structural.all!==result.all || structural.onTimeAwarded!==result.onTimeAwarded) throw new Error('CERTIFICATE_PUBLICATION_MISMATCH');
+  const { verifiedEvidenceDigest } = await import('./verified-evidence-certificate.mts');
+  const evidence = await verifiedEvidenceDigest(client,result.seriesId);
+  if (!evidence) throw new Error('CERTIFICATE_EVIDENCE_MISSING');
+  if(rotation){
+    const payload=JSON.stringify(['pzd-verified-evidence-certificate',3,evidence,
+      result.seriesId,result.playerId,result.originalUtcDate,result.revision,
+      result.easy,result.medium,result.hard,result.all,result.onTimeAwarded]);
+    const signature=createHmac('sha256',rotation.secret).update(JSON.stringify([
+      'pzd-certificate-key-policy-v1',rotation.keyId,payload
+    ]),'utf8').digest('hex');
+    const inserted=await client.query(`
+      INSERT INTO public.tournament_rotatable_evidence_certificate
+        (series_id,revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal)
+      VALUES ($1,$2,3,$3,$4,$5::jsonb,$6)
+    `,[result.seriesId,result.revision,rotation.keyId,evidence,JSON.stringify(result),signature]);
+    if(inserted.rowCount!==1)throw new Error('CERTIFICATE_INSERT_FAILED');
+    return;
+  }
+  const inserted=await client.query(`
+    INSERT INTO public.tournament_verified_evidence_certificate
+      (series_id,revision,certificate_version,key_id,evidence_digest,result_json,certificate_seal)
+    VALUES ($1,$2,2,'prototype-v1',$3,$4::jsonb,$5)
+  `,[result.seriesId,result.revision,evidence,JSON.stringify(result),createHmac('sha256',key).update(JSON.stringify([
+    'pzd-verified-evidence-certificate',2,'prototype-v1',evidence,
+    result.seriesId,result.playerId,result.originalUtcDate,result.revision,
+    result.easy,result.medium,result.hard,result.all,result.onTimeAwarded,
+  ]),'utf8').digest('hex')]);
+  if (inserted.rowCount!==1) throw new Error('CERTIFICATE_INSERT_FAILED');
 }

@@ -71,6 +71,14 @@ const SAFE_ERROR_CODES = new Set([
   'INVALID_COMPLETED_AT_MS',
   'CLIENT_UPGRADE_REQUIRED',
   'PRACTICE_RECORD_REJECTED',
+  'ADVANCE_NOT_ELIGIBLE',
+  'IDEMPOTENCY_PAYLOAD_CONFLICT',
+  'NO_NEXT_ORDINAL',
+  'LEAGUE_DISABLED',
+  'LEAGUE_SEASON_MISSING',
+  'PROJECTION_TAMPERED',
+  'WEEK_NOT_FINAL',
+  'LOTTERY_COMMITMENT_MISMATCH',
 ]);
 
 const AUTH_SQLSTATE = /^AUTH_SQLSTATE_\d{5}$/;
@@ -122,6 +130,9 @@ export function diagnosticRoute(url: string | undefined): string {
   if (path === '/v1/tournament/session') return 'tournament_session';
   if (path.includes('/leaderboards/daily')) return 'leaderboard_daily';
   if (path.includes('/leaderboards/weekly')) return 'leaderboard_weekly';
+  if (path === '/v1/tournament/league/standings') return 'league_standings';
+  if (path === '/v1/tournament/league/today') return 'league_today';
+  if (path === '/v1/tournament/league/summit') return 'league_summit';
   if (path === '/v1/tournament/calendar') return 'tournament_calendar';
   if (path.includes('/manifests/')) return 'tournament_manifest';
   if (path === '/v1/tournament/devices/register') return 'tournament_device_register';

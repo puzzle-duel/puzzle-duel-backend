@@ -3,6 +3,7 @@
  * DB migrations are an explicit separate operator action.
  */
 import { createServer } from 'node:http';
+import { createRequestPerformance, finishRequestPerformance, withRequestPerformance } from '../diagnostics/request-performance.mts';
 import { buildHttpDiagnostic, diagnosticRoute, resolveRequestId } from '../diagnostics/http-correlation.mts';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, renameSync, statSync } from 'node:fs';
@@ -301,6 +302,7 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
       // Store only allowlisted status/method/duration metadata, never headers or URLs.
       const requestId = resolveRequestId(req.headers['x-request-id']);
       res.setHeader('x-request-id', requestId);
+      const perf = createRequestPerformance();
       if (!(req.method === 'GET' && req.url === '/healthz')) {
         const started = process.hrtime.bigint();
         res.once('finish', () => {
@@ -317,14 +319,16 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
             status: res.statusCode,
             durationMs: Number(process.hrtime.bigint() - started) / 1_000_000,
           });
-          appendStagingDiagnostic(JSON.stringify(entry));
+          const performance = finishRequestPerformance(perf);
+          appendStagingDiagnostic(JSON.stringify({ ...entry, ...(Object.keys(performance).length ? { performance } : {}) }));
         });
       }
       res.setHeader('cache-control', 'no-store');
       res.setHeader('content-type', 'application/json');
       // Session lifecycle is handled separately; tournament HTTP must not shadow it.
       if (tournamentHandler && isStagingRankedRoute(req.url, req.method)) {
-        void tournamentHandler(req, res).catch(() => {
+        const handler = tournamentHandler;
+        void withRequestPerformance(perf, () => handler(req, res)).catch(() => {
           if (!res.headersSent) {
             res.writeHead(503); res.end(JSON.stringify({ error: 'TOURNAMENT_UNAVAILABLE' }));
           } else { res.destroy(); }

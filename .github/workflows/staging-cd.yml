@@ -46,6 +46,10 @@ jobs:
           bash -n ops/staging/deploy-remote.sh
           test -f ops/staging/README.md
           ! grep -Eq 'systemctl restart forest-dash|/var/www/forest-dash' ops/staging/deploy-remote.sh
+          grep -Fq 'PZD_STAGING_APPLE_AUDIENCES=app.puzzleduel.puzzleDuelMobile.staging' ops/staging/deploy-remote.sh
+          ! grep -Eq 'PZD_STAGING_APPLE_AUDIENCES=.*app\.puzzleduel\.puzzleDuelMobile$' ops/staging/deploy-remote.sh
+          grep -Fq 'PZD_ADAPTIVE_LEAGUE_ENABLED=true' ops/staging/deploy-remote.sh
+          grep -Fq '/v1/tournament/league/standings' ops/staging/deploy-remote.sh
 
   deploy:
     name: Deploy to isolated Puzzle Duel staging
@@ -65,7 +69,7 @@ jobs:
       - name: Package immutable source
         run: |
           set -euo pipefail
-          tar -czf /tmp/pzd-staging-release.tgz --exclude=.git --exclude=.github --exclude=node_modules --exclude=ops/staging/deploy-remote.sh src docs/contracts/gameplay/v3/fixtures docs/tournament/uat-challenges/v4 migrations package.json package-lock.json tsconfig.json
+          tar -czf /tmp/pzd-staging-release.tgz --exclude=.git --exclude=.github --exclude=node_modules --exclude=ops/staging/deploy-remote.sh src docs/contracts/gameplay/v3/fixtures docs/tournament/uat-challenges/v4 migrations tools/prepare-celestial-week.mts package.json package-lock.json tsconfig.json
       - name: Install pinned SSH host identity
         env:
           SSH_KEY: ${{ secrets.PZD_STAGING_SSH_PRIVATE_KEY }}

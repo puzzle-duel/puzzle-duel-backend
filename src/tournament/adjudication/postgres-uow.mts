@@ -12,8 +12,12 @@
  */
 
 import type pg from 'pg';
+import { timeAsync, timeSync } from '../../diagnostics/request-performance.mts';
 import type { Move } from '../../engine/core001v3/index.mts';
 import { prepareRankedMove } from './ranked-move-core.mts';
+import { buildCelestialPresentation } from './celestial-presentation.mts';
+import { loadBoundCelestialEngine } from './celestial-plan-binding.mts';
+import { CELESTIAL_FLOW_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import type {
   F2BPublishInput,
@@ -59,6 +63,8 @@ export interface UowFaultHooks {
   inject?: (point: UowFaultPoint) => Promise<void> | void;
   /** Invoked after COMMIT succeeds — simulate crash-before-response. */
   afterCommitBeforeResponse?: () => Promise<void> | void;
+  /** Test observer: inspect the original error after rollback, without replacing it. */
+  observeTransactionError?: (err: unknown) => void;
 }
 
 export interface AdjudicateMoveInput {
@@ -94,9 +100,11 @@ export type AdjudicateMoveResult =
     };
 
 export type SixGamePublisher = {
+  readonly testOnlyAtomicCertificateCandidate?: boolean;
   publishOnOpenTransaction(
     client: pg.PoolClient,
     input: F2BPublishInput,
+    registerCertificateFinalizer?: (finalize: () => Promise<void>) => void,
   ): Promise<F2BPublishResult>;
 };
 
@@ -168,11 +176,19 @@ export class PostgresTrustedUnitOfWork {
   async adjudicateAcceptedMove(
     input: AdjudicateMoveInput,
   ): Promise<AdjudicateMoveResult> {
-    const client = await this.#pool.connect();
+    const client = await timeAsync('pool_acquire', () => this.#pool.connect());
+    let released = false;
+    const release = (destroy = false): void => {
+      if (released) return;
+      released = true;
+      client.release(destroy);
+    };
     try {
-      await client.query('BEGIN');
-      await lockWeeklySettlement(client);
-      await lockSeriesForTransaction(client, input.seriesKey);
+      const publisherForMove = this.#sixGamePublisher;
+      const candidate = input.subgameOrdinal === 6 && publisherForMove?.testOnlyAtomicCertificateCandidate === true;
+      await client.query(candidate ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
+      await timeAsync('weekly_lock_wait', () => lockWeeklySettlement(client));
+      await timeAsync('series_lock_wait', () => lockSeriesForTransaction(client, input.seriesKey));
       await this.#fault('after_lock');
 
       // Load original admission under lock; verify still pending or return frozen result.
@@ -254,6 +270,8 @@ export class PostgresTrustedUnitOfWork {
       const pre = mapFence(fenceRow.rows[0]);
 
       if (pre.lastAppliedAdmissionId === input.admissionId) {
+        // Never fabricate a lost Celestial receipt from a newer board.
+        if (challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES) throw new Error('CELESTIAL_RECEIPT_MISSING');
         // Already applied via fence but result missing — reconstruct from snapshot.
         const snap = await snapshots.get(
           input.seriesKey,
@@ -314,12 +332,17 @@ export class PostgresTrustedUnitOfWork {
         input.playerId,
         input.subgameOrdinal,
       );
-      const prepared = prepareRankedMove({
+      // Resolve the shared plan only after authorization, writer/revision checks
+      // and under the existing locked transaction. A failed load cannot consume rows.
+      const celestialEngine = challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES
+        ? await loadBoundCelestialEngine(client, challenge) : undefined;
+      const prepared = timeSync('engine_replay', () => prepareRankedMove({
         challenge,
         history,
         snapshot: snap,
         move: engineMove,
-      });
+        ...(celestialEngine ? { celestialEngine } : {}),
+      }));
       if (!prepared.ok) {
         if (prepared.reason === 'MOVE_REJECTED' || prepared.reason === 'MOVE_UNSAFE') {
           return this.#rejectOnly(client, input, prepared.reason, pre, true);
@@ -426,8 +449,10 @@ export class PostgresTrustedUnitOfWork {
         originalUtcDate: string;
         completedAtMs: number;
       } | null = null;
-      if (this.#sixGamePublisher && terminal && input.subgameOrdinal === 6) {
-        const published = await this.#sixGamePublisher.publishOnOpenTransaction(
+      const certificateFinalizers: (() => Promise<void>)[] = [];
+      if (publisherForMove && terminal && input.subgameOrdinal === 6) {
+        const publisher = publisherForMove;
+        const published = await timeAsync('publication', () => publisher.publishOnOpenTransaction(
           client,
           {
             seriesId: input.seriesKey,
@@ -436,7 +461,8 @@ export class PostgresTrustedUnitOfWork {
             commandIdempotencyKey: `h1:${input.admissionId}`,
             event: 'h1_terminal_move',
           },
-        );
+          candidate ? (finalize) => { certificateFinalizers.push(finalize); } : undefined,
+        ));
         if (published.outcome === 'rejected') {
           throw new Error(`F2B_PUBLICATION_REJECTED:${published.reason}`);
         }
@@ -462,6 +488,7 @@ export class PostgresTrustedUnitOfWork {
       }
 
       const result = freezeAdmissionResult({
+        ...(celestialEngine ? { celestialPresentation: buildCelestialPresentation(celestialEngine, engineMove, prepared) } : {}),
         admissionId: input.admissionId,
         playerId: input.playerId,
         seriesKey: input.seriesKey,
@@ -480,9 +507,14 @@ export class PostgresTrustedUnitOfWork {
       await this.#fault('before_outcome');
       await this.#writeOutcome(client, input.admissionId, 'applied', result);
       await this.#fault('after_outcome');
+      if (candidate && badgeCompletion && certificateFinalizers.length !== 1) throw new Error('CERTIFICATE_FINALIZER_REQUIRED');
+      for (const finalize of certificateFinalizers) await finalize();
 
       await this.#fault('before_commit');
       await client.query('COMMIT');
+      // The durable outcome (including any XP outbox) is committed. Do not
+      // reserve a pool slot while post-commit work acquires its own clients.
+      release();
 
       if (this.#faults.afterCommitBeforeResponse) {
         await this.#faults.afterCommitBeforeResponse();
@@ -490,29 +522,32 @@ export class PostgresTrustedUnitOfWork {
 
       let progressionAward: ProgressionAwardWire | undefined;
       if (badgeCompletion) {
-        try {
-          await onTournamentSeriesCompleted(this.#pool, badgeCompletion.playerId, {
-            originalUtcDate: badgeCompletion.originalUtcDate,
-            completedAtMs: badgeCompletion.completedAtMs,
-          });
-        } catch {
-          // Badge reconciliation must not fail committed gameplay.
-        }
-        try {
-          // Outbox is inserted inside F2-B publication TX when publisher is attached.
-          const xp = await awardOfficialSeriesXp(
-            this.#pool,
-            badgeCompletion.playerId,
-            badgeCompletion.seriesId,
-            {
-              awardedAtMs: badgeCompletion.completedAtMs,
-              alreadyTrustedPublication: true,
-            },
-          );
-          progressionAward = progressionAwardWire(xp);
-        } catch {
-          // XP award must not fail committed gameplay; live recovery drains outbox.
-        }
+        const completion = badgeCompletion;
+        await timeAsync('post_commit_awards', async () => {
+          try {
+            await onTournamentSeriesCompleted(this.#pool, completion.playerId, {
+              originalUtcDate: completion.originalUtcDate,
+              completedAtMs: completion.completedAtMs,
+            });
+          } catch {
+            // Badge reconciliation must not fail committed gameplay.
+          }
+          try {
+            // Outbox is inserted inside F2-B publication TX when publisher is attached.
+            const xp = await awardOfficialSeriesXp(
+              this.#pool,
+              completion.playerId,
+              completion.seriesId,
+              {
+                awardedAtMs: completion.completedAtMs,
+                alreadyTrustedPublication: true,
+              },
+            );
+            progressionAward = progressionAwardWire(xp);
+          } catch {
+            // XP award must not fail committed gameplay; live recovery drains outbox.
+          }
+        });
       }
 
       return {
@@ -522,15 +557,19 @@ export class PostgresTrustedUnitOfWork {
         ...(progressionAward === undefined ? {} : { progressionAward }),
       };
     } catch (err) {
-      try {
-        await client.query('ROLLBACK');
-      } catch {
-        // ignore
+      if (!released) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          release(true);
+        }
       }
       // Do NOT mark rejected — leave pending so retry can complete atomically.
+      // A post-commit fault must not touch the released connection.
+      this.#faults.observeTransactionError?.(err);
       throw err;
     } finally {
-      client.release();
+      release();
     }
   }
 
@@ -553,10 +592,10 @@ export class PostgresTrustedUnitOfWork {
       next: SeriesFenceState,
     ) => Promise<void>;
   }): Promise<AdjudicateMoveResult> {
-    const client = await this.#pool.connect();
+    const client = await timeAsync('pool_acquire', () => this.#pool.connect());
     try {
       await client.query('BEGIN');
-      await lockSeriesForTransaction(client, args.seriesKey);
+      await timeAsync('series_lock_wait', () => lockSeriesForTransaction(client, args.seriesKey));
 
       const admRes = await client.query(
         `SELECT outcome, result_json FROM command_admission_journal

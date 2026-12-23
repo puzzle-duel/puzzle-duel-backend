@@ -8,6 +8,7 @@
  * MemoryVerifiedAuthorizationGateway is never used on these routes.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { timeAsync } from '../../diagnostics/request-performance.mts';
 import { DiagnosticReportStore } from '../../diagnostics/report-store.mts';
 import { safeDiagnosticErrorCode } from '../../diagnostics/http-correlation.mts';
 import {
@@ -19,6 +20,9 @@ import type { PostgresSameDeviceRecovery } from './postgres-same-device-recovery
 import type { PostgresUnanchoredWriterReclaim } from './unanchored-writer-reclaim.mts';
 import type { DeviceRecoveryProofInput } from './device-recovery-proof.mts';
 import type { AtomicDailyClaimBootstrap } from '../claims/atomic-claim-bootstrap.mts';
+import { loadCelestialPublicBoard } from '../adjudication/celestial-public-board.mts';
+import { CELESTIAL_FLOW_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
+import { stagingCelestialWireEnabled } from '../ruleset/ranked-celestial-flag.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
 import type { PostgresSeriesWriterStore } from './series-writer-binding.mts';
 import { SessionAuthorizationGateway, type WriterDenialCategory } from './session-authorization-gateway.mts';
@@ -66,6 +70,13 @@ import {
   isPublicProfilePath,
 } from '../profile/player-public-profile.mts';
 import { progressionAwardWireForOfficialSeries } from '../progression/progression-awards.mts';
+import {
+  LeagueReadError,
+  readLeagueStandings,
+  readLeagueSummit,
+  readLeagueToday,
+  summitQueryRejected,
+} from '../league/league-store.mts';
 
 const MAX_BODY = 16_384;
 export const RANKED_AUTH_REQUIRED_ERROR = 'RANKED_AUTH_REQUIRED' as const;
@@ -88,6 +99,9 @@ export function isAccountScopedReadPath(path: string): boolean {
     || path === PRACTICE_BADGE_SYNC_PATH
     || path === '/v1/diagnostics/reports'
     || path === WEEKLY_CALENDAR_PATH
+    || path === '/v1/tournament/league/standings'
+    || path === '/v1/tournament/league/today'
+    || path === '/v1/tournament/league/summit'
     || isPublicProfilePath(path);
 }
 
@@ -142,9 +156,11 @@ function declaredRankedRules(req: IncomingMessage): readonly string[] {
 function rankedStateRequiresCapability(
   stateJson: unknown,
   declared: readonly string[],
+  celestialWire = false,
 ): boolean {
   if (stateJson === null || typeof stateJson !== 'object' || Array.isArray(stateJson)) return false;
   const contract = (stateJson as { contract?: unknown }).contract;
+  if (contract === CELESTIAL_FLOW_RANKED_RULES && !celestialWire) return true;
   if (contract === undefined) return false;
   return typeof contract !== 'string' || !declared.includes(contract);
 }
@@ -239,6 +255,8 @@ export interface TournamentHttpDeps {
    */
   diagnosticSink?: (line: string) => void;
   rankedHttpGate?: RankedHttpGateConfig;
+  /** Test harness only; not wired to staging or production bootstraps. */
+  celestialWireTestEnabled?: boolean;
   /**
    * Optional injected runtime env that may ONLY tighten denial (P0-FG02).
    * Never overrides a real `process.env.NODE_ENV=production|prod` veto.
@@ -246,6 +264,22 @@ export interface TournamentHttpDeps {
    * env to force deny, but cannot use NODE_ENV=test to enable under prod.
    */
   actualRuntimeEnv?: NodeJS.ProcessEnv;
+}
+
+function celestialWireEnabled(deps: TournamentHttpDeps): boolean {
+  // Real staging config must satisfy both independent server gates.
+  if (deps.rankedHttpGate?.runtimeProfile === 'staging' &&
+      stagingCelestialWireEnabled() &&
+      resolveRankedHttpFeatureGate(deps.rankedHttpGate, { injectedRuntimeEnv: deps.actualRuntimeEnv }).enabled) {
+    return true;
+  }
+  // Explicit test harness opt-in, never from an HTTP header or public config.
+  return deps.celestialWireTestEnabled === true &&
+    deps.rankedHttpGate?.runtimeProfile === 'test' &&
+    deps.actualRuntimeEnv?.NODE_ENV === 'test' &&
+    process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'prod' &&
+    process.env.PZD_RUNTIME_PROFILE !== 'production' && process.env.PZD_RUNTIME_PROFILE !== 'staging' &&
+    resolveRankedHttpFeatureGate(deps.rankedHttpGate, { injectedRuntimeEnv: deps.actualRuntimeEnv }).enabled;
 }
 
 type RateBucket = { count: number; resetAt: number };
@@ -536,6 +570,30 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           }
           return;
         }
+        if (path === '/v1/tournament/league/standings' && method === 'GET') {
+          if (!accountScopedRequiresVerified(identity)) {
+            send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+            return;
+          }
+          await sendLeagueStandings(res, deps, account.playerId);
+          return;
+        }
+        if (path === '/v1/tournament/league/today' && method === 'GET') {
+          if (!accountScopedRequiresVerified(identity)) {
+            send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+            return;
+          }
+          await sendLeagueToday(res, deps, account.playerId, url);
+          return;
+        }
+        if (path === '/v1/tournament/league/summit' && method === 'GET') {
+          if (!accountScopedRequiresVerified(identity)) {
+            send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+            return;
+          }
+          await sendLeagueSummit(res, deps, account.playerId, url);
+          return;
+        }
         if (path === WEEKLY_CALENDAR_PATH && method === 'GET') {
           const verified = accountScopedRequiresVerified(identity);
           const overview = await loadWeeklyTournamentOverview(deps.pool, {
@@ -730,6 +788,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           session,
           originalUtcDate,
           clientRankedRules: declaredRankedRules(req),
+          celestialWireTestAllowed: celestialWireEnabled(deps),
         });
         if (!result.ok) {
           const status =
@@ -807,6 +866,20 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           return;
         }
 
+        // A client header cannot enable Celestial. An owned Celestial series
+        // is rejected before command admission unless the test gate and
+        // capability both hold. Non-owned series retain existing auth behavior.
+        const celestialClaim = await deps.pool.query(
+          `SELECT 1 FROM trusted_challenge_binding
+           WHERE series_key=$1 AND player_id=$2 AND rules_version=$3 LIMIT 1`,
+          [seriesId, session.playerId, CELESTIAL_FLOW_RANKED_RULES],
+        );
+        if (celestialClaim.rowCount &&
+            (!celestialWireEnabled(deps) || !declaredRankedRules(req).includes(CELESTIAL_FLOW_RANKED_RULES))) {
+          send(res, 426, { error: 'CLIENT_UPGRADE_REQUIRED' });
+          return;
+        }
+
         // P0-F11/F12/P1-F15: no writer mutation before authoritative admission.
         // device_handoff goes through TrustedGameplayService → AtomicDeviceHandoffUnitOfWork.
         const gateway = new SessionAuthorizationGateway({
@@ -824,11 +897,11 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             : validated.command.commandType === 'device_handoff'
               ? validated.command.expectedWriterGeneration
               : undefined;
-        const decision = await gameplay.handleClientCommand(validated.command, {
+        const decision = await timeAsync('command', () => gameplay.handleClientCommand(validated.command, {
           seriesKeyHint: seriesId,
           playerIdHint: session.playerId,
           writerGenerationHint: writerHint,
-        });
+        }));
         if (decision.decision === 'unavailable') {
           send(res, 503, { error: decision.reason });
           return;
@@ -841,6 +914,9 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           send(res, 409, {
             error: decision.reason,
             admissionResult: decision.admissionResult ?? null,
+            ...(decision.advanceAdmission
+              ? { advanceAdmission: decision.advanceAdmission }
+              : {}),
           });
           return;
         }
@@ -852,9 +928,9 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         let authoritativeBoard: Record<string, unknown> | null = null;
         if (validated.command.commandType === 'move') {
           try {
-            const latest = await loadOwnedBoard(
+            const latest = await timeAsync('board_projection', () => loadOwnedBoard(
               deps, session.playerId, seriesId, session.sessionId, declaredRankedRules(req),
-            );
+            ));
             if (latest.status === 200 &&
                 latest.body.boardRevision === decision.boardRevision &&
                 latest.body.stateHash === decision.stateHash) {
@@ -905,6 +981,30 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
       }
       if (path === '/v1/tournament/leaderboards/weekly' && method === 'GET') {
         await sendLeaderboard(res, deps, session.playerId, 'weekly', url, identity.accountType !== 'guest');
+        return;
+      }
+      if (path === '/v1/tournament/league/standings' && method === 'GET') {
+        if (identity.accountType === 'guest') {
+          send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+          return;
+        }
+        await sendLeagueStandings(res, deps, session.playerId);
+        return;
+      }
+      if (path === '/v1/tournament/league/today' && method === 'GET') {
+        if (identity.accountType === 'guest') {
+          send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+          return;
+        }
+        await sendLeagueToday(res, deps, session.playerId, url);
+        return;
+      }
+      if (path === '/v1/tournament/league/summit' && method === 'GET') {
+        if (identity.accountType === 'guest') {
+          send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
+          return;
+        }
+        await sendLeagueSummit(res, deps, session.playerId, url);
         return;
       }
       send(res, 404, { error: 'NOT_FOUND' });
@@ -972,8 +1072,24 @@ async function loadOwnedBoard(
     return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
   }
   const row = snap.rows[0]!;
-  if (rankedStateRequiresCapability(row.state_json, clientRankedRules)) {
+  if (rankedStateRequiresCapability(row.state_json, clientRankedRules, celestialWireEnabled(deps))) {
     return { status: 426, body: { error: 'CLIENT_UPGRADE_REQUIRED' } };
+  }
+  let publicState: unknown = row.state_json;
+  if (row.state_json?.contract === CELESTIAL_FLOW_RANKED_RULES) {
+    // Fence and checkpoint must be from the same revision; never fall back to
+    // a raw private state when a concurrent write or integrity check fails.
+    if (Number(row.board_revision) !== fence.boardRevision) {
+      return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
+    }
+    try {
+      publicState = await loadCelestialPublicBoard(deps.pool, {
+        seriesKey: seriesId, playerId, ordinal,
+        expectedRevision: Number(row.board_revision), expectedHash: String(row.state_hash),
+      });
+    } catch {
+      return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
+    }
   }
   return { status: 200, body: {
     seriesId,
@@ -987,7 +1103,7 @@ async function loadOwnedBoard(
     gameStatus: String(row.status),
     terminalReason: row.terminal_reason === null ? null : String(row.terminal_reason),
     stateHash: String(row.state_hash),
-    state: row.state_json,
+    state: publicState,
     writerGeneration: writer.writerGeneration,
     writerSessionMatches: writer.sessionId === sessionId && writer.playerId === playerId,
     idleDeadlineAtMs: fence.idleDeadlineAt.getTime(),
@@ -1005,7 +1121,7 @@ async function sendOwnedBoard(
   sessionId: string,
   clientRankedRules: readonly string[] = [],
 ): Promise<void> {
-  const result = await loadOwnedBoard(deps, playerId, seriesId, sessionId, clientRankedRules);
+  const result = await timeAsync('board_projection', () => loadOwnedBoard(deps, playerId, seriesId, sessionId, clientRankedRules));
   send(res, result.status, result.body);
 }
 
@@ -1194,9 +1310,10 @@ async function sendOwnedResults(
     send(res, 404, { error: 'NOT_FOUND' });
     return;
   }
-  const eligibility = await evaluateLeaderboardReadEligibility(deps.pool, seriesId, {
-    provenanceKey: deps.provenanceKey,
-  });
+  const provenanceKey = deps.provenanceKey;
+  const eligibility = await timeAsync('results_authorization', () => evaluateLeaderboardReadEligibility(deps.pool, seriesId, {
+    provenanceKey,
+  }));
   if (!eligibility.authorized) {
     send(res, 409, { error: eligibility.reason });
     return;
@@ -1251,6 +1368,150 @@ async function sendVisibleWeeks(res: ServerResponse, deps: TournamentHttpDeps): 
   send(res, 200, { weeks: visibleWeekStarts(nowMs), serverNowMs: nowMs });
 }
 
+async function sendLeagueStandings(
+  res: ServerResponse,
+  deps: TournamentHttpDeps,
+  playerId: string,
+): Promise<void> {
+  try {
+    const payload = await readLeagueStandings(deps.pool, playerId);
+    const rows = Array.isArray(payload.rows) ? payload.rows as Array<Record<string, unknown>> : [];
+    const enriched = await enrichLeaderboardRows(
+      deps.pool,
+      playerId,
+      rows.map((row) => ({
+        playerId: String(row.playerId),
+        score: Number(row.score),
+        rank: Number(row.rank),
+        displayPosition: Number(row.displayPosition),
+        onTimeAwarded: false,
+        self: row.self === true,
+      })),
+      true,
+    );
+    payload.rows = enriched.map((row, index) => ({
+      ...row,
+      zone: rows[index]?.zone,
+    }));
+    const enrichedSelf = (payload.rows as Array<Record<string, unknown>>).find(
+      (row) => row.self === true,
+    );
+    if (enrichedSelf) {
+      payload.self = enrichedSelf;
+    } else if (payload.self && typeof payload.self === 'object') {
+      const self = { ...(payload.self as Record<string, unknown>) };
+      delete self.playerId;
+      payload.self = self;
+    }
+    send(res, 200, payload);
+  } catch (error) {
+    if (error instanceof LeagueReadError) {
+      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
+      send(res, status, { error: error.code });
+      return;
+    }
+    throw error;
+  }
+}
+
+async function sendLeagueSummit(
+  res: ServerResponse,
+  deps: TournamentHttpDeps,
+  playerId: string,
+  url: URL,
+): Promise<void> {
+  if (summitQueryRejected(url)) {
+    send(res, 400, { error: 'MALFORMED_REQUEST' });
+    return;
+  }
+  try {
+    const payload = await readLeagueSummit(
+      deps.pool,
+      playerId,
+      url.searchParams.get('cursor'),
+    );
+    const rows = Array.isArray(payload.rows) ? payload.rows as Array<Record<string, unknown>> : [];
+    const leagueByPlayer = new Map(
+      rows.map((row) => [String(row.playerId), {
+        leagueId: String(row.leagueId),
+        division: Number(row.division),
+      }]),
+    );
+    const enriched = await enrichLeaderboardRows(
+      deps.pool,
+      playerId,
+      rows.map((row) => ({
+        playerId: String(row.playerId),
+        score: Number(row.score),
+        rank: Number(row.rank),
+        displayPosition: Number(row.displayPosition),
+        onTimeAwarded: false,
+        self: row.self === true,
+      })),
+      true,
+    );
+    payload.rows = enriched.map((row, index) => {
+      const source = rows[index]!;
+      const league = leagueByPlayer.get(String(source.playerId));
+      return {
+        ...row,
+        leagueId: league?.leagueId,
+        division: league?.division,
+      };
+    });
+    send(res, 200, payload);
+  } catch (error) {
+    if (error instanceof LeagueReadError) {
+      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY'
+        ? 404
+        : error.code === 'MALFORMED_REQUEST'
+          ? 400
+          : 409;
+      send(res, status, { error: error.code });
+      return;
+    }
+    throw error;
+  }
+}
+
+async function sendLeagueToday(
+  res: ServerResponse,
+  deps: TournamentHttpDeps,
+  playerId: string,
+  url: URL,
+): Promise<void> {
+  const date = url.searchParams.get('date');
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    send(res, 400, { error: 'MALFORMED_REQUEST' });
+    return;
+  }
+  try {
+    const payload = await readLeagueToday(deps.pool, playerId, date);
+    const rows = Array.isArray(payload.rows) ? payload.rows as Array<Record<string, unknown>> : [];
+    payload.rows = await enrichLeaderboardRows(
+      deps.pool,
+      playerId,
+      rows.map((row) => ({
+        playerId: String(row.playerId),
+        score: Number(row.score),
+        rank: Number(row.displayPosition),
+        displayPosition: Number(row.displayPosition),
+        onTimeAwarded: row.onTimeAwarded === true,
+        self: row.self === true,
+      })),
+      true,
+    );
+    send(res, 200, payload);
+  } catch (error) {
+    if (error instanceof LeagueReadError) {
+      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
+      send(res, status, { error: error.code });
+      return;
+    }
+    throw error;
+  }
+}
+
 async function sendLeaderboard(
   res: ServerResponse,
   deps: TournamentHttpDeps,
@@ -1277,9 +1538,10 @@ async function sendLeaderboard(
     send(res, 400, { error: 'MALFORMED_REQUEST' });
     return;
   }
-  const result = board === 'daily'
-    ? await deps.rankings.readDaily({ date: period, category, pageSize, cursor })
-    : await deps.rankings.readWeekly({ weekStart: period, category, pageSize, cursor });
+  const rankings = deps.rankings;
+  const result = await timeAsync('ranking_read', () => board === 'daily'
+    ? rankings.readDaily({ date: period, category, pageSize, cursor })
+    : rankings.readWeekly({ weekStart: period, category, pageSize, cursor }));
   if (!result.ok) {
     send(res, result.reason === 'SNAPSHOT_CHANGED' ? 409 : 400, { error: result.reason });
     return;
@@ -1293,7 +1555,7 @@ async function sendLeaderboard(
     onTimeAwarded: row.onTimeAwarded,
     self: row.playerId === playerId,
   }));
-  const rows = await enrichLeaderboardRows(deps.pool, playerId, plainRows, includeIdentity);
+  const rows = await timeAsync('ranking_enrichment', () => enrichLeaderboardRows(deps.pool, playerId, plainRows, includeIdentity));
   send(res, 200, {
     board: result.board,
     period: result.period,

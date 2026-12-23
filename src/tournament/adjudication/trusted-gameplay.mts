@@ -107,6 +107,13 @@ export type TrustedGameplayDecision =
       checkpointUnchanged?: boolean;
       ledgerUnchanged?: boolean;
       admissionResult?: ImmutableAdmissionResult;
+      /** Privacy-safe historical admission; never includes IDs, hashes or keys. */
+      advanceAdmission?: {
+        outcome: 'applied' | 'rejected' | 'pending';
+        rejectReason?: string;
+        awaitAdvance?: boolean;
+        subgameOrdinal?: number;
+      };
     }
   | { decision: 'unavailable'; reason: 'INGRESS_UNAVAILABLE' };
 
@@ -1020,7 +1027,35 @@ export class TrustedGameplayService {
       if (admit.reason === 'INGRESS_UNAVAILABLE') {
         return { decision: 'unavailable', reason: 'INGRESS_UNAVAILABLE' };
       }
-      return { decision: 'reject', reason: 'IDEMPOTENCY_PAYLOAD_CONFLICT' };
+      // Same key, different actor/session digest. Keep the immutable historical
+      // admission; expose only its frozen outcome so the client can reconcile
+      // without minting a new key blindly.
+      const frozen =
+        admit.outcome === 'pending'
+          ? null
+          : await this.#journal.getResult(admit.existing.admissionId);
+      const rejectReason =
+        typeof frozen?.rejectReason === 'string' ? frozen.rejectReason : undefined;
+      const outcome =
+        admit.outcome === 'applied' ||
+        admit.outcome === 'rejected' ||
+        admit.outcome === 'pending'
+          ? admit.outcome
+          : 'pending';
+      return {
+        decision: 'reject',
+        reason: 'IDEMPOTENCY_PAYLOAD_CONFLICT',
+        advanceAdmission: {
+          outcome,
+          ...(rejectReason ? { rejectReason } : {}),
+          ...(typeof frozen?.awaitAdvance === 'boolean'
+            ? { awaitAdvance: frozen.awaitAdvance }
+            : {}),
+          ...(typeof frozen?.subgameOrdinal === 'number'
+            ? { subgameOrdinal: frozen.subgameOrdinal }
+            : {}),
+        },
+      };
     }
     if (admit.command.status === 'duplicate' && admit.outcome !== 'pending') {
       return this.#duplicateFromAdmission(admit.command.admissionId, auth);
@@ -1106,7 +1141,7 @@ export class TrustedGameplayService {
             );
             if (existing.rowCount) return;
             const chal = await client.query(
-              `SELECT challenge_id, initial_state_digest, initial_state_json
+              `SELECT challenge_id, rules_version, initial_state_digest, initial_state_json
                FROM trusted_challenge_binding
                WHERE series_key=$1 AND player_id=$2 AND subgame_ordinal=$3`,
               [auth.series.seriesKey, auth.principal.playerId, nextOrdinal],
@@ -1119,7 +1154,7 @@ export class TrustedGameplayService {
                  board_revision, move_cursor, state_hash, score, status,
                  terminal_reason, state_json, ledger_admission_seq,
                  writer_generation, produced_by_admission_id
-               ) VALUES ($1,$2,$3,$4,0,0,$5,0,'in_progress',NULL,$6::jsonb,0,$7,NULL)`,
+               ) VALUES ($1,$2,$3,$4,$8,0,$5,0,'in_progress',NULL,$6::jsonb,0,$7,NULL)`,
               [
                 auth.series.seriesKey,
                 auth.principal.playerId,
@@ -1130,6 +1165,9 @@ export class TrustedGameplayService {
                   ? row.initial_state_json
                   : JSON.stringify(row.initial_state_json),
                 next.writerGeneration,
+                // Celestial public checkpoint revisions track the series fence
+                // across ordinal transitions; legacy retains its stored zero.
+                row.rules_version === 'core-001.v3.celestial-flow.v1' ? next.boardRevision : 0,
               ],
             );
           },
