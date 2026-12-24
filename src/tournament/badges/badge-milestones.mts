@@ -5,13 +5,45 @@
 
 const UTC_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Practice rules/generator versions accepted for client-reported evidence. */
-export const SUPPORTED_PRACTICE_RULES = new Set([
+/** Legacy practice rules accepted only with the legacy generator. */
+export const LEGACY_PRACTICE_RULES = new Set([
   'core-001.v1',
   'core-001.v2',
   'core-001.v3',
 ]);
-export const SUPPORTED_PRACTICE_GENERATORS = new Set(['gen-001.v1']);
+export const LEGACY_PRACTICE_GENERATOR = 'gen-001.v1';
+
+/** Canonical Celestial Practice identities from the client rules package. */
+export const CELESTIAL_PRACTICE_RULES = 'core-001.v2.celestial-flow.candidate.v3';
+export const CELESTIAL_PRACTICE_GENERATOR =
+  'gen-001.practice.celestial-flow.candidate.v3';
+
+/** Practice rules/generator versions accepted for client-reported evidence. */
+export const SUPPORTED_PRACTICE_RULES = new Set([
+  ...LEGACY_PRACTICE_RULES,
+  CELESTIAL_PRACTICE_RULES,
+]);
+export const SUPPORTED_PRACTICE_GENERATORS = new Set([
+  LEGACY_PRACTICE_GENERATOR,
+  CELESTIAL_PRACTICE_GENERATOR,
+]);
+
+/** Accept only canonical rules/generator pairs. Cross-epoch pairs are rejected. */
+export function isSupportedPracticePair(
+  rulesVersion: string,
+  generatorVersion: string,
+): boolean {
+  if (
+    LEGACY_PRACTICE_RULES.has(rulesVersion) &&
+    generatorVersion === LEGACY_PRACTICE_GENERATOR
+  ) {
+    return true;
+  }
+  return (
+    rulesVersion === CELESTIAL_PRACTICE_RULES &&
+    generatorVersion === CELESTIAL_PRACTICE_GENERATOR
+  );
+}
 
 /** Reject absurd future clocks; allow generous offline skew. */
 export const MAX_COMPLETION_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
@@ -206,10 +238,7 @@ export function validatePracticeCompletionInput(
   }
   const rulesVersion = input.rulesVersion.trim();
   const generatorVersion = input.generatorVersion.trim();
-  if (!SUPPORTED_PRACTICE_RULES.has(rulesVersion)) {
-    throw new Error('MALFORMED_REQUEST');
-  }
-  if (!SUPPORTED_PRACTICE_GENERATORS.has(generatorVersion)) {
+  if (!isSupportedPracticePair(rulesVersion, generatorVersion)) {
     throw new Error('MALFORMED_REQUEST');
   }
   return {

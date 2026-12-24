@@ -17,6 +17,8 @@ import {
   countAllLedgerAwards,
   lastAwardedAt,
 } from '../badges/badge-awards.mts';
+import { awardFinalizedLeagueBadges } from '../badges/league-badge-awards.mts';
+import { adaptiveLeagueEnabled } from '../league/league-flag.mts';
 
 export const ON_TIME_BADGE_ID = 'on_time' as const;
 
@@ -45,11 +47,11 @@ export interface PlayerBadgeSummary {
   readonly grants: readonly PlayerBadgeGrant[];
 }
 
-const UNEARNABLE: Partial<Record<BadgeId, string>> = {
+const LEAGUE_BADGES_BLOCKED: Partial<Record<BadgeId, string>> = {
   champion:
-    'Weekly league-group product identity is not shipped; Champion is catalogued but not earnable.',
+    'Adaptive league settlement is not enabled; Champion is catalogued but not earnable.',
   rising_star:
-    'No finalized league-promotion event source exists yet; Rising Star is catalogued but not earnable.',
+    'Adaptive league settlement is not enabled; Rising Star is catalogued but not earnable.',
 };
 
 export interface PlayerBadgesResponse {
@@ -181,6 +183,14 @@ export async function loadPlayerBadgeCollection(
   const grantLimit = clampBadgeGrantLimit(options?.grantLimit);
   const thresholds = await loadThresholds(pool);
 
+  // Recover awards if settlement committed and the badge write was interrupted.
+  // Only FINAL league rows are eligible; OPEN weeks and missing seasons award nothing.
+  try {
+    await awardFinalizedLeagueBadges(pool, { playerId });
+  } catch {
+    // Badge read stays available; the next settlement retry or read reconciles.
+  }
+
   const onTime = await loadOnTime(
     pool,
     playerId,
@@ -211,7 +221,9 @@ export async function loadPlayerBadgeCollection(
       }
     }
     const prestige = resolvePrestige(thresholds[badgeId], earnedCount);
-    const blocked = UNEARNABLE[badgeId] ?? null;
+    const blocked = adaptiveLeagueEnabled()
+      ? null
+      : (LEAGUE_BADGES_BLOCKED[badgeId] ?? null);
     badges.push({
       badgeId,
       earnedCount,

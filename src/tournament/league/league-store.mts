@@ -15,6 +15,7 @@ import {
   type LeaguePlayerSnapshot,
 } from './adaptive-league-engine.mts';
 import { adaptiveLeagueEnabled } from './league-flag.mts';
+import { awardFinalizedLeagueBadges } from '../badges/league-badge-awards.mts';
 import {
   LEAGUE_RULE_VERSION,
   buildPinnedPolicy,
@@ -836,6 +837,9 @@ export async function settleLeagueAfterTrustedFinal(
   await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
   if (String(season.rows[0]!.state) === 'FINAL') {
     await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
+    await awardFinalizedLeagueBadges(pool, {
+      seasonId: String(season.rows[0]!.season_id),
+    });
     return 'already_final';
   }
   if (!(await weekLeagueProjectionComplete(pool, weekStart, provenanceKey))) return 'skipped';
@@ -855,6 +859,7 @@ export async function persistLeagueSettlement(
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
 ): Promise<{ alreadyFinal: boolean; settlementId: string }> {
   const client = await pool.connect();
+  let outcome: { alreadyFinal: boolean; settlementId: string };
   try {
     await client.query('BEGIN');
     const season = await client.query(
@@ -871,8 +876,8 @@ export async function persistLeagueSettlement(
     const weekStart = String(row.week_start_text).slice(0, 10);
     if (String(row.state) === 'FINAL' && row.settlement_id) {
       await client.query('COMMIT');
-      return { alreadyFinal: true, settlementId: String(row.settlement_id) };
-    }
+      outcome = { alreadyFinal: true, settlementId: String(row.settlement_id) };
+    } else {
     const f2c = await client.query(
       `SELECT settlement_id::text AS settlement_id FROM tournament_f2c_settlement WHERE week_start = $1::date`,
       [weekStart],
@@ -994,13 +999,18 @@ export async function persistLeagueSettlement(
       nowMs,
     });
     await client.query('COMMIT');
-    return { alreadyFinal: false, settlementId };
+    outcome = { alreadyFinal: false, settlementId };
+    }
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
   } finally {
     client.release();
   }
+  // Awards run after the league commit so a badge write cannot roll back a
+  // finalized season. Retry and already-final reconciliation are idempotent.
+  await awardFinalizedLeagueBadges(pool, { seasonId });
+  return outcome;
 }
 
 async function persistNextSeasonMemberships(
