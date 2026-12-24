@@ -243,7 +243,7 @@ export async function onTournamentSeriesCompleted(
 /**
  * Champion after authoritative weekly league-group finalization.
  * Temporary ranks / weekly ALL boards must not call this.
- * NOT auto-wired: league group product identity is not shipped (see limitations doc).
+ * Wired from FINAL league_season_result rows only.
  */
 export async function evaluateChampionFinalized(
   pool: pg.Pool | pg.PoolClient,
@@ -262,8 +262,8 @@ export async function evaluateChampionFinalized(
 }
 
 /**
- * Rising Star — league promotion product is not shipped.
- * Do not call unless a real finalized promotionEventId exists.
+ * Rising Star — call only with a finalized promotion event identity.
+ * Temporary promotion-zone membership is not a promotion.
  */
 export async function evaluateRisingStarPromotion(
   pool: pg.Pool | pg.PoolClient,
@@ -280,9 +280,9 @@ export async function evaluateRisingStarPromotion(
 }
 
 export const RISING_STAR_STATUS = {
-  earnable: false as const,
+  earnable: true as const,
   reason:
-    'No finalized league-promotion event source exists yet. Badge remains catalogued but not earnable.',
+    'Awarded only after a FINAL league settlement records a real tier increase.',
 };
 
 /** Advisory-lock namespace for practice badge sync (keeps unrelated players independent). */

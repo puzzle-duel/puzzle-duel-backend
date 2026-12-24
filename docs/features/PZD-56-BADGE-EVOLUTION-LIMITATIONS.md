@@ -1,20 +1,26 @@
 # PZD-56 Badge Evolution — earnability limitations
 
-## Rising Star — NOT EARNABLE yet
+## Rising Star — earnable after FINAL league promotion
 
-There is no finalized league-promotion event source in the production lifecycle.
+Rising Star is awarded only from an authoritative FINAL league settlement.
 
-- Evaluator `evaluateRisingStarPromotion` exists for future wiring only.
-- Do **not** invent promotion events from temporary leaderboard positions.
-- Client/backend catalogue still lists the badge (locked until awards exist).
+- `league_season.state` must be `FINAL` and `settlement_id` must be present.
+- `league_season_result` and `league_movement_journal` must both record `promote` with a higher `to_tier_index`.
+- Promotion-zone membership, temporary rank, stay, relegation, inactivity, and the first league assignment do not award.
+- Promotion event identity is `settlement_id:player_id`. Reprocessing the same finalized promotion is idempotent.
+- Weeks with no league season are not reconstructed.
 
-## Champion — NOT EARNABLE yet (no league groups)
+## Champion — earnable after FINAL league-group first place
 
-F2-C weekly FINAL settlement ranks players on weekly category boards, but there is **no weekly league group** product identity.
+Champion is awarded only from an authoritative FINAL league group result.
 
-- Spec requires “first in weekly league group” after authoritative finalization.
-- Without league groups, awarding Champion from weekly ALL rank would invent product semantics.
-- Evaluator `evaluateChampionFinalized` is ready for a future `groupId` signal; not auto-wired to invent awards.
+- The participant must be active (`zone` is not `inactive`) and have finalized `competition_rank = 1`.
+- Temporary leaderboard order is not used.
+- Canonical league ranking shares rank 1 when the top scores tie; each tied active leader receives one Champion award for that week and group.
+- Any league tier can award Champion.
+- Evidence key remains `champion:week:{weekId}:group:{groupId}`.
+
+When `PZD_ADAPTIVE_LEAGUE_ENABLED` is not `true`, the badge read model still reports Champion and Rising Star as not earnable.
 
 ## Tournament Guru — earnable after official week schedule finalization
 
@@ -41,4 +47,5 @@ Window-boundary keys (`unstoppable:window:{start}:{end}`) are legacy and must no
 - Server derives Loyalty / Practice Master / Unstoppable.
 - Client award keys / arbitrary evidence payloads are rejected (`MALFORMED_REQUEST`).
 - Client-reported practice completions are **not cryptographically trustworthy**.
-- Supported practice `rulesVersion` / `generatorVersion` match personal-records allowlists.
+- Supported practice pairs are legacy `core-001.v1|v2|v3` + `gen-001.v1`, and Celestial Practice `core-001.v2.celestial-flow.candidate.v3` + `gen-001.practice.celestial-flow.candidate.v3`.
+- Crossed rules/generator pairs are rejected.
