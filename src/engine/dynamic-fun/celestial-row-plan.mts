@@ -32,7 +32,7 @@ export function celestialRankedRowCapacity(moveLimit: number): number {
 export function generateCelestialFlowRow(seed: number, rowIndex: number, boardSize: number): CelestialRow {
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff ||
       !Number.isSafeInteger(rowIndex) || rowIndex < 0 ||
-      !Number.isInteger(boardSize) || boardSize < 5 || boardSize > 7) {
+      !Number.isInteger(boardSize) || boardSize < 5 || boardSize > 8) {
     throw new RangeError('invalid row input');
   }
   const digest = createHash('sha256')
@@ -60,6 +60,9 @@ export function generateCelestialFlowRow(seed: number, rowIndex: number, boardSi
 }
 
 export function generateCelestialRankedRowPlan(seed: number, boardSize: number, moveLimit: number): CelestialRankedRowPlan {
+  if (!Number.isInteger(boardSize) || boardSize < 5 || boardSize > 7) {
+    throw new RangeError('invalid ranked row-plan size');
+  }
   const capacity = celestialRankedRowCapacity(moveLimit);
   return Object.freeze({
     version: CELESTIAL_RANKED_ROW_PLAN_VERSION,

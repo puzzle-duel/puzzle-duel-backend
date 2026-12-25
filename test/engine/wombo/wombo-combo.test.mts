@@ -59,7 +59,8 @@ test('same seed generates identical 8x8 boards', () => {
   assert.equal(first.play.board.boardSize, 8);
   assert.equal(first.play.board.moveLimit, 18);
   assert.deepEqual(first.play.board, second.play.board);
-  assert.equal(first.play.reserve.length, 6);
+  assert.equal(first.play.queue.length, 4);
+  assert.equal(first.play.queue[0]!.length, 8);
 });
 
 test('seed 7 greedy replay grants extra moves once and matches score', () => {
@@ -72,6 +73,33 @@ test('seed 7 greedy replay grants extra moves once and matches score', () => {
   if (!replay.ok) return;
   assert.equal(replay.play.board.score, played.play.board.score);
   assert.equal(replay.play.extraMovesGranted, played.play.extraMovesGranted);
+});
+
+test('seed 42 first celestial refill matches the Dart golden', () => {
+  const generated = generateWomboChallenge(42);
+  assert.equal(generated.ok, true);
+  if (!generated.ok) return;
+  const applied = applyWomboMove(generated.play, {
+    offerIndex: 0,
+    tap: { row: 0, column: 0 },
+  });
+  assert.equal(applied.ok, true);
+  if (!applied.ok) return;
+  assert.equal(applied.play.board.score, 0);
+  assert.equal(applied.comboCount, 0);
+  assert.deepEqual(applied.play.board.offers[0], {
+    shape: 'circle',
+    direction: 'down',
+  });
+});
+
+test('seed 7 greedy celestial replay matches Dart score and extras', () => {
+  const played = playGreedy(7);
+  assert.equal(played.play.board.status, 'ended');
+  assert.equal(played.moves.length, 24);
+  assert.equal(played.play.board.score, 57600);
+  assert.equal(played.play.extraMovesGranted, 6);
+  assert.equal(played.play.board.moveLimit, 24);
 });
 
 test('replay rejects illegal coordinates and accepts an empty list', () => {
