@@ -73,6 +73,11 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
   assert.equal(diagnosticRoute('/v1/tournament/league/standings'), 'league_standings');
   assert.equal(diagnosticRoute('/v1/tournament/league/today?date=2026-12-21'), 'league_today');
   assert.equal(diagnosticRoute('/v1/tournament/league/summit?cursor=abc'), 'league_summit');
+  assert.equal(diagnosticRoute('/v1/wombo/sessions'), 'wombo_session');
+  assert.equal(
+    diagnosticRoute('/v1/wombo/sessions/11111111-1111-4111-8111-111111111111/results'),
+    'wombo_result',
+  );
   // Inspector staging-diagnostic-status.yml allowed_routes must keep parity.
   const inspectorAllowlist = readFileSync(
     join(repoRoot, '.github/workflows/staging-diagnostic-status.yml'),
@@ -97,6 +102,21 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
     inspectorAllowlist,
     /\bNO_NEXT_ORDINAL\b/,
     'Inspector allowed_codes must include NO_NEXT_ORDINAL',
+  );
+  assert.match(
+    inspectorAllowlist,
+    /\bwombo_session\b/,
+    'Inspector allowed_routes must include wombo_session',
+  );
+  assert.match(
+    inspectorAllowlist,
+    /\bwombo_result\b/,
+    'Inspector allowed_routes must include wombo_result',
+  );
+  assert.match(
+    inspectorAllowlist,
+    /\bWOMBO_REPLAY_REJECTED\b/,
+    'Inspector allowed_codes must include WOMBO_REPLAY_REJECTED',
   );
   assert.equal(diagnosticRoute('/v1/tournament/series/secret-series-id/command'), 'tournament_command');
   assert.equal(diagnosticRoute('/v1/tournament/series/secret-series-id'), 'tournament_series');

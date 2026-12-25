@@ -79,6 +79,12 @@ const SAFE_ERROR_CODES = new Set([
   'PROJECTION_TAMPERED',
   'WEEK_NOT_FINAL',
   'LOTTERY_COMMITMENT_MISMATCH',
+  'WOMBO_CONFIG_REJECTED',
+  'WOMBO_GENERATION_FAILED',
+  'WOMBO_REPLAY_REJECTED',
+  'WOMBO_SESSION_INCOMPLETE',
+  'WOMBO_SEED_MISMATCH',
+  'WOMBO_SESSION_CLOSED',
 ]);
 
 const AUTH_SQLSTATE = /^AUTH_SQLSTATE_\d{5}$/;
@@ -147,6 +153,10 @@ export function diagnosticRoute(url: string | undefined): string {
   }
   if (path.includes('/series/') && /\/commands?(?:\/|$)/.test(path)) return 'tournament_command';
   if (path.includes('/series/')) return 'tournament_series';
+  if (path === '/v1/wombo/sessions') return 'wombo_session';
+  if (/^\/v1\/wombo\/sessions\/[0-9a-f-]{36}\/results$/.test(path)) {
+    return 'wombo_result';
+  }
   if (path.startsWith('/v1/tournament/')) return 'tournament_other';
   if (path.startsWith('/v1/auth/providers/')) return 'provider_auth';
   if (path.startsWith('/v1/auth/')) return 'guest_auth';

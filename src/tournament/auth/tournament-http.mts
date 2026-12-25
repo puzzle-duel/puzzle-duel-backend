@@ -30,6 +30,10 @@ import type { TrustedGameplayService } from '../adjudication/trusted-gameplay.mt
 import { validateUntrustedClientCommand } from '../adjudication/client-commands.mts';
 import type { SeriesFenceStore } from '../ingress/series-fence.mts';
 import type pg from 'pg';
+import {
+  finalizeWomboSession,
+  openWomboSession,
+} from '../wombo/wombo-combo-service.mts';
 import { OrdinalIntegrityError } from '../claims/active-ordinal.mts';
 import { evaluateLeaderboardReadEligibility } from '../results/f2a-publication-schema.mts';
 import {
@@ -102,6 +106,8 @@ export function isAccountScopedReadPath(path: string): boolean {
     || path === '/v1/tournament/league/standings'
     || path === '/v1/tournament/league/today'
     || path === '/v1/tournament/league/summit'
+    || path === '/v1/wombo/sessions'
+    || /^\/v1\/wombo\/sessions\/[0-9a-f-]{36}\/results$/.test(path)
     || isPublicProfilePath(path);
 }
 
@@ -382,6 +388,38 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             res.end(result.bytes);
             return;
           }
+          send(res, result.status, result.body);
+          return;
+        }
+        if (path === '/v1/wombo/sessions' && method === 'POST') {
+          const raw = await readLimitedBody(req, 4096);
+          if (raw === 'too_large' || raw === null) {
+            send(res, raw === 'too_large' ? 413 : 400, { error: 'MALFORMED_REQUEST' });
+            return;
+          }
+          let payload: unknown;
+          try { payload = JSON.parse(raw.toString('utf8')); }
+          catch { send(res, 400, { error: 'MALFORMED_REQUEST' }); return; }
+          const result = await openWomboSession(deps.pool, account.playerId, payload);
+          send(res, result.status, result.body);
+          return;
+        }
+        const womboResult = /^\/v1\/wombo\/sessions\/([0-9a-f-]{36})\/results$/.exec(path);
+        if (womboResult && method === 'POST') {
+          const raw = await readLimitedBody(req, 16384);
+          if (raw === 'too_large' || raw === null) {
+            send(res, raw === 'too_large' ? 413 : 400, { error: 'MALFORMED_REQUEST' });
+            return;
+          }
+          let payload: unknown;
+          try { payload = JSON.parse(raw.toString('utf8')); }
+          catch { send(res, 400, { error: 'MALFORMED_REQUEST' }); return; }
+          const result = await finalizeWomboSession(
+            deps.pool,
+            account.playerId,
+            womboResult[1]!,
+            payload,
+          );
           send(res, result.status, result.body);
           return;
         }

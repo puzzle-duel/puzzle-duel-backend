@@ -75,6 +75,15 @@ test('staging diagnostic report POST reaches authenticated ranked handler', () =
   assert.equal(isStagingRankedRoute('/v1/tournament/series/abc/commands', 'POST'), true);
   assert.equal(isStagingRankedRoute('/v1/tournament/session', 'POST'), false);
   assert.equal(isStagingRankedRoute('/v1/auth/guest', 'POST'), false);
+  assert.equal(isStagingRankedRoute('/v1/wombo/sessions', 'POST'), true);
+  assert.equal(isStagingRankedRoute('/v1/wombo/sessions', 'GET'), false);
+  assert.equal(
+    isStagingRankedRoute(
+      '/v1/wombo/sessions/11111111-1111-4111-8111-111111111111/results',
+      'POST',
+    ),
+    true,
+  );
 });
 
 test('staging personal-records routes use exact method+path matching', () => {

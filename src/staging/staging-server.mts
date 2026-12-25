@@ -55,7 +55,9 @@ export function isStagingRankedRoute(url: string | undefined, method: string | u
     (/^\/v1\/players\/[0-9a-f-]{36}\/avatar$/.test(path) && verb === 'GET') ||
     (/^\/v1\/players\/[0-9a-f-]{36}\/reports$/.test(path) && verb === 'POST') ||
     (/^\/v1\/players\/[0-9a-f-]{36}\/block$/.test(path) && (verb === 'PUT' || verb === 'DELETE')) ||
-    (path === '/v1/diagnostics/reports' && verb === 'POST');
+    (path === '/v1/diagnostics/reports' && verb === 'POST') ||
+    (path === '/v1/wombo/sessions' && verb === 'POST') ||
+    (/^\/v1\/wombo\/sessions\/[0-9a-f-]{36}\/results$/.test(path) && verb === 'POST');
 }
 
 export function stagingConfig(env: NodeJS.ProcessEnv = process.env) {
