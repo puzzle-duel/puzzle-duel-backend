@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Readable } from 'node:stream';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type pg from 'pg';
 
 import { findMatches } from '../../../src/engine/core001v3/match_shift.mts';
 import {
@@ -10,11 +13,12 @@ import {
   womboOfferStream,
 } from '../../../src/engine/wombo/wombo-engine.mts';
 import {
+  createWomboReplayHandler,
   parseWomboReplayRequest,
   verifyWomboReplay,
 } from '../../../src/wombo/wombo-replay.mts';
 import { canPlaceAt } from '../../../src/engine/core001v3/placement.mts';
-import { pieceOrNull } from '../../../src/engine/core001v3/types.mts';
+import { pieceOrNull, type Move } from '../../../src/engine/core001v3/types.mts';
 
 test('generator is deterministic and starts with no 4+ group', () => {
   const first = generateWomboChallenge(42);
@@ -104,4 +108,74 @@ test('a 2x2 group clears and replay rejects a forged score', () => {
       false,
     );
   }
+});
+
+test('verified replay fails closed if durable completion storage is unavailable', async () => {
+  const seed = 42;
+  let state = generateWomboChallenge(seed);
+  const moves: Move[] = [];
+  while (state.status === 'in_progress' && moves.length < 80) {
+    let chosen: Move | undefined;
+    outer: for (const offerIndex of [0, 1, 2] as const) {
+      const piece = pieceOrNull(state.offers[offerIndex]);
+      if (piece == null) continue;
+      for (let row = 0; row < 8; row++) {
+        for (let column = 0; column < 8; column++) {
+          const tap = { row, column };
+          if (canPlaceAt({ boardSize: 8, cells: state.cells, blocked: state.blocked, piece, tap })) {
+            chosen = { offerIndex, tap };
+            break outer;
+          }
+        }
+      }
+    }
+    assert.ok(chosen);
+    const applied = applyWomboPlayMove(state, chosen);
+    assert.ok(applied.ok);
+    state = applied.state;
+    moves.push(chosen);
+  }
+  assert.equal(state.status, 'ended');
+  const body = {
+    completionId: 'wombo-durable-test',
+    seed,
+    rulesetId: 'core-001.wombo.v1',
+    rulesetVersion: 1,
+    generatorId: 'gen-001.wombo.v1',
+    profileId: 'mid-5-40',
+    moves,
+    claimedScore: state.score,
+    claimedBonusMoves: state.bonusMovesGranted,
+  };
+  assert.ok(verifyWomboReplay(parseWomboReplayRequest(body)!).ok);
+
+  let queries = 0;
+  let awardConnections = 0;
+  const pool = {
+    query: async () => {
+      queries++;
+      throw new Error('simulated storage failure');
+    },
+    connect: async () => {
+      awardConnections++;
+      throw new Error('XP must not be attempted');
+    },
+  } as unknown as pg.Pool;
+  const handler = createWomboReplayHandler({ pool });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
+      method: 'POST',
+    }) as unknown as IncomingMessage;
+    let status: number | undefined;
+    let output: unknown;
+    const res = {
+      writeHead(code: number) { status = code; },
+      end(data: string) { output = JSON.parse(data); },
+    } as unknown as ServerResponse;
+    await handler(req, res, 'test-player');
+    assert.equal(status, 503);
+    assert.deepEqual(output, { error: 'SCHEMA_NOT_READY' });
+  }
+  assert.equal(queries, 2);
+  assert.equal(awardConnections, 0);
 });
