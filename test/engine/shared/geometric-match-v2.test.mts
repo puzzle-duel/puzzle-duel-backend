@@ -65,3 +65,18 @@ test('exhaustive final v2 parity digest, deterministic, unique, original hits re
   }
   assert.equal(hash.digest('hex'),'4b5e3f4b445dce0015e3d155dc19032850fe91c9dcf74894bd5ad68935c07270');
 });
+
+test('4000 seeded multi-shape boards on 5–8 sizes retain valid hits and rotation counts', () => {
+  let state = 0x79;
+  const rand = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state >>> 24; };
+  const palette = [null, 'a', 'b', 'c', 'a', 'b', 'c', null] as const;
+  for (let n = 5; n <= 8; n++) for (let k = 0; k < 1000; k++) {
+    const b: Board = Array.from({ length: n }, () => Array.from({ length: n }, () => palette[rand() % 8]!));
+    const result = scanGeometricMatchesV2(b), hits = result.flatMap(g => g.indices);
+    assert.equal(new Set(hits).size, hits.length);
+    assert(hits.every(i => b[Math.floor(i/n)]![i%n] !== null));
+    assert(scanGeometricMatches(b).flatMap(g=>g.indices).every(i => hits.includes(i)));
+    assert.deepEqual(scanGeometricMatchesV2(b), result);
+    assert.equal(clear(rotate(b)).length, hits.length);
+  }
+});
