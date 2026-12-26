@@ -4,6 +4,7 @@ import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 
 import {
+  WOMBO_PROFILES,
   applyWomboPlayMove,
   generateWomboChallenge,
   profileById,
@@ -55,10 +56,15 @@ test('Dart and TypeScript match for 100 seeds on every Wombo profile', () => {
   };
 
   assert.equal(fixture.seeds >= 100, true);
+  assert.deepEqual(
+    fixture.profiles.map((entry) => entry.profile).sort(),
+    WOMBO_PROFILES.map((profile) => profile.id).sort(),
+  );
   for (const profileFixture of fixture.profiles) {
     const profile = profileById(profileFixture.profile);
     assert.notEqual(profile, null, profileFixture.profile);
     assert.equal(profileFixture.seeds.length, fixture.seeds);
+    assert.equal(new Set(profileFixture.seeds.map((row) => row.seed)).size, fixture.seeds);
     for (const row of profileFixture.seeds) {
       if (!row.ok) {
         assert.throws(() => generateWomboChallenge(row.seed, profile!));
@@ -74,7 +80,7 @@ test('Dart and TypeScript match for 100 seeds on every Wombo profile', () => {
         }),
         row.offers,
       );
-      assert.equal(womboOfferStream(row.seed, 12).length, 12);
+      assert.deepEqual(womboOfferStream(row.seed, 12), row.offerStream);
 
       let live = state;
       for (let i = 0; i < (row.moves?.length ?? 0); i++) {
