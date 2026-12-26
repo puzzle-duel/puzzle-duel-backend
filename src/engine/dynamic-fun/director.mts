@@ -22,6 +22,8 @@ import {
   type Shape,
 } from '../core001v3/index.mts';
 import { emptyPlayableCount, hasOrthogonalRun } from '../core001v3/board.mts';
+import { applyGeometricProbeMove } from '../core001v3/resolution.mts';
+import { hasGeometricMatch, scanGeometricPieceGroups } from '../shared/geometric-piece.mts';
 import {
   comboUtilityMilli,
   dartRound,
@@ -234,16 +236,24 @@ export function scanMatchGroups(cells: Cells): { cleared: Set<string>; groups: n
  * Independent match groups per physical wave, reconstructed from the
  * authoritative v3 wave trace (pre-clear board of each wave).
  */
+type DfdGeometry = Readonly<{ apply: typeof applyMove; hasMatch: typeof hasOrthogonalRun; scan: typeof scanMatchGroups }>;
+const legacyGeometry: DfdGeometry = { apply: applyMove, hasMatch: hasOrthogonalRun, scan: scanMatchGroups };
+const sharedGeometry: DfdGeometry = { apply: applyGeometricProbeMove, hasMatch: hasGeometricMatch, scan: scanGeometricPieceGroups };
+
 export function waveMatchGroupCounts(
   before: GameState,
   piece: Piece,
   applied: MoveApplied,
 ): number[] {
+  return waveCountsWithGeometry(before, piece, applied, legacyGeometry);
+}
+
+function waveCountsWithGeometry(before: GameState, piece: Piece, applied: MoveApplied, geometry: DfdGeometry): number[] {
   const board: (Piece | null)[][] = before.cells.map((row) => [...row]);
   board[applied.landing.row]![applied.landing.column] = piece;
   const counts: number[] = [];
   for (const wave of applied.waves) {
-    const scan = scanMatchGroups(board);
+    const scan = geometry.scan(board);
     if (scan.cleared.size !== wave.cleared.length) {
       throw new Error('match_group_trace_mismatch');
     }
@@ -262,9 +272,9 @@ export function waveMatchGroupCounts(
   return counts;
 }
 
-function comboCountOf(before: GameState, piece: Piece, applied: MoveApplied): number {
+function comboCountOf(before: GameState, piece: Piece, applied: MoveApplied, geometry: DfdGeometry): number {
   let total = 0;
-  for (const g of waveMatchGroupCounts(before, piece, applied)) total += g;
+  for (const g of waveCountsWithGeometry(before, piece, applied, geometry)) total += g;
   return total;
 }
 
@@ -472,6 +482,7 @@ function evaluatePieceFeatures(
   settled: GameState,
   fillOfferIndex: number,
   piece: Piece,
+  geometry: DfdGeometry,
 ): PieceFeatures {
   const probe = freezeState({
     ...settled,
@@ -495,13 +506,13 @@ function evaluatePieceFeatures(
     for (let col = 0; col < probe.boardSize; col++) {
       if (isBlocked(probe, row, col)) continue;
       if (probe.cells[row]![col] !== null) continue;
-      const result = applyMove(probe, {
+      const result = geometry.apply(probe, {
         offerIndex: fillOfferIndex as 0 | 1 | 2,
         tap: { row, column: col },
       });
       if (result.kind !== 'applied') continue;
       legal += 1;
-      const combo = comboCountOf(probe, piece, result);
+      const combo = comboCountOf(probe, piece, result, geometry);
       const cascadeDepth = result.waves.length;
       const g = cappedComboUtilityMilli(combo);
       const immediate = g + cascadeDepth * 80 + idiv(result.scoreDelta, 80);
@@ -730,6 +741,15 @@ export function selectDynamicFunPiece(
   fillOfferIndex: number,
   supply: DfdSupply,
 ): DfdPick {
+  return selectWithGeometry(settled, fillOfferIndex, supply, legacyGeometry);
+}
+
+/** Offline candidate only; the historical selector remains unchanged. */
+export function selectGeometricDynamicFunPiece(settled: GameState, fillOfferIndex: number, supply: DfdSupply): DfdPick {
+  return selectWithGeometry(settled, fillOfferIndex, supply, sharedGeometry);
+}
+
+function selectWithGeometry(settled: GameState, fillOfferIndex: number, supply: DfdSupply, geometry: DfdGeometry): DfdPick {
   const ready = ensurePoolInventory(supply);
   const catalog = ready.remainingPool;
   if (catalog.length === 0) {
@@ -763,7 +783,7 @@ export function selectDynamicFunPiece(
       },
     };
   }
-  const features = catalog.map((piece) => evaluatePieceFeatures(settled, fillOfferIndex, piece));
+  const features = catalog.map((piece) => evaluatePieceFeatures(settled, fillOfferIndex, piece, geometry));
   const weights = computeSelectionWeights(settled, ready, features);
   const rng = seeded(sampleSeed(ready.sessionSeed, settled.turnsUsed, fillOfferIndex, ready.generatedCount));
   const idx = sampleWeighted(weights.weights, rng);
@@ -792,7 +812,7 @@ export function computeDistribution(
   const catalog = [...ready.remainingPool];
   if (catalog.length === 0) return { pieces: [], weights: [], entropyMilli: 0 };
   if (catalog.length === 1) return { pieces: catalog, weights: [1], entropyMilli: 0 };
-  const features = catalog.map((p) => evaluatePieceFeatures(settled, fillOfferIndex, p));
+  const features = catalog.map((p) => evaluatePieceFeatures(settled, fillOfferIndex, p, legacyGeometry));
   const w = computeSelectionWeights(settled, ready, features);
   return { pieces: catalog, weights: w.weights, entropyMilli: w.entropyMilli };
 }
@@ -830,6 +850,7 @@ function drawPiece(rng: Pcg32): Piece {
 function tryBuildBoard(
   rng: Pcg32,
   balance: DfdBalance,
+  geometry: DfdGeometry,
 ): { blocked: Coordinate[]; cells: (Piece | null)[][] } | null {
   const all: Coordinate[] = [];
   for (let row = 0; row < balance.boardSize; row++) {
@@ -845,7 +866,7 @@ function tryBuildBoard(
     new Array<Piece | null>(balance.boardSize).fill(null),
   );
   for (const cell of occupied) grid[cell.row]![cell.column] = drawPiece(rng);
-  if (hasOrthogonalRun(grid)) return null;
+  if (geometry.hasMatch(grid)) return null;
   return { blocked, cells: grid };
 }
 
@@ -884,11 +905,12 @@ function buildCandidate(
   balance: DfdBalance,
   sessionSeed: number,
   maxAttempts: number,
+  geometry: DfdGeometry,
 ): { state: GameState | null; supply: DfdSupply | null; attempts: number } {
   let attempts = 0;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     attempts += 1;
-    const board = tryBuildBoard(domain, balance);
+    const board = tryBuildBoard(domain, balance, geometry);
     if (board === null) continue;
     let cycle = 0;
     let pool = buildPermutationPool(sessionSeed, cycle);
@@ -942,7 +964,7 @@ function buildCandidate(
   return { state: null, supply: null, attempts };
 }
 
-function scoreInitialBoard(state: GameState, legalProbeBudget: number, probeRng: Pcg32): number {
+function scoreInitialBoard(state: GameState, legalProbeBudget: number, probeRng: Pcg32, geometry: DfdGeometry): number {
   let score = 0;
   let probed = 0;
   let legal = 0;
@@ -959,12 +981,12 @@ function scoreInitialBoard(state: GameState, legalProbeBudget: number, probeRng:
         if (isBlocked(state, row, col)) continue;
         if (state.cells[row]![col] !== null) continue;
         probed += 1;
-        const result = applyMove(state, { offerIndex: offer as 0 | 1 | 2, tap: { row, column: col } });
+        const result = geometry.apply(state, { offerIndex: offer as 0 | 1 | 2, tap: { row, column: col } });
         if (result.kind !== 'applied') continue;
         legal += 1;
         if (result.waves.length === 0) continue;
         clearAny += 1;
-        const combo = comboCountOf(state, piece, result);
+        const combo = comboCountOf(state, piece, result, geometry);
         if (combo >= 2) combo2 += 1;
         if (combo >= 3) combo3 += 1;
         if (combo >= 5) combo5 += 1;
@@ -989,6 +1011,14 @@ export type DfdGenerated = Readonly<{
 
 /** Mirrors Dart `_generateDynamicFunCore` (256 attempts / 8 candidates / 120 probes). */
 export function generateDynamicFunCore(balance: DfdBalance, seed: number): DfdGenerated | null {
+  return generateWithGeometry(balance, seed, legacyGeometry);
+}
+
+export function generateGeometricDynamicFunCore(balance: DfdBalance, seed: number): DfdGenerated | null {
+  return generateWithGeometry(balance, seed, sharedGeometry);
+}
+
+function generateWithGeometry(balance: DfdBalance, seed: number, geometry: DfdGeometry): DfdGenerated | null {
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) return null;
   const maxBoardAttempts = 256;
   const maxCandidates = 8;
@@ -996,13 +1026,33 @@ export function generateDynamicFunCore(balance: DfdBalance, seed: number): DfdGe
   let best: DfdGenerated | null = null;
   let attempts = 0;
   for (let i = 0; i < maxCandidates && attempts < maxBoardAttempts; i++) {
-    const built = buildCandidate(domain, balance, seed, maxBoardAttempts - attempts);
+    const built = buildCandidate(domain, balance, seed, maxBoardAttempts - attempts, geometry);
     attempts += built.attempts;
     if (built.state === null || built.supply === null) continue;
-    const score = scoreInitialBoard(built.state, 120, seeded(probeSeed(seed, i)));
+    const score = scoreInitialBoard(built.state, 120, seeded(probeSeed(seed, i)), geometry);
     if (best === null || score > best.score || (score === best.score && i < best.candidateIndex)) {
       best = { state: built.state, supply: built.supply, attempts, score, candidateIndex: i };
     }
   }
   return best;
+}
+
+// PZD-79 offline calibration only. No live generator or wire contract selects this.
+
+export function generateMedianGeometricExperimentCore(balance: DfdBalance, seed: number): DfdGenerated | null {
+  if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) return null;
+  if (!Number.isInteger(balance.occupiedCount) || balance.occupiedCount < 3 ||
+      balance.occupiedCount + balance.obstacleCount >= balance.boardSize ** 2) return null;
+  const domain = seeded(domainSeed(seed));
+  const candidates: DfdGenerated[] = [];
+  let attempts = 0;
+  for (let i = 0; i < 8 && attempts < 256; i++) {
+    const built = buildCandidate(domain, balance, seed, 256 - attempts, sharedGeometry);
+    attempts += built.attempts;
+    if (built.state === null || built.supply === null) continue;
+    const score = scoreInitialBoard(built.state, 120, seeded(probeSeed(seed, i)), sharedGeometry);
+    candidates.push({ state: built.state, supply: built.supply, attempts, score, candidateIndex: i });
+  }
+  candidates.sort((a, b) => a.score - b.score || a.candidateIndex - b.candidateIndex);
+  return candidates[Math.floor(candidates.length / 2)] ?? null;
 }

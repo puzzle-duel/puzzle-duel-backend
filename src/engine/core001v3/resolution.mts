@@ -3,6 +3,7 @@ import { checkedNonNegAdd, checkedNonNegMul } from './checked_int.mts';
 import type { GameplayRejection, MoveSafety } from './failure.mts';
 import { ValidationFailure } from './failure.mts';
 import { applyShift, clearMatches } from './match_shift.mts';
+import { clearGeometricPieceMatches, hasGeometricMatch } from '../shared/geometric-piece.mts';
 import { parseGameState } from './parse.mts';
 import {
   applyPlacement,
@@ -60,10 +61,15 @@ type OfferCommit = Readonly<{
   futurePieces: readonly Piece[];
 }>;
 
+type ProbeGeometry = Readonly<{ clear: typeof clearMatches; hasMatch: typeof hasOrthogonalRun }>;
+const legacyGeometry: ProbeGeometry = { clear: clearMatches, hasMatch: hasOrthogonalRun };
+const sharedGeometry: ProbeGeometry = { clear: clearGeometricPieceMatches, hasMatch: hasGeometricMatch };
+
 function resolveCascades(args: {
   cells: readonly (readonly (Piece | null)[])[];
   blocked: readonly Coordinate[];
   original: GameState;
+  geometry: ProbeGeometry;
 }): CascadeOk | MoveUnsafe {
   let board = copyCells(args.cells);
   const waves: WaveResult[] = [];
@@ -79,7 +85,7 @@ function resolveCascades(args: {
   for (;;) {
     let match;
     try {
-      match = clearMatches(board);
+      match = args.geometry.clear(board);
     } catch (error) {
       if (error instanceof ValidationFailure) return fail('invalid_shift_geometry');
       throw error;
@@ -169,8 +175,8 @@ function commitOffers(args: {
   };
 }
 
-function requireResolvedFinal(state: GameState): void {
-  if (hasOrthogonalRun(state.cells)) {
+function requireResolvedFinal(state: GameState, geometry: ProbeGeometry): void {
+  if (geometry.hasMatch(state.cells)) {
     throw new Error('final state still contains a match');
   }
   const parsed = parseGameState(stateToJson(state));
@@ -184,6 +190,7 @@ function finishApplied(args: {
   applied: PlacementApplied;
   resolved: CascadeOk;
   committed: OfferCommit;
+  geometry: ProbeGeometry;
 }): MoveResult {
   const turnsUsed = args.applied.turnsUsed;
   const scoreDelta = args.resolved.scoreDelta;
@@ -226,7 +233,7 @@ function finishApplied(args: {
       status: expected.status,
       terminalReason: expected.reason,
     });
-    requireResolvedFinal(finalState);
+    requireResolvedFinal(finalState, args.geometry);
     return {
       ok: true,
       kind: 'applied',
@@ -251,6 +258,15 @@ function finishApplied(args: {
  * Never mutates input; rejected/unsafe return the original snapshot.
  */
 export function applyMove(state: GameState, move: Move): MoveResult {
+  return applyWithGeometry(state, move, legacyGeometry);
+}
+
+/** Internal simulation probe only; carrier v3 state is not a new wire contract. */
+export function applyGeometricProbeMove(state: GameState, move: Move): MoveResult {
+  return applyWithGeometry(state, move, sharedGeometry);
+}
+
+function applyWithGeometry(state: GameState, move: Move, geometry: ProbeGeometry): MoveResult {
   const placement = applyPlacement(state, move);
   if (placement.kind === 'rejected') {
     return {
@@ -269,7 +285,7 @@ export function applyMove(state: GameState, move: Move): MoveResult {
     };
   }
 
-  if (hasOrthogonalRun(state.cells)) {
+  if (geometry.hasMatch(state.cells)) {
     return {
       ok: false,
       kind: 'unsafe',
@@ -282,6 +298,7 @@ export function applyMove(state: GameState, move: Move): MoveResult {
     cells: placement.cells,
     blocked: state.blocked,
     original: state,
+    geometry,
   });
   if ('kind' in resolved && resolved.kind === 'unsafe') {
     return resolved;
@@ -297,5 +314,6 @@ export function applyMove(state: GameState, move: Move): MoveResult {
     applied: placement,
     resolved: resolved as CascadeOk,
     committed,
+    geometry,
   });
 }

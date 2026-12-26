@@ -95,6 +95,7 @@ export function safeDiagnosticErrorCode(value: unknown): string | undefined {
 export function diagnosticRoute(url: string | undefined): string {
   const path = url?.split('?', 1)[0] ?? '';
   if (path === '/v1/diagnostics/reports') return 'diagnostic_report';
+  if (path === '/v1/wombo/replay') return 'wombo_replay';
   if (path === '/v1/profile/me/badges/practice/sync') {
     return 'profile_badge_sync';
   }

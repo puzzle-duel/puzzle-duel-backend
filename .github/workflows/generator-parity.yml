@@ -63,3 +63,6 @@ jobs:
           npm run test:gen001v2
           npm run test:gen001v2-parity
           npm run test:v4-fixture-drift
+      - name: PZD-79 Wombo replay and 17-profile Dart fixture parity
+        working-directory: backend
+        run: node --experimental-strip-types --test 'test/engine/wombo/*.test.mts'

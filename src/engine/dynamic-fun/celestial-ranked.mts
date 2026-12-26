@@ -12,9 +12,11 @@ import { freezeOffers } from '../core001v3/types.mts';
 import { hasOrthogonalRun, occupiedCount } from '../core001v3/board.mts';
 import {
   generateDynamicFunCore, scanMatchGroups, selectDynamicFunPiece,
+  generateGeometricDynamicFunCore, selectGeometricDynamicFunPiece,
   placeholderSupply, buildPermutationPool, piecesEqual, FATIGUE_HISTORY, SHAPES, DIRECTIONS,
   type DfdBalance, type DfdSupply,
 } from './director.mts';
+import { clearGeometricPieceMatches, hasGeometricMatch, scanGeometricPieceGroups } from '../shared/geometric-piece.mts';
 import {
   CELESTIAL_MAX_ROWS_PER_TURN, CELESTIAL_MAX_WAVES_PER_TURN,
   CELESTIAL_PRIVATE_ROW_PLAN_VERSION, celestialRankedRowCapacity,
@@ -32,7 +34,11 @@ export const CELESTIAL_RANKED_BALANCE: Readonly<Record<CelestialDifficulty, DfdB
   hard: Object.freeze({ boardSize: 5, moveLimit: 15, obstacleCount: 1, occupiedCount: 10 }),
 });
 
+export const GEOMETRIC_RANKED_EXPERIMENT = 'core-001.v3.celestial-flow.geometric.candidate.v1' as const;
+
 export type CelestialRankedState = Readonly<{
+  /** Only present for offline candidate; never serialized by the legacy contract. */
+  experiment?: typeof GEOMETRIC_RANKED_EXPERIMENT;
   board: GameState;
   supply: DfdSupply;
   planDigest: string;
@@ -61,6 +67,7 @@ function freezeSupply(supply: DfdSupply): DfdSupply {
 }
 
 export function celestialRankedStateToJson(state: CelestialRankedState): Record<string, unknown> {
+  if (state.experiment !== undefined) throw new Error('geometric_experiment_not_wire_eligible');
   return {
     contract: CELESTIAL_RANKED_RULES,
     generatorVersion: CELESTIAL_RANKED_GENERATOR,
@@ -152,11 +159,39 @@ export function parseCelestialRankedState(raw: unknown, initial = false): Celest
  * This primitive receives only trusted internal snapshots; persistence parsing
  * and command idempotency belong to the later adjudication integration.
  */
+type RankedGeometry = Readonly<{
+  experiment?: typeof GEOMETRIC_RANKED_EXPERIMENT;
+  generate: typeof generateDynamicFunCore;
+  select: typeof selectDynamicFunPiece;
+  hasMatch: typeof hasOrthogonalRun;
+  clear: typeof clearMatches;
+  scan: typeof scanMatchGroups;
+}>;
+const legacyGeometry: RankedGeometry = {
+  generate: generateDynamicFunCore, select: selectDynamicFunPiece, hasMatch: hasOrthogonalRun,
+  clear: clearMatches, scan: scanMatchGroups,
+};
+const sharedGeometry: RankedGeometry = {
+  experiment: GEOMETRIC_RANKED_EXPERIMENT, generate: generateGeometricDynamicFunCore,
+  select: selectGeometricDynamicFunPiece, hasMatch: hasGeometricMatch,
+  clear: clearGeometricPieceMatches, scan: scanGeometricPieceGroups,
+};
+
 export function bindCelestialRankedEngine(
   plan: PrivateCelestialRowPlan,
   expectedDigest: string,
   difficulty: CelestialDifficulty,
 ) {
+  return bindWithGeometry(plan, expectedDigest, difficulty, legacyGeometry);
+}
+
+/** Offline-only candidate: no snapshot, recovery, hash, or ranked publication. */
+export function bindGeometricRankedExperiment(plan: PrivateCelestialRowPlan, expectedDigest: string, difficulty: CelestialDifficulty) {
+  const engine = bindWithGeometry(plan, expectedDigest, difficulty, sharedGeometry);
+  return Object.freeze({ start: engine.start, apply: engine.apply });
+}
+
+function bindWithGeometry(plan: PrivateCelestialRowPlan, expectedDigest: string, difficulty: CelestialDifficulty, geometry: RankedGeometry) {
   const balance = CELESTIAL_RANKED_BALANCE[difficulty];
   if (!balance || plan.version !== CELESTIAL_PRIVATE_ROW_PLAN_VERSION ||
       plan.boardSize !== balance.boardSize || plan.moveLimit !== balance.moveLimit ||
@@ -183,14 +218,14 @@ export function bindCelestialRankedEngine(
   if (digest !== expectedDigest) throw new Error('celestial_plan_digest_mismatch');
 
   function start(subgameSeed: number): CelestialRankedState {
-    const generated = generateDynamicFunCore(balance, subgameSeed);
+    const generated = geometry.generate(balance, subgameSeed);
     if (generated === null) throw new Error('celestial_initial_generation_failed');
     const board = parseInitialGameState(stateToJson(generated.state));
-    return Object.freeze({ board, supply: freezeSupply(generated.supply), planDigest: digest, cursor: 0 });
+    return Object.freeze({ board, supply: freezeSupply(generated.supply), planDigest: digest, cursor: 0, ...(geometry.experiment === undefined ? {} : { experiment: geometry.experiment }) });
   }
 
   function requireBound(state: CelestialRankedState): void {
-    if (state.planDigest !== digest || state.board.boardSize !== balance.boardSize ||
+    if (state.experiment !== geometry.experiment || state.planDigest !== digest || state.board.boardSize !== balance.boardSize ||
         state.board.moveLimit !== balance.moveLimit || !Number.isSafeInteger(state.cursor) ||
         state.cursor < 0 || state.cursor > state.board.turnsUsed * CELESTIAL_MAX_ROWS_PER_TURN ||
         state.supply.generatedCount !== 3 + Math.min(state.board.turnsUsed, balance.moveLimit - 1)) {
@@ -235,7 +270,7 @@ export function bindCelestialRankedEngine(
         !Number.isInteger(move.tap.row) || !Number.isInteger(move.tap.column)) {
       return unsafe('tap_out_of_bounds');
     }
-    if (hasOrthogonalRun(original.cells)) return unsafe('unresolved_pre_move_match');
+    if (geometry.hasMatch(original.cells)) return unsafe('unresolved_pre_move_match');
     const placed = applyPlacement(original, move);
     if (placed.kind !== 'applied') return empty(placed);
     let cells = placed.cells;
@@ -250,10 +285,10 @@ export function bindCelestialRankedEngine(
       const localBound = Math.floor(occupiedCount(cells) / 3);
       let localWaves = 0;
       for (;;) {
-        const match = clearMatches(cells);
+        const match = geometry.clear(cells);
         if (!match.foundMatch) return true;
         if (waves.length >= CELESTIAL_MAX_WAVES_PER_TURN || localWaves >= localBound) return false;
-        const scan = scanMatchGroups(cells);
+        const scan = geometry.scan(cells);
         if (scan.groups < 1 || scan.cleared.size !== match.uniqueClearedCount ||
             match.cleared.some(c => !scan.cleared.has(`${c.row},${c.column}`))) {
           throw new Error('celestial_match_group_corrupt');
@@ -313,7 +348,7 @@ export function bindCelestialRankedEngine(
         status: 'in_progress', terminalReason: null,
       });
       if (consumption.kind === 'replace') {
-        const pick = selectDynamicFunPiece(board, move.offerIndex, supply);
+        const pick = geometry.select(board, move.offerIndex, supply);
         replenished = pick.piece;
         supply = freezeSupply(pick.nextSupply);
         offers[move.offerIndex] = { kind: 'piece', ...replenished };
@@ -321,9 +356,9 @@ export function bindCelestialRankedEngine(
       }
       const terminal = deriveTerminalExpectation({ turnsUsed: board.turnsUsed, moveLimit: board.moveLimit, candidate: board });
       const finalState = freezeState({ ...board, status: terminal.status, terminalReason: terminal.reason });
-      if (hasOrthogonalRun(finalState.cells) ||
+      if (geometry.hasMatch(finalState.cells) ||
           !statesEqual(parseGameState(stateToJson(finalState)), finalState)) return unsafe();
-      const next: CelestialRankedState = Object.freeze({ board: finalState, supply, planDigest: digest, cursor });
+      const next: CelestialRankedState = Object.freeze({ board: finalState, supply, planDigest: digest, cursor, ...(geometry.experiment === undefined ? {} : { experiment: geometry.experiment }) });
       requireBound(next);
       return {
         result: Object.freeze({

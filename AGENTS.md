@@ -1,4 +1,7 @@
 # AGENTS.md — Puzzle Duel Backend (binding for coding agents)
+
+> **PZD-79 — current approved target / historical baseline below.** [Canonical shared rules](https://github.com/puzzle-duel/puzzle-duel-client/blob/feature/pzd-79-shared-pattern-resolver/docs/features/PZD-79-shared-geometric-resolver.md). Owner decision (2026-12-26): new Tournament, Practice and Wombo sessions must use the same geometric pattern catalog: straight horizontal/vertical runs of at least 3; scalable filled squares, L, T, S/Z, U and plus, including rotation and reflection. No arbitrary 4+ component, isolated diagonal triple or corner triple. Match by Shape; clear unique cells, then existing directional shift and rescan. Wombo alone gets group-size and extra-move bonuses (8×8); existing Celestial spawn rows remain. Ranked retains its current score/turn economy and cannot activate until paired 10,000+ seeds per difficulty, replay parity and owner fairness approval. This is the approved target, not proof of live activation; existing versioned contracts and historical evidence must remain immutable.
+
 ## Authority
 Read `BLUEPRINT.md`, `docs/features/`, applicable `docs/adr/` and relevant contracts before changes. Backend owns ranked truth; do not modify client repo as side effect.
 Accepted ADRs are binding; Proposed ones require owner decision. When unclear STOP and raise an explicit question, never add speculative endpoints or product behaviors.

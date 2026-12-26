@@ -1,0 +1,2960 @@
+{
+  "expectedPerGroup": 10000,
+  "missing": 0,
+  "unsafe": 0,
+  "dataIntegrity": "PASS",
+  "rankedAcceptance": "OWNER_REVIEW_REQUIRED",
+  "difficultyAndSkill": {
+    "paired-seed-full-generator": {
+      "easy": {
+        "oldRandom": 3495.83,
+        "oldGreedy": 19916.76,
+        "candidateRandom": 6123.72,
+        "candidateGreedy": 30072.55,
+        "oldGreedyAdvantage": 16420.93,
+        "candidateGreedyAdvantage": 23948.829999999998
+      },
+      "medium": {
+        "oldRandom": 1862,
+        "oldGreedy": 9254.52,
+        "candidateRandom": 2822.77,
+        "candidateGreedy": 11568.88,
+        "oldGreedyAdvantage": 7392.52,
+        "candidateGreedyAdvantage": 8746.109999999999
+      },
+      "hard": {
+        "oldRandom": 1082.97,
+        "oldGreedy": 4275.89,
+        "candidateRandom": 1544.83,
+        "candidateGreedy": 4995.89,
+        "oldGreedyAdvantage": 3192.92,
+        "candidateGreedyAdvantage": 3451.0600000000004
+      }
+    },
+    "paired-seed-common-start": {
+      "easy": {
+        "oldRandom": 3477.6389384743543,
+        "oldGreedy": 19899.94049744139,
+        "candidateRandom": 6050.267761513745,
+        "candidateGreedy": 29770.712840652148,
+        "oldGreedyAdvantage": 16422.301558967032,
+        "candidateGreedyAdvantage": 23720.4450791384
+      },
+      "medium": {
+        "oldRandom": 1865.8605492146005,
+        "oldGreedy": 9238.512826308057,
+        "candidateRandom": 2822.5901231777602,
+        "candidateGreedy": 11554.537235845859,
+        "oldGreedyAdvantage": 7372.652277093456,
+        "candidateGreedyAdvantage": 8731.947112668098
+      },
+      "hard": {
+        "oldRandom": 1079.551337359793,
+        "oldGreedy": 4276.984469370147,
+        "candidateRandom": 1540.0452976704055,
+        "candidateGreedy": 5006.686798964624,
+        "oldGreedyAdvantage": 3197.433132010354,
+        "candidateGreedyAdvantage": 3466.641501294219
+      }
+    }
+  },
+  "report": {
+    "easy/random/paired-seed-full-generator": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9996,
+          "no_legal_moves": 4
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 3495.83,
+            "median": 2500,
+            "p90": 7300,
+            "p95": 9700,
+            "variance": 10854731.611100676,
+            "min": 0,
+            "max": 59900
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 20.9995,
+            "median": 21,
+            "p90": 21,
+            "p95": 21,
+            "variance": 0.0006997500000002581,
+            "min": 19,
+            "max": 21
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 6.0388,
+            "median": 5,
+            "p90": 11,
+            "p95": 13,
+            "variance": 12.846094560000171,
+            "min": 0,
+            "max": 26
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 5.7736,
+            "median": 5,
+            "p90": 10,
+            "p95": 12,
+            "variance": 10.919543039999995,
+            "min": 0,
+            "max": 25
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 18.9947,
+            "median": 18,
+            "p90": 34,
+            "p95": 40,
+            "variance": 122.89107190999782,
+            "min": 0,
+            "max": 80
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 6.0388,
+            "median": 5,
+            "p90": 11,
+            "p95": 13,
+            "variance": 12.846094560000171,
+            "min": 0,
+            "max": 26
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 115.52,
+            "median": 0,
+            "p90": 300,
+            "p95": 900,
+            "variance": 237085.12959999766,
+            "min": 0,
+            "max": 10800
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 69,
+            "median": 69,
+            "p90": 69,
+            "p95": 69,
+            "variance": 0,
+            "min": 69,
+            "max": 69
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 120.3048,
+            "median": 119,
+            "p90": 145,
+            "p95": 172,
+            "variance": 517.3694969599935,
+            "min": 55,
+            "max": 226
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 10000
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 6123.72,
+            "median": 4500,
+            "p90": 12600,
+            "p95": 17000,
+            "variance": 34628927.36159774,
+            "min": 0,
+            "max": 74500
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 21,
+            "median": 21,
+            "p90": 21,
+            "p95": 21,
+            "variance": 0,
+            "min": 21,
+            "max": 21
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 7.6366,
+            "median": 7,
+            "p90": 13,
+            "p95": 15,
+            "variance": 17.970340439999973,
+            "min": 0,
+            "max": 34
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 7.221,
+            "median": 7,
+            "p90": 12,
+            "p95": 14,
+            "variance": 14.850959000000081,
+            "min": 0,
+            "max": 31
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 28.5271,
+            "median": 26,
+            "p90": 49,
+            "p95": 58,
+            "variance": 243.6760655900051,
+            "min": 0,
+            "max": 125
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 7.6366,
+            "median": 7,
+            "p90": 13,
+            "p95": 15,
+            "variance": 17.970340439999973,
+            "min": 0,
+            "max": 34
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 209.43,
+            "median": 0,
+            "p90": 400,
+            "p95": 1200,
+            "variance": 859200.0750999997,
+            "min": 0,
+            "max": 26500
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 69,
+            "median": 69,
+            "p90": 69,
+            "p95": 69,
+            "variance": 0,
+            "min": 69,
+            "max": 69
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 192.2766,
+            "median": 189,
+            "p90": 234,
+            "p95": 275,
+            "variance": 1304.554092440019,
+            "min": 99,
+            "max": 424
+          }
+        }
+      },
+      "pairedCompleted": 10000,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 29.8624,
+        "median": 30,
+        "p90": 40,
+        "p95": 42,
+        "variance": 27.382066240001045,
+        "min": 20,
+        "max": 85
+      },
+      "candidateGenerationMs": {
+        "n": 10000,
+        "mean": 41.8408,
+        "median": 41,
+        "p90": 57,
+        "p95": 59,
+        "variance": 53.2272553599984,
+        "min": 28,
+        "max": 117
+      },
+      "pairedScoreDelta": {
+        "n": 10000,
+        "mean": 2627.89,
+        "median": 1600,
+        "p90": 8700,
+        "p95": 12800,
+        "variance": 36184807.14789812,
+        "min": -50400,
+        "max": 70000
+      },
+      "pairedTurnDelta": {
+        "n": 10000,
+        "mean": 0.0005,
+        "median": 0,
+        "p90": 0,
+        "p95": 0,
+        "variance": 0.0006997500000000001,
+        "min": 0,
+        "max": 2
+      }
+    },
+    "easy/random/paired-seed-common-start": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9996,
+          "no_legal_moves": 4
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 3495.83,
+            "median": 2500,
+            "p90": 7300,
+            "p95": 9700,
+            "variance": 10854731.611100676,
+            "min": 0,
+            "max": 59900
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 20.9995,
+            "median": 21,
+            "p90": 21,
+            "p95": 21,
+            "variance": 0.0006997500000002581,
+            "min": 19,
+            "max": 21
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 6.0388,
+            "median": 5,
+            "p90": 11,
+            "p95": 13,
+            "variance": 12.846094560000171,
+            "min": 0,
+            "max": 26
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 5.7736,
+            "median": 5,
+            "p90": 10,
+            "p95": 12,
+            "variance": 10.919543039999995,
+            "min": 0,
+            "max": 25
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 18.9947,
+            "median": 18,
+            "p90": 34,
+            "p95": 40,
+            "variance": 122.89107190999782,
+            "min": 0,
+            "max": 80
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 6.0388,
+            "median": 5,
+            "p90": 11,
+            "p95": 13,
+            "variance": 12.846094560000171,
+            "min": 0,
+            "max": 26
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 115.52,
+            "median": 0,
+            "p90": 300,
+            "p95": 900,
+            "variance": 237085.12959999766,
+            "min": 0,
+            "max": 10800
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 69,
+            "median": 69,
+            "p90": 69,
+            "p95": 69,
+            "variance": 0,
+            "min": 69,
+            "max": 69
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 120.3048,
+            "median": 119,
+            "p90": 145,
+            "p95": 172,
+            "variance": 517.3694969599935,
+            "min": 55,
+            "max": 226
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 8403,
+          "excluded_initial_geometry": 1597
+        },
+        "terminal": {
+          "move_limit_reached": 8403
+        },
+        "distributions": {
+          "score": {
+            "n": 8403,
+            "mean": 6050.267761513745,
+            "median": 4400,
+            "p90": 12400,
+            "p95": 17000,
+            "variance": 33965974.877726585,
+            "min": 0,
+            "max": 70900
+          },
+          "turns": {
+            "n": 8403,
+            "mean": 21,
+            "median": 21,
+            "p90": 21,
+            "p95": 21,
+            "variance": 0,
+            "min": 21,
+            "max": 21
+          },
+          "groups": {
+            "n": 8403,
+            "mean": 7.562061168630251,
+            "median": 7,
+            "p90": 13,
+            "p95": 15,
+            "variance": 17.777744269970107,
+            "min": 0,
+            "max": 33
+          },
+          "waves": {
+            "n": 8403,
+            "mean": 7.144829227656789,
+            "median": 7,
+            "p90": 12,
+            "p95": 14,
+            "variance": 14.676513486843323,
+            "min": 0,
+            "max": 30
+          },
+          "cleared": {
+            "n": 8403,
+            "mean": 28.227061763655836,
+            "median": 26,
+            "p90": 48,
+            "p95": 57,
+            "variance": 240.63248436926935,
+            "min": 0,
+            "max": 121
+          },
+          "rows": {
+            "n": 8403,
+            "mean": 7.562061168630251,
+            "median": 7,
+            "p90": 13,
+            "p95": 15,
+            "variance": 17.777744269970107,
+            "min": 0,
+            "max": 33
+          },
+          "firstScore": {
+            "n": 8403,
+            "mean": 202.01118648101868,
+            "median": 0,
+            "p90": 400,
+            "p95": 1100,
+            "variance": 856698.323330775,
+            "min": 0,
+            "max": 26500
+          },
+          "initialLegal": {
+            "n": 8403,
+            "mean": 69,
+            "median": 69,
+            "p90": 69,
+            "p95": 69,
+            "variance": 0,
+            "min": 69,
+            "max": 69
+          },
+          "runtimeMs": {
+            "n": 8403,
+            "mean": 191.4400809234797,
+            "median": 189,
+            "p90": 231,
+            "p95": 275,
+            "variance": 1307.6275830947454,
+            "min": 99,
+            "max": 406
+          }
+        }
+      },
+      "pairedCompleted": 8403,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 29.8624,
+        "median": 30,
+        "p90": 40,
+        "p95": 42,
+        "variance": 27.382066240001045,
+        "min": 20,
+        "max": 85
+      },
+      "candidateGenerationMs": null,
+      "pairedScoreDelta": {
+        "n": 8403,
+        "mean": 2572.6288230393907,
+        "median": 1500,
+        "p90": 8400,
+        "p95": 12500,
+        "variance": 33706184.05680084,
+        "min": -50400,
+        "max": 66900
+      },
+      "pairedTurnDelta": {
+        "n": 8403,
+        "mean": 0.0005950255861002023,
+        "median": 0,
+        "p90": 0,
+        "p95": 0,
+        "variance": 0.0008326817650921691,
+        "min": 0,
+        "max": 2
+      }
+    },
+    "easy/greedy/paired-seed-full-generator": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9999,
+          "no_legal_moves": 1
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 19916.76,
+            "median": 18500,
+            "p90": 29300,
+            "p95": 33300,
+            "variance": 53684511.102408186,
+            "min": 2100,
+            "max": 87700
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 20.9999,
+            "median": 21,
+            "p90": 21,
+            "p95": 21,
+            "variance": 0.00009999000000005029,
+            "min": 20,
+            "max": 21
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 35.5357,
+            "median": 35,
+            "p90": 45,
+            "p95": 48,
+            "variance": 50.97112551000015,
+            "min": 6,
+            "max": 72
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 34.3216,
+            "median": 34,
+            "p90": 43,
+            "p95": 45,
+            "variance": 42.19457343999933,
+            "min": 6,
+            "max": 65
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 114.8529,
+            "median": 113,
+            "p90": 144,
+            "p95": 153,
+            "variance": 495.6802615900031,
+            "min": 18,
+            "max": 227
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 35.5357,
+            "median": 35,
+            "p90": 45,
+            "p95": 48,
+            "variance": 50.97112551000015,
+            "min": 6,
+            "max": 72
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 1558.43,
+            "median": 1000,
+            "p90": 3000,
+            "p95": 4500,
+            "variance": 2708792.9351000767,
+            "min": 300,
+            "max": 27500
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 69,
+            "median": 69,
+            "p90": 69,
+            "p95": 69,
+            "variance": 0,
+            "min": 69,
+            "max": 69
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 201.758,
+            "median": 200,
+            "p90": 250,
+            "p95": 285,
+            "variance": 1184.1414359999987,
+            "min": 84,
+            "max": 322
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 10000
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 30072.55,
+            "median": 27800,
+            "p90": 45400,
+            "p95": 52500,
+            "variance": 146134887.497493,
+            "min": 6100,
+            "max": 263800
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 21,
+            "median": 21,
+            "p90": 21,
+            "p95": 21,
+            "variance": 0,
+            "min": 21,
+            "max": 21
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 39.9153,
+            "median": 39,
+            "p90": 51,
+            "p95": 55,
+            "variance": 67.22252590999965,
+            "min": 13,
+            "max": 85
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 38.297,
+            "median": 38,
+            "p90": 48,
+            "p95": 51,
+            "variance": 54.09279099999928,
+            "min": 12,
+            "max": 77
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 154.4863,
+            "median": 152,
+            "p90": 194,
+            "p95": 208,
+            "variance": 903.0140123100092,
+            "min": 49,
+            "max": 315
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 39.9153,
+            "median": 39,
+            "p90": 51,
+            "p95": 55,
+            "variance": 67.22252590999965,
+            "min": 13,
+            "max": 85
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 2400.35,
+            "median": 1300,
+            "p90": 5100,
+            "p95": 7400,
+            "variance": 8077466.877499774,
+            "min": 300,
+            "max": 61700
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 69,
+            "median": 69,
+            "p90": 69,
+            "p95": 69,
+            "variance": 0,
+            "min": 69,
+            "max": 69
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 328.6654,
+            "median": 325,
+            "p90": 419,
+            "p95": 465,
+            "variance": 2933.4980428399904,
+            "min": 209,
+            "max": 556
+          }
+        }
+      },
+      "pairedCompleted": 10000,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 29.8624,
+        "median": 30,
+        "p90": 40,
+        "p95": 42,
+        "variance": 27.382066240001045,
+        "min": 20,
+        "max": 85
+      },
+      "candidateGenerationMs": {
+        "n": 10000,
+        "mean": 41.8408,
+        "median": 41,
+        "p90": 57,
+        "p95": 59,
+        "variance": 53.2272553599984,
+        "min": 28,
+        "max": 117
+      },
+      "pairedScoreDelta": {
+        "n": 10000,
+        "mean": 10155.79,
+        "median": 8600,
+        "p90": 24100,
+        "p95": 30600,
+        "variance": 138297904.4758975,
+        "min": -54000,
+        "max": 242800
+      },
+      "pairedTurnDelta": {
+        "n": 10000,
+        "mean": 0.0001,
+        "median": 0,
+        "p90": 0,
+        "p95": 0,
+        "variance": 0.00009999,
+        "min": 0,
+        "max": 1
+      }
+    },
+    "easy/greedy/paired-seed-common-start": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9999,
+          "no_legal_moves": 1
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 19916.76,
+            "median": 18500,
+            "p90": 29300,
+            "p95": 33300,
+            "variance": 53684511.102408186,
+            "min": 2100,
+            "max": 87700
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 20.9999,
+            "median": 21,
+            "p90": 21,
+            "p95": 21,
+            "variance": 0.00009999000000005029,
+            "min": 20,
+            "max": 21
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 35.5357,
+            "median": 35,
+            "p90": 45,
+            "p95": 48,
+            "variance": 50.97112551000015,
+            "min": 6,
+            "max": 72
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 34.3216,
+            "median": 34,
+            "p90": 43,
+            "p95": 45,
+            "variance": 42.19457343999933,
+            "min": 6,
+            "max": 65
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 114.8529,
+            "median": 113,
+            "p90": 144,
+            "p95": 153,
+            "variance": 495.6802615900031,
+            "min": 18,
+            "max": 227
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 35.5357,
+            "median": 35,
+            "p90": 45,
+            "p95": 48,
+            "variance": 50.97112551000015,
+            "min": 6,
+            "max": 72
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 1558.43,
+            "median": 1000,
+            "p90": 3000,
+            "p95": 4500,
+            "variance": 2708792.9351000767,
+            "min": 300,
+            "max": 27500
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 69,
+            "median": 69,
+            "p90": 69,
+            "p95": 69,
+            "variance": 0,
+            "min": 69,
+            "max": 69
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 201.758,
+            "median": 200,
+            "p90": 250,
+            "p95": 285,
+            "variance": 1184.1414359999987,
+            "min": 84,
+            "max": 322
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 8403,
+          "excluded_initial_geometry": 1597
+        },
+        "terminal": {
+          "move_limit_reached": 8403
+        },
+        "distributions": {
+          "score": {
+            "n": 8403,
+            "mean": 29770.712840652148,
+            "median": 27500,
+            "p90": 44700,
+            "p95": 51500,
+            "variance": 146012793.33929235,
+            "min": 6100,
+            "max": 263800
+          },
+          "turns": {
+            "n": 8403,
+            "mean": 21,
+            "median": 21,
+            "p90": 21,
+            "p95": 21,
+            "variance": 0,
+            "min": 21,
+            "max": 21
+          },
+          "groups": {
+            "n": 8403,
+            "mean": 39.70474830417708,
+            "median": 39,
+            "p90": 50,
+            "p95": 54,
+            "variance": 65.90675717513541,
+            "min": 13,
+            "max": 85
+          },
+          "waves": {
+            "n": 8403,
+            "mean": 38.10234440080924,
+            "median": 38,
+            "p90": 48,
+            "p95": 51,
+            "variance": 53.05081325899081,
+            "min": 12,
+            "max": 77
+          },
+          "cleared": {
+            "n": 8403,
+            "mean": 153.58122099250267,
+            "median": 151,
+            "p90": 192,
+            "p95": 205,
+            "variance": 885.5267543344676,
+            "min": 49,
+            "max": 315
+          },
+          "rows": {
+            "n": 8403,
+            "mean": 39.70474830417708,
+            "median": 39,
+            "p90": 50,
+            "p95": 54,
+            "variance": 65.90675717513541,
+            "min": 13,
+            "max": 85
+          },
+          "firstScore": {
+            "n": 8403,
+            "mean": 2350.5295727716293,
+            "median": 1300,
+            "p90": 5000,
+            "p95": 7400,
+            "variance": 8138153.652671959,
+            "min": 300,
+            "max": 61700
+          },
+          "initialLegal": {
+            "n": 8403,
+            "mean": 69,
+            "median": 69,
+            "p90": 69,
+            "p95": 69,
+            "variance": 0,
+            "min": 69,
+            "max": 69
+          },
+          "runtimeMs": {
+            "n": 8403,
+            "mean": 328.34475782458645,
+            "median": 325,
+            "p90": 396,
+            "p95": 464,
+            "variance": 2892.754282587424,
+            "min": 210,
+            "max": 526
+          }
+        }
+      },
+      "pairedCompleted": 8403,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 29.8624,
+        "median": 30,
+        "p90": 40,
+        "p95": 42,
+        "variance": 27.382066240001045,
+        "min": 20,
+        "max": 85
+      },
+      "candidateGenerationMs": null,
+      "pairedScoreDelta": {
+        "n": 8403,
+        "mean": 9870.772343210758,
+        "median": 8400,
+        "p90": 23200,
+        "p95": 29600,
+        "variance": 133403222.85939458,
+        "min": -40700,
+        "max": 242800
+      },
+      "pairedTurnDelta": {
+        "n": 8403,
+        "mean": 0.00011900511722004047,
+        "median": 0,
+        "p90": 0,
+        "p95": 0,
+        "variance": 0.0001189909550021159,
+        "min": 0,
+        "max": 1
+      }
+    },
+    "medium/random/paired-seed-full-generator": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9998,
+          "no_legal_moves": 2
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 1862,
+            "median": 1500,
+            "p90": 3900,
+            "p95": 4800,
+            "variance": 2495020,
+            "min": 0,
+            "max": 20100
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 17.9997,
+            "median": 18,
+            "p90": 18,
+            "p95": 18,
+            "variance": 0.0004999100000003415,
+            "min": 16,
+            "max": 18
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 3.965,
+            "median": 4,
+            "p90": 7,
+            "p95": 8,
+            "variance": 5.281774999999912,
+            "min": 0,
+            "max": 17
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 3.8814,
+            "median": 4,
+            "p90": 7,
+            "p95": 8,
+            "variance": 4.837134039999807,
+            "min": 0,
+            "max": 16
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 12.4905,
+            "median": 12,
+            "p90": 22,
+            "p95": 26,
+            "variance": 50.56470975000188,
+            "min": 0,
+            "max": 51
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 3.965,
+            "median": 4,
+            "p90": 7,
+            "p95": 8,
+            "variance": 5.281774999999912,
+            "min": 0,
+            "max": 17
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 70.9,
+            "median": 0,
+            "p90": 300,
+            "p95": 300,
+            "variance": 72459.19000000031,
+            "min": 0,
+            "max": 4500
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 57,
+            "median": 57,
+            "p90": 57,
+            "p95": 57,
+            "variance": 0,
+            "min": 57,
+            "max": 57
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 68.4421,
+            "median": 65,
+            "p90": 95,
+            "p95": 102,
+            "variance": 264.87644759000045,
+            "min": 36,
+            "max": 165
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9999,
+          "no_legal_moves": 1
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 2822.77,
+            "median": 2200,
+            "p90": 5600,
+            "p95": 7200,
+            "variance": 5221390.527100358,
+            "min": 0,
+            "max": 24700
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 17.9999,
+            "median": 18,
+            "p90": 18,
+            "p95": 18,
+            "variance": 0.00009999000000005029,
+            "min": 17,
+            "max": 18
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 4.6979,
+            "median": 4,
+            "p90": 8,
+            "p95": 9,
+            "variance": 6.2134355899999845,
+            "min": 0,
+            "max": 18
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 4.5715,
+            "median": 4,
+            "p90": 8,
+            "p95": 9,
+            "variance": 5.590687749999403,
+            "min": 0,
+            "max": 17
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 17.5363,
+            "median": 16,
+            "p90": 30,
+            "p95": 34,
+            "variance": 82.92528231000036,
+            "min": 0,
+            "max": 67
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 4.6979,
+            "median": 4,
+            "p90": 8,
+            "p95": 9,
+            "variance": 6.2134355899999845,
+            "min": 0,
+            "max": 18
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 107.89,
+            "median": 0,
+            "p90": 400,
+            "p95": 500,
+            "variance": 178398.7479000005,
+            "min": 0,
+            "max": 8400
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 57,
+            "median": 57,
+            "p90": 57,
+            "p95": 57,
+            "variance": 0,
+            "min": 57,
+            "max": 57
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 108.3086,
+            "median": 104,
+            "p90": 152,
+            "p95": 161,
+            "variance": 646.9345660399915,
+            "min": 54,
+            "max": 214
+          }
+        }
+      },
+      "pairedCompleted": 10000,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 19.6901,
+        "median": 19,
+        "p90": 27,
+        "p95": 28,
+        "variance": 18.9932619900003,
+        "min": 13,
+        "max": 67
+      },
+      "candidateGenerationMs": {
+        "n": 10000,
+        "mean": 27.1979,
+        "median": 26,
+        "p90": 37,
+        "p95": 38,
+        "variance": 34.73953558999829,
+        "min": 18,
+        "max": 73
+      },
+      "pairedScoreDelta": {
+        "n": 10000,
+        "mean": 960.77,
+        "median": 600,
+        "p90": 3800,
+        "p95": 5100,
+        "variance": 6043112.007100625,
+        "min": -19500,
+        "max": 21300
+      },
+      "pairedTurnDelta": {
+        "n": 10000,
+        "mean": 0.0002,
+        "median": 0,
+        "p90": 0,
+        "p95": 0,
+        "variance": 0.00039996,
+        "min": 0,
+        "max": 2
+      }
+    },
+    "medium/random/paired-seed-common-start": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9998,
+          "no_legal_moves": 2
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 1862,
+            "median": 1500,
+            "p90": 3900,
+            "p95": 4800,
+            "variance": 2495020,
+            "min": 0,
+            "max": 20100
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 17.9997,
+            "median": 18,
+            "p90": 18,
+            "p95": 18,
+            "variance": 0.0004999100000003415,
+            "min": 16,
+            "max": 18
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 3.965,
+            "median": 4,
+            "p90": 7,
+            "p95": 8,
+            "variance": 5.281774999999912,
+            "min": 0,
+            "max": 17
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 3.8814,
+            "median": 4,
+            "p90": 7,
+            "p95": 8,
+            "variance": 4.837134039999807,
+            "min": 0,
+            "max": 16
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 12.4905,
+            "median": 12,
+            "p90": 22,
+            "p95": 26,
+            "variance": 50.56470975000188,
+            "min": 0,
+            "max": 51
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 3.965,
+            "median": 4,
+            "p90": 7,
+            "p95": 8,
+            "variance": 5.281774999999912,
+            "min": 0,
+            "max": 17
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 70.9,
+            "median": 0,
+            "p90": 300,
+            "p95": 300,
+            "variance": 72459.19000000031,
+            "min": 0,
+            "max": 4500
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 57,
+            "median": 57,
+            "p90": 57,
+            "p95": 57,
+            "variance": 0,
+            "min": 57,
+            "max": 57
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 68.4421,
+            "median": 65,
+            "p90": 95,
+            "p95": 102,
+            "variance": 264.87644759000045,
+            "min": 36,
+            "max": 165
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 8849,
+          "excluded_initial_geometry": 1151
+        },
+        "terminal": {
+          "move_limit_reached": 8848,
+          "no_legal_moves": 1
+        },
+        "distributions": {
+          "score": {
+            "n": 8849,
+            "mean": 2822.5901231777602,
+            "median": 2200,
+            "p90": 5600,
+            "p95": 7100,
+            "variance": 5214803.28109137,
+            "min": 0,
+            "max": 29900
+          },
+          "turns": {
+            "n": 8849,
+            "mean": 17.99988699288055,
+            "median": 18,
+            "p90": 18,
+            "p95": 18,
+            "variance": 0.0001129943488394478,
+            "min": 17,
+            "max": 18
+          },
+          "groups": {
+            "n": 8849,
+            "mean": 4.70267826873093,
+            "median": 4,
+            "p90": 8,
+            "p95": 9,
+            "variance": 6.278759919203136,
+            "min": 0,
+            "max": 18
+          },
+          "waves": {
+            "n": 8849,
+            "mean": 4.579952537009832,
+            "median": 4,
+            "p90": 8,
+            "p95": 9,
+            "variance": 5.667271282638109,
+            "min": 0,
+            "max": 17
+          },
+          "cleared": {
+            "n": 8849,
+            "mean": 17.505367838173804,
+            "median": 16,
+            "p90": 30,
+            "p95": 34,
+            "variance": 83.53350604900926,
+            "min": 0,
+            "max": 67
+          },
+          "rows": {
+            "n": 8849,
+            "mean": 4.70267826873093,
+            "median": 4,
+            "p90": 8,
+            "p95": 9,
+            "variance": 6.278759919203136,
+            "min": 0,
+            "max": 18
+          },
+          "firstScore": {
+            "n": 8849,
+            "mean": 105.89897163521302,
+            "median": 0,
+            "p90": 400,
+            "p95": 500,
+            "variance": 175151.09884513903,
+            "min": 0,
+            "max": 8400
+          },
+          "initialLegal": {
+            "n": 8849,
+            "mean": 57,
+            "median": 57,
+            "p90": 57,
+            "p95": 57,
+            "variance": 0,
+            "min": 57,
+            "max": 57
+          },
+          "runtimeMs": {
+            "n": 8849,
+            "mean": 108.38411119900553,
+            "median": 104,
+            "p90": 151,
+            "p95": 161,
+            "variance": 650.3043740574767,
+            "min": 53,
+            "max": 207
+          }
+        }
+      },
+      "pairedCompleted": 8849,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 19.6901,
+        "median": 19,
+        "p90": 27,
+        "p95": 28,
+        "variance": 18.9932619900003,
+        "min": 13,
+        "max": 67
+      },
+      "candidateGenerationMs": null,
+      "pairedScoreDelta": {
+        "n": 8849,
+        "mean": 956.7295739631596,
+        "median": 600,
+        "p90": 3700,
+        "p95": 5100,
+        "variance": 5700425.10496881,
+        "min": -17900,
+        "max": 29300
+      },
+      "pairedTurnDelta": {
+        "n": 8849,
+        "mean": 0,
+        "median": 0,
+        "p90": 0,
+        "p95": 0,
+        "variance": 0,
+        "min": 0,
+        "max": 0
+      }
+    },
+    "medium/greedy/paired-seed-full-generator": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9999,
+          "no_legal_moves": 1
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 9254.52,
+            "median": 8800,
+            "p90": 13300,
+            "p95": 15000,
+            "variance": 10326173.569598176,
+            "min": 700,
+            "max": 34200
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 17.9999,
+            "median": 18,
+            "p90": 18,
+            "p95": 18,
+            "variance": 0.00009999000000005029,
+            "min": 17,
+            "max": 18
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 21.0938,
+            "median": 21,
+            "p90": 27,
+            "p95": 29,
+            "variance": 24.07300156000059,
+            "min": 2,
+            "max": 43
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 20.8379,
+            "median": 21,
+            "p90": 27,
+            "p95": 28,
+            "variance": 22.47462358999872,
+            "min": 2,
+            "max": 41
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 67.4489,
+            "median": 68,
+            "p90": 86,
+            "p95": 92,
+            "variance": 239.39898878999878,
+            "min": 7,
+            "max": 130
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 21.0938,
+            "median": 21,
+            "p90": 27,
+            "p95": 29,
+            "variance": 24.07300156000059,
+            "min": 2,
+            "max": 43
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 830.07,
+            "median": 900,
+            "p90": 1800,
+            "p95": 1800,
+            "variance": 538396.7951000162,
+            "min": 300,
+            "max": 19400
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 57,
+            "median": 57,
+            "p90": 57,
+            "p95": 57,
+            "variance": 0,
+            "min": 57,
+            "max": 57
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 116.3213,
+            "median": 111,
+            "p90": 162,
+            "p95": 167,
+            "variance": 658.1210663099977,
+            "min": 56,
+            "max": 224
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 10000
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 11568.88,
+            "median": 11000,
+            "p90": 16600,
+            "p95": 18900,
+            "variance": 15655349.545600178,
+            "min": 1200,
+            "max": 41200
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 18,
+            "median": 18,
+            "p90": 18,
+            "p95": 18,
+            "variance": 0,
+            "min": 18,
+            "max": 18
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 21.5216,
+            "median": 21,
+            "p90": 27,
+            "p95": 29,
+            "variance": 22.17633344000463,
+            "min": 2,
+            "max": 42
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 21.2595,
+            "median": 21,
+            "p90": 27,
+            "p95": 29,
+            "variance": 20.668759749997637,
+            "min": 2,
+            "max": 41
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 82.1276,
+            "median": 82,
+            "p90": 104,
+            "p95": 111,
+            "variance": 298.1325182399989,
+            "min": 10,
+            "max": 158
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 21.5216,
+            "median": 21,
+            "p90": 27,
+            "p95": 29,
+            "variance": 22.17633344000463,
+            "min": 2,
+            "max": 42
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 1104.64,
+            "median": 1000,
+            "p90": 2200,
+            "p95": 3000,
+            "variance": 1035370.4703999617,
+            "min": 300,
+            "max": 16300
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 57,
+            "median": 57,
+            "p90": 57,
+            "p95": 57,
+            "variance": 0,
+            "min": 57,
+            "max": 57
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 186.0147,
+            "median": 178,
+            "p90": 257,
+            "p95": 263,
+            "variance": 1544.4086839100137,
+            "min": 103,
+            "max": 342
+          }
+        }
+      },
+      "pairedCompleted": 10000,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 19.6901,
+        "median": 19,
+        "p90": 27,
+        "p95": 28,
+        "variance": 18.9932619900003,
+        "min": 13,
+        "max": 67
+      },
+      "candidateGenerationMs": {
+        "n": 10000,
+        "mean": 27.1979,
+        "median": 26,
+        "p90": 37,
+        "p95": 38,
+        "variance": 34.73953558999829,
+        "min": 18,
+        "max": 73
+      },
+      "pairedScoreDelta": {
+        "n": 10000,
+        "mean": 2314.36,
+        "median": 2100,
+        "p90": 7500,
+        "p95": 9400,
+        "variance": 17218129.790396255,
+        "min": -17100,
+        "max": 37100
+      },
+      "pairedTurnDelta": {
+        "n": 10000,
+        "mean": 0.0001,
+        "median": 0,
+        "p90": 0,
+        "p95": 0,
+        "variance": 0.00009999,
+        "min": 0,
+        "max": 1
+      }
+    },
+    "medium/greedy/paired-seed-common-start": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9999,
+          "no_legal_moves": 1
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 9254.52,
+            "median": 8800,
+            "p90": 13300,
+            "p95": 15000,
+            "variance": 10326173.569598176,
+            "min": 700,
+            "max": 34200
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 17.9999,
+            "median": 18,
+            "p90": 18,
+            "p95": 18,
+            "variance": 0.00009999000000005029,
+            "min": 17,
+            "max": 18
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 21.0938,
+            "median": 21,
+            "p90": 27,
+            "p95": 29,
+            "variance": 24.07300156000059,
+            "min": 2,
+            "max": 43
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 20.8379,
+            "median": 21,
+            "p90": 27,
+            "p95": 28,
+            "variance": 22.47462358999872,
+            "min": 2,
+            "max": 41
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 67.4489,
+            "median": 68,
+            "p90": 86,
+            "p95": 92,
+            "variance": 239.39898878999878,
+            "min": 7,
+            "max": 130
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 21.0938,
+            "median": 21,
+            "p90": 27,
+            "p95": 29,
+            "variance": 24.07300156000059,
+            "min": 2,
+            "max": 43
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 830.07,
+            "median": 900,
+            "p90": 1800,
+            "p95": 1800,
+            "variance": 538396.7951000162,
+            "min": 300,
+            "max": 19400
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 57,
+            "median": 57,
+            "p90": 57,
+            "p95": 57,
+            "variance": 0,
+            "min": 57,
+            "max": 57
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 116.3213,
+            "median": 111,
+            "p90": 162,
+            "p95": 167,
+            "variance": 658.1210663099977,
+            "min": 56,
+            "max": 224
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 8849,
+          "excluded_initial_geometry": 1151
+        },
+        "terminal": {
+          "move_limit_reached": 8849
+        },
+        "distributions": {
+          "score": {
+            "n": 8849,
+            "mean": 11554.537235845859,
+            "median": 10900,
+            "p90": 16600,
+            "p95": 18900,
+            "variance": 15922144.912417375,
+            "min": 1200,
+            "max": 41200
+          },
+          "turns": {
+            "n": 8849,
+            "mean": 18,
+            "median": 18,
+            "p90": 18,
+            "p95": 18,
+            "variance": 0,
+            "min": 18,
+            "max": 18
+          },
+          "groups": {
+            "n": 8849,
+            "mean": 21.528986326138547,
+            "median": 21,
+            "p90": 28,
+            "p95": 29,
+            "variance": 22.237633066713396,
+            "min": 2,
+            "max": 42
+          },
+          "waves": {
+            "n": 8849,
+            "mean": 21.267261837495763,
+            "median": 21,
+            "p90": 27,
+            "p95": 29,
+            "variance": 20.662778365274935,
+            "min": 2,
+            "max": 41
+          },
+          "cleared": {
+            "n": 8849,
+            "mean": 82.04633291897389,
+            "median": 82,
+            "p90": 104,
+            "p95": 111,
+            "variance": 299.18510605754886,
+            "min": 10,
+            "max": 158
+          },
+          "rows": {
+            "n": 8849,
+            "mean": 21.528986326138547,
+            "median": 21,
+            "p90": 28,
+            "p95": 29,
+            "variance": 22.237633066713396,
+            "min": 2,
+            "max": 42
+          },
+          "firstScore": {
+            "n": 8849,
+            "mean": 1083.9529890383094,
+            "median": 900,
+            "p90": 2200,
+            "p95": 2900,
+            "variance": 1006376.0113508046,
+            "min": 300,
+            "max": 13000
+          },
+          "initialLegal": {
+            "n": 8849,
+            "mean": 57,
+            "median": 57,
+            "p90": 57,
+            "p95": 57,
+            "variance": 0,
+            "min": 57,
+            "max": 57
+          },
+          "runtimeMs": {
+            "n": 8849,
+            "mean": 186.49813538252909,
+            "median": 178,
+            "p90": 258,
+            "p95": 265,
+            "variance": 1545.621450924816,
+            "min": 103,
+            "max": 302
+          }
+        }
+      },
+      "pairedCompleted": 8849,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 19.6901,
+        "median": 19,
+        "p90": 27,
+        "p95": 28,
+        "variance": 18.9932619900003,
+        "min": 13,
+        "max": 67
+      },
+      "candidateGenerationMs": null,
+      "pairedScoreDelta": {
+        "n": 8849,
+        "mean": 2316.0244095378007,
+        "median": 2100,
+        "p90": 7200,
+        "p95": 9200,
+        "variance": 16561519.690216681,
+        "min": -17100,
+        "max": 37100
+      },
+      "pairedTurnDelta": {
+        "n": 8849,
+        "mean": 0,
+        "median": 0,
+        "p90": 0,
+        "p95": 0,
+        "variance": 0,
+        "min": 0,
+        "max": 0
+      }
+    },
+    "hard/random/paired-seed-full-generator": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9411,
+          "no_legal_moves": 589
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 1082.97,
+            "median": 900,
+            "p90": 2100,
+            "p95": 2600,
+            "variance": 665830.9790999579,
+            "min": 0,
+            "max": 9400
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 14.9395,
+            "median": 15,
+            "p90": 15,
+            "p95": 15,
+            "variance": 0.060039750000049956,
+            "min": 13,
+            "max": 15
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 2.7353,
+            "median": 3,
+            "p90": 5,
+            "p95": 6,
+            "variance": 2.4826339100002426,
+            "min": 0,
+            "max": 11
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 2.716,
+            "median": 3,
+            "p90": 5,
+            "p95": 5,
+            "variance": 2.401944000000104,
+            "min": 0,
+            "max": 11
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 8.6267,
+            "median": 9,
+            "p90": 15,
+            "p95": 18,
+            "variance": 23.999547109999913,
+            "min": 0,
+            "max": 34
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 2.7353,
+            "median": 3,
+            "p90": 5,
+            "p95": 6,
+            "variance": 2.4826339100002426,
+            "min": 0,
+            "max": 11
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 47.57,
+            "median": 0,
+            "p90": 300,
+            "p95": 300,
+            "variance": 25522.0950999999,
+            "min": 0,
+            "max": 3000
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 42,
+            "median": 42,
+            "p90": 42,
+            "p95": 42,
+            "variance": 0,
+            "min": 42,
+            "max": 42
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 33.6686,
+            "median": 34,
+            "p90": 45,
+            "p95": 48,
+            "variance": 72.31517403999926,
+            "min": 14,
+            "max": 86
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9723,
+          "no_legal_moves": 277
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 1544.83,
+            "median": 1300,
+            "p90": 2900,
+            "p95": 3700,
+            "variance": 1234627.2710999742,
+            "min": 0,
+            "max": 12100
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 14.9723,
+            "median": 15,
+            "p90": 15,
+            "p95": 15,
+            "variance": 0.02693270999999903,
+            "min": 14,
+            "max": 15
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 3.1502,
+            "median": 3,
+            "p90": 5,
+            "p95": 6,
+            "variance": 2.726039960000661,
+            "min": 0,
+            "max": 12
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 3.1228,
+            "median": 3,
+            "p90": 5,
+            "p95": 6,
+            "variance": 2.6261201600002813,
+            "min": 0,
+            "max": 12
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 11.7794,
+            "median": 11,
+            "p90": 20,
+            "p95": 23,
+            "variance": 36.45133563999639,
+            "min": 0,
+            "max": 44
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 3.1502,
+            "median": 3,
+            "p90": 5,
+            "p95": 6,
+            "variance": 2.726039960000661,
+            "min": 0,
+            "max": 12
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 69.91,
+            "median": 0,
+            "p90": 400,
+            "p95": 400,
+            "variance": 41279.591900000756,
+            "min": 0,
+            "max": 3300
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 42,
+            "median": 42,
+            "p90": 42,
+            "p95": 42,
+            "variance": 0,
+            "min": 42,
+            "max": 42
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 53.504,
+            "median": 53,
+            "p90": 72,
+            "p95": 76,
+            "variance": 186.1353840000012,
+            "min": 22,
+            "max": 129
+          }
+        }
+      },
+      "pairedCompleted": 10000,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 12.7068,
+        "median": 13,
+        "p90": 16,
+        "p95": 17,
+        "variance": 8.606233760000809,
+        "min": 7,
+        "max": 47
+      },
+      "candidateGenerationMs": {
+        "n": 10000,
+        "mean": 17.4777,
+        "median": 17,
+        "p90": 22,
+        "p95": 22,
+        "variance": 15.296702710001329,
+        "min": 10,
+        "max": 44
+      },
+      "pairedScoreDelta": {
+        "n": 10000,
+        "mean": 461.86,
+        "median": 300,
+        "p90": 2000,
+        "p95": 2600,
+        "variance": 1583603.340400142,
+        "min": -9000,
+        "max": 10900
+      },
+      "pairedTurnDelta": {
+        "n": 10000,
+        "mean": 0.0328,
+        "median": 0,
+        "p90": 0,
+        "p95": 1,
+        "variance": 0.07952415999999758,
+        "min": -1,
+        "max": 2
+      }
+    },
+    "hard/random/paired-seed-common-start": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9411,
+          "no_legal_moves": 589
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 1082.97,
+            "median": 900,
+            "p90": 2100,
+            "p95": 2600,
+            "variance": 665830.9790999579,
+            "min": 0,
+            "max": 9400
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 14.9395,
+            "median": 15,
+            "p90": 15,
+            "p95": 15,
+            "variance": 0.060039750000049956,
+            "min": 13,
+            "max": 15
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 2.7353,
+            "median": 3,
+            "p90": 5,
+            "p95": 6,
+            "variance": 2.4826339100002426,
+            "min": 0,
+            "max": 11
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 2.716,
+            "median": 3,
+            "p90": 5,
+            "p95": 5,
+            "variance": 2.401944000000104,
+            "min": 0,
+            "max": 11
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 8.6267,
+            "median": 9,
+            "p90": 15,
+            "p95": 18,
+            "variance": 23.999547109999913,
+            "min": 0,
+            "max": 34
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 2.7353,
+            "median": 3,
+            "p90": 5,
+            "p95": 6,
+            "variance": 2.4826339100002426,
+            "min": 0,
+            "max": 11
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 47.57,
+            "median": 0,
+            "p90": 300,
+            "p95": 300,
+            "variance": 25522.0950999999,
+            "min": 0,
+            "max": 3000
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 42,
+            "median": 42,
+            "p90": 42,
+            "p95": 42,
+            "variance": 0,
+            "min": 42,
+            "max": 42
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 33.6686,
+            "median": 34,
+            "p90": 45,
+            "p95": 48,
+            "variance": 72.31517403999926,
+            "min": 14,
+            "max": 86
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 9272,
+          "excluded_initial_geometry": 728
+        },
+        "terminal": {
+          "move_limit_reached": 8986,
+          "no_legal_moves": 286
+        },
+        "distributions": {
+          "score": {
+            "n": 9272,
+            "mean": 1540.0452976704055,
+            "median": 1300,
+            "p90": 2900,
+            "p95": 3700,
+            "variance": 1235213.6735304503,
+            "min": 0,
+            "max": 11600
+          },
+          "turns": {
+            "n": 9272,
+            "mean": 14.968938740293357,
+            "median": 15,
+            "p90": 15,
+            "p95": 15,
+            "variance": 0.030527864236868055,
+            "min": 13,
+            "max": 15
+          },
+          "groups": {
+            "n": 9272,
+            "mean": 3.1494823123382227,
+            "median": 3,
+            "p90": 5,
+            "p95": 6,
+            "variance": 2.7099673765204493,
+            "min": 0,
+            "max": 12
+          },
+          "waves": {
+            "n": 9272,
+            "mean": 3.120685936151855,
+            "median": 3,
+            "p90": 5,
+            "p95": 6,
+            "variance": 2.6095720920458936,
+            "min": 0,
+            "max": 12
+          },
+          "cleared": {
+            "n": 9272,
+            "mean": 11.712467644521139,
+            "median": 11,
+            "p90": 20,
+            "p95": 22,
+            "variance": 36.0650818313515,
+            "min": 0,
+            "max": 47
+          },
+          "rows": {
+            "n": 9272,
+            "mean": 3.1494823123382227,
+            "median": 3,
+            "p90": 5,
+            "p95": 6,
+            "variance": 2.7099673765204493,
+            "min": 0,
+            "max": 12
+          },
+          "firstScore": {
+            "n": 9272,
+            "mean": 64.08541846419327,
+            "median": 0,
+            "p90": 300,
+            "p95": 400,
+            "variance": 39695.906422408865,
+            "min": 0,
+            "max": 3300
+          },
+          "initialLegal": {
+            "n": 9272,
+            "mean": 42,
+            "median": 42,
+            "p90": 42,
+            "p95": 42,
+            "variance": 0,
+            "min": 42,
+            "max": 42
+          },
+          "runtimeMs": {
+            "n": 9272,
+            "mean": 53.63060828300259,
+            "median": 53,
+            "p90": 73,
+            "p95": 76,
+            "variance": 188.5338474298158,
+            "min": 22,
+            "max": 104
+          }
+        }
+      },
+      "pairedCompleted": 9272,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 12.7068,
+        "median": 13,
+        "p90": 16,
+        "p95": 17,
+        "variance": 8.606233760000809,
+        "min": 7,
+        "max": 47
+      },
+      "candidateGenerationMs": null,
+      "pairedScoreDelta": {
+        "n": 9272,
+        "mean": 460.4939603106126,
+        "median": 300,
+        "p90": 1900,
+        "p95": 2500,
+        "variance": 1437517.1416804849,
+        "min": -9000,
+        "max": 11300
+      },
+      "pairedTurnDelta": {
+        "n": 9272,
+        "mean": 0.030737704918032786,
+        "median": 0,
+        "p90": 0,
+        "p95": 0,
+        "variance": 0.07401205285790181,
+        "min": -2,
+        "max": 2
+      }
+    },
+    "hard/greedy/paired-seed-full-generator": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9989,
+          "no_legal_moves": 11
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 4275.89,
+            "median": 4200,
+            "p90": 6200,
+            "p95": 6900,
+            "variance": 2328297.70790065,
+            "min": 300,
+            "max": 14400
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 14.9986,
+            "median": 15,
+            "p90": 15,
+            "p95": 15,
+            "variance": 0.0019980399999987466,
+            "min": 13,
+            "max": 15
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 11.639,
+            "median": 12,
+            "p90": 16,
+            "p95": 17,
+            "variance": 11.865078999999268,
+            "min": 1,
+            "max": 22
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 11.6013,
+            "median": 12,
+            "p90": 16,
+            "p95": 17,
+            "variance": 11.713738309999751,
+            "min": 1,
+            "max": 22
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 36.6576,
+            "median": 37,
+            "p90": 50,
+            "p95": 54,
+            "variance": 116.18556224000794,
+            "min": 3,
+            "max": 71
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 11.639,
+            "median": 12,
+            "p90": 16,
+            "p95": 17,
+            "variance": 11.865078999999268,
+            "min": 1,
+            "max": 22
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 505.31,
+            "median": 300,
+            "p90": 900,
+            "p95": 1000,
+            "variance": 122626.80389999687,
+            "min": 300,
+            "max": 4600
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 42,
+            "median": 42,
+            "p90": 42,
+            "p95": 42,
+            "variance": 0,
+            "min": 42,
+            "max": 42
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 60.5723,
+            "median": 60,
+            "p90": 79,
+            "p95": 81,
+            "variance": 188.20817270998205,
+            "min": 25,
+            "max": 113
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 10000
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 4995.89,
+            "median": 4900,
+            "p90": 7100,
+            "p95": 7700,
+            "variance": 2517832.1078996267,
+            "min": 400,
+            "max": 14400
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 15,
+            "median": 15,
+            "p90": 15,
+            "p95": 15,
+            "variance": 0,
+            "min": 15,
+            "max": 15
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 11.5114,
+            "median": 12,
+            "p90": 15,
+            "p95": 16,
+            "variance": 9.249070039999644,
+            "min": 1,
+            "max": 23
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 11.4826,
+            "median": 12,
+            "p90": 15,
+            "p95": 16,
+            "variance": 9.144697239999758,
+            "min": 1,
+            "max": 22
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 42.7963,
+            "median": 43,
+            "p90": 56,
+            "p95": 60,
+            "variance": 117.41360631000178,
+            "min": 4,
+            "max": 83
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 11.5114,
+            "median": 12,
+            "p90": 15,
+            "p95": 16,
+            "variance": 9.249070039999644,
+            "min": 1,
+            "max": 23
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 625.92,
+            "median": 400,
+            "p90": 1100,
+            "p95": 1200,
+            "variance": 174256.1536000088,
+            "min": 300,
+            "max": 5400
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 42,
+            "median": 42,
+            "p90": 42,
+            "p95": 42,
+            "variance": 0,
+            "min": 42,
+            "max": 42
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 95.3598,
+            "median": 94,
+            "p90": 123,
+            "p95": 126,
+            "variance": 443.11574396001316,
+            "min": 44,
+            "max": 174
+          }
+        }
+      },
+      "pairedCompleted": 10000,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 12.7068,
+        "median": 13,
+        "p90": 16,
+        "p95": 17,
+        "variance": 8.606233760000809,
+        "min": 7,
+        "max": 47
+      },
+      "candidateGenerationMs": {
+        "n": 10000,
+        "mean": 17.4777,
+        "median": 17,
+        "p90": 22,
+        "p95": 22,
+        "variance": 15.296702710001329,
+        "min": 10,
+        "max": 44
+      },
+      "pairedScoreDelta": {
+        "n": 10000,
+        "mean": 720,
+        "median": 700,
+        "p90": 3100,
+        "p95": 3900,
+        "variance": 3460072,
+        "min": -8000,
+        "max": 10200
+      },
+      "pairedTurnDelta": {
+        "n": 10000,
+        "mean": 0.0014,
+        "median": 0,
+        "p90": 0,
+        "p95": 0,
+        "variance": 0.00199804,
+        "min": 0,
+        "max": 2
+      }
+    },
+    "hard/greedy/paired-seed-common-start": {
+      "rows": 10000,
+      "old": {
+        "status": {
+          "completed": 10000
+        },
+        "terminal": {
+          "move_limit_reached": 9989,
+          "no_legal_moves": 11
+        },
+        "distributions": {
+          "score": {
+            "n": 10000,
+            "mean": 4275.89,
+            "median": 4200,
+            "p90": 6200,
+            "p95": 6900,
+            "variance": 2328297.70790065,
+            "min": 300,
+            "max": 14400
+          },
+          "turns": {
+            "n": 10000,
+            "mean": 14.9986,
+            "median": 15,
+            "p90": 15,
+            "p95": 15,
+            "variance": 0.0019980399999987466,
+            "min": 13,
+            "max": 15
+          },
+          "groups": {
+            "n": 10000,
+            "mean": 11.639,
+            "median": 12,
+            "p90": 16,
+            "p95": 17,
+            "variance": 11.865078999999268,
+            "min": 1,
+            "max": 22
+          },
+          "waves": {
+            "n": 10000,
+            "mean": 11.6013,
+            "median": 12,
+            "p90": 16,
+            "p95": 17,
+            "variance": 11.713738309999751,
+            "min": 1,
+            "max": 22
+          },
+          "cleared": {
+            "n": 10000,
+            "mean": 36.6576,
+            "median": 37,
+            "p90": 50,
+            "p95": 54,
+            "variance": 116.18556224000794,
+            "min": 3,
+            "max": 71
+          },
+          "rows": {
+            "n": 10000,
+            "mean": 11.639,
+            "median": 12,
+            "p90": 16,
+            "p95": 17,
+            "variance": 11.865078999999268,
+            "min": 1,
+            "max": 22
+          },
+          "firstScore": {
+            "n": 10000,
+            "mean": 505.31,
+            "median": 300,
+            "p90": 900,
+            "p95": 1000,
+            "variance": 122626.80389999687,
+            "min": 300,
+            "max": 4600
+          },
+          "initialLegal": {
+            "n": 10000,
+            "mean": 42,
+            "median": 42,
+            "p90": 42,
+            "p95": 42,
+            "variance": 0,
+            "min": 42,
+            "max": 42
+          },
+          "runtimeMs": {
+            "n": 10000,
+            "mean": 60.5723,
+            "median": 60,
+            "p90": 79,
+            "p95": 81,
+            "variance": 188.20817270998205,
+            "min": 25,
+            "max": 113
+          }
+        }
+      },
+      "candidate": {
+        "status": {
+          "completed": 9272,
+          "excluded_initial_geometry": 728
+        },
+        "terminal": {
+          "move_limit_reached": 9271,
+          "no_legal_moves": 1
+        },
+        "distributions": {
+          "score": {
+            "n": 9272,
+            "mean": 5006.686798964624,
+            "median": 4900,
+            "p90": 7000,
+            "p95": 7800,
+            "variance": 2500902.223734246,
+            "min": 300,
+            "max": 14400
+          },
+          "turns": {
+            "n": 9272,
+            "mean": 14.999784296807594,
+            "median": 15,
+            "p90": 15,
+            "p95": 15,
+            "variance": 0.000431359856947403,
+            "min": 13,
+            "max": 15
+          },
+          "groups": {
+            "n": 9272,
+            "mean": 11.55565142364107,
+            "median": 12,
+            "p90": 15,
+            "p95": 16,
+            "variance": 9.112735533369253,
+            "min": 1,
+            "max": 23
+          },
+          "waves": {
+            "n": 9272,
+            "mean": 11.525452976704056,
+            "median": 12,
+            "p90": 15,
+            "p95": 16,
+            "variance": 9.017039807754179,
+            "min": 1,
+            "max": 22
+          },
+          "cleared": {
+            "n": 9272,
+            "mean": 42.84372303710095,
+            "median": 43,
+            "p90": 56,
+            "p95": 60,
+            "variance": 115.48733333485255,
+            "min": 3,
+            "max": 83
+          },
+          "rows": {
+            "n": 9272,
+            "mean": 11.55565142364107,
+            "median": 12,
+            "p90": 15,
+            "p95": 16,
+            "variance": 9.112735533369253,
+            "min": 1,
+            "max": 23
+          },
+          "firstScore": {
+            "n": 9272,
+            "mean": 613.3520276100086,
+            "median": 400,
+            "p90": 1100,
+            "p95": 1200,
+            "variance": 172457.61636991447,
+            "min": 300,
+            "max": 5400
+          },
+          "initialLegal": {
+            "n": 9272,
+            "mean": 42,
+            "median": 42,
+            "p90": 42,
+            "p95": 42,
+            "variance": 0,
+            "min": 42,
+            "max": 42
+          },
+          "runtimeMs": {
+            "n": 9272,
+            "mean": 95.7201251078516,
+            "median": 95,
+            "p90": 123,
+            "p95": 126,
+            "variance": 448.4521920464959,
+            "min": 44,
+            "max": 228
+          }
+        }
+      },
+      "pairedCompleted": 9272,
+      "legacyGenerationMs": {
+        "n": 10000,
+        "mean": 12.7068,
+        "median": 13,
+        "p90": 16,
+        "p95": 17,
+        "variance": 8.606233760000809,
+        "min": 7,
+        "max": 47
+      },
+      "candidateGenerationMs": null,
+      "pairedScoreDelta": {
+        "n": 9272,
+        "mean": 729.702329594478,
+        "median": 700,
+        "p90": 2900,
+        "p95": 3700,
+        "variance": 3205502.586111922,
+        "min": -7500,
+        "max": 10200
+      },
+      "pairedTurnDelta": {
+        "n": 9272,
+        "mean": 0.0008628127696289905,
+        "median": 0,
+        "p90": 0,
+        "p95": 0,
+        "variance": 0.00194058428578997,
+        "min": -2,
+        "max": 2
+      }
+    }
+  }
+}
