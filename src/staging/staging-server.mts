@@ -21,6 +21,7 @@ import {
 import { PinnedRs256JwtVerifier } from '../tournament/auth/pinned-jwt-verifier.mts';
 import { PostgresVerifiedIdentitySessionStore } from '../tournament/auth/postgres-verified-sessions.mts';
 import { createStagingTournamentHandler } from './staging-tournament.mts';
+import { createWomboReplayHandler } from '../wombo/wombo-replay.mts';
 import { writerDenialDiagnostic } from '../tournament/auth/tournament-http.mts';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
@@ -139,6 +140,7 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
     let providerHandler: ReturnType<typeof createProviderAuthHttpHandler> | undefined;
     let tournamentHandler: ((req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>) | undefined;
     let sessionHandler: ((req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>) | undefined;
+    let womboHandler: ((req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void>) | undefined;
     if (config.guestAuthEnabled) {
       // Fail closed if the migration has not been explicitly applied.
       for (const table of ['pzd_guest_accounts', 'pzd_guest_families', 'pzd_guest_refresh']) {
@@ -171,6 +173,18 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
         keys: [{ keyId: config.keyId!, rsaPublicKeyPem: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString() }],
         maxTokenAgeSeconds: 900, allowStagingGuestClaims: true,
       });
+      const replayWombo = createWomboReplayHandler({ pool });
+      womboHandler = async (req, res) => {
+        let identity;
+        try { identity = verifier.verifyAuthorizationHeader(req.headers.authorization); }
+        catch { res.writeHead(401); res.end(JSON.stringify({ error: 'UNAUTHENTICATED' })); return; }
+        const accountType = identity.accountType;
+        if (!accountType ||
+            !(await authorizeExactFamily(identity.subject, identity.familyId, accountType))) {
+          res.writeHead(401); res.end(JSON.stringify({ error: 'UNAUTHENTICATED' })); return;
+        }
+        await replayWombo(req, res, identity.subject);
+      };
       const authorizeExactFamily = async (
         playerId: string,
         familyId: string | undefined,
@@ -367,6 +381,18 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
           if (!res.headersSent) {
             res.writeHead(503);
             res.end(JSON.stringify({ error: 'AUTH_UNAVAILABLE' }));
+          }
+        });
+        return;
+      }
+      if (womboHandler && req.url?.split('?', 1)[0] === '/v1/wombo/replay') {
+        const handler = womboHandler;
+        void handler(req, res).catch(() => {
+          if (!res.headersSent) {
+            res.writeHead(503);
+            res.end(JSON.stringify({ error: 'WOMBO_UNAVAILABLE' }));
+          } else {
+            res.destroy();
           }
         });
         return;

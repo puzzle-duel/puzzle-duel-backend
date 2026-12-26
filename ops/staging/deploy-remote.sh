@@ -210,4 +210,21 @@ external_league_status="$(curl --silent --show-error --max-time 15 \
 if [[ "$external_league_status" != "401" ]]; then
   rollback_release 14 "league standings external TLS ingress probe failed: expected 401 got ${external_league_status:-none} via ${public_origin}"
 fi
+# PZD-79 Wombo replay readiness probe (begin)
+# No credentials or player mutation: verify the route reaches auth, not XP/schema readiness.
+wombo_replay_internal_status="$(curl --silent --show-error --max-time 5 \
+  -o /dev/null -w '%{http_code}' \
+  -X POST 'http://127.0.0.1:8787/v1/wombo/replay' \
+  -H 'content-type: application/json' -d '{}' || true)"
+if [[ "$wombo_replay_internal_status" != "401" ]]; then
+  rollback_release 15 "Wombo replay internal route probe failed: expected 401 got ${wombo_replay_internal_status:-none}"
+fi
+wombo_replay_external_status="$(curl --silent --show-error --max-time 15 \
+  -o /dev/null -w '%{http_code}' \
+  -X POST "${public_origin%/}/v1/wombo/replay" \
+  -H 'content-type: application/json' -d '{}' || true)"
+if [[ "$wombo_replay_external_status" != "401" ]]; then
+  rollback_release 16 "Wombo replay external TLS ingress probe failed: expected 401 got ${wombo_replay_external_status:-none} (operator must verify exact live staging Caddy route)"
+fi
+# PZD-79 Wombo replay readiness probe (end)
 echo "PZD staging deployment healthy: $sha"
