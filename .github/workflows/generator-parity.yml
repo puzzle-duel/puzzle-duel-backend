@@ -66,3 +66,5 @@ jobs:
       - name: PZD-79 Wombo replay and 17-profile Dart fixture parity
         working-directory: backend
         run: node --experimental-strip-types --test 'test/engine/wombo/*.test.mts'
+      - name: PZD-79 final pattern-first geometry exhaustive parity digest
+        run: node --experimental-strip-types --test 'test/engine/shared/geometric-match*.test.mts'
