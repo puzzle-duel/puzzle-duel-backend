@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { reduceExperimentRows } from './pzd79-ranked-calibration-rows.mts';
 import { generateMedianGeometricExperimentCore } from '../src/engine/dynamic-fun/director.mts';
 // Offline statistics only. Uses actual Celestial ranked execution, not mocks.
 // Candidate states are not accepted by legacy server/manifest serialization.
@@ -83,25 +84,25 @@ function play(engine: Engine, initial: CelestialRankedState | null, seed: number
 
 const densityTrim = integerArg('density-trim', 0);
 const rowMin = process.argv.includes('--min-row');
+const rowReductionBps = integerArg('row-reduction-bps', rowMin ? 10000 : 0);
+if (rowReductionBps > 10000 || (rowMin && rowReductionBps !== 10000)) throw new Error('row-reduction-bps');
 const difficulty = (process.argv.find(a => a.startsWith('--difficulty='))?.split('=')[1] ?? 'easy') as CelestialDifficulty;
 if (!difficultyList.includes(difficulty)) throw new Error('difficulty');
 const offset = integerArg('offset', 0);
 const baselineFile = process.argv.find(a => a.startsWith('--baseline-file='))?.slice('--baseline-file='.length);
 if (!baselineFile) throw new Error('required --baseline-file=<archived paired JSONL>');
-if (offset + integerArg('count', 24) > 0x100000000) throw new Error('seed range');
+const count = integerArg('count', 24);
+if (count === 0 || offset + count > 0x100000000) throw new Error('seed range');
 const balance = CELESTIAL_RANKED_BALANCE[difficulty];
-const oldRows = new Map(readFileSync(baselineFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  .filter(r => r.cohort === 'paired-seed-full-generator' && r.difficulty === difficulty).map(r => [r.seed + '/' + r.bot, r]));
-for (let seed = offset; seed < offset + integerArg('count', 24); seed++) {
+if (balance.occupiedCount - densityTrim < 3) throw new Error('density-trim');
+const archiveRows = readFileSync(baselineFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  .filter(r => r.cohort === 'paired-seed-full-generator' && r.difficulty === difficulty);
+const oldRows = new Map(archiveRows.map(r => [r.seed + '/' + r.bot, r]));
+if (oldRows.size !== archiveRows.length) throw new Error('duplicate paired archive rows');
+for (let seed = offset; seed < offset + count; seed++) {
   const source = generatePrivateCelestialRowPlan(syntheticKey, `pzd79-offline-${seed}-${difficulty}`, 1, balance.boardSize, balance.moveLimit);
   const oldDigest = privateCelestialPlanDigest(source);
-  const plan = rowMin ? Object.freeze({ ...source, rows: Object.freeze(source.rows.map((row, i) => {
-    const occupied = row.flatMap((p, c) => p ? [c] : []);
-    if (occupied.length === balance.boardSize - 2) return row;
-    const r = new Pcg32(); r.seed32((seed ^ Math.imul(i + 1, 0x9e3779b9)) >>> 0);
-    const removed = occupied[r.randBound(occupied.length)];
-    return Object.freeze(row.map((p, c) => c === removed ? null : p));
-  })) }) : source;
+  const plan = reduceExperimentRows(source, seed, rowReductionBps);
   const digest = privateCelestialPlanDigest(plan);
   const candidate = bindGeometricRankedExperiment(plan, digest, difficulty);
   const generated = generateMedianGeometricExperimentCore({ ...balance, occupiedCount: balance.occupiedCount - densityTrim }, seed);
@@ -110,6 +111,6 @@ for (let seed = offset; seed < offset + integerArg('count', 24); seed++) {
     const row = oldRows.get(seed + '/' + bot);
     if (!row || row.digest !== oldDigest) throw new Error('paired seed mismatch');
     const game = play(candidate, initial, seed, bot, true);
-    console.log(JSON.stringify({ seed, difficulty, bot, old: row.old, baseline: row.candidate, candidate: game, rowMin, densityTrim, samePlan: oldDigest === digest }));
+    console.log(JSON.stringify({ seed, difficulty, bot, old: row.old, baseline: row.candidate, candidate: game, rowMin: rowReductionBps === 10000, rowReductionBps, densityTrim, samePlan: oldDigest === digest }));
   }
 }

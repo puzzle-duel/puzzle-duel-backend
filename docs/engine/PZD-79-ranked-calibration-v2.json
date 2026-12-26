@@ -1,0 +1,2032 @@
+{
+  "schema": "pzd79.ranked-calibration.v2",
+  "parent": "e6ccd87c7a3b0e6d45c2fc7816703ac8d5d24992",
+  "archiveRun": 51968089529,
+  "archiveArtifacts": [
+    {
+      "name": "pzd79-pairs-hard-1000",
+      "id": 17921566258,
+      "digest": "sha256:9612e81a09855148d729b003974656610473cf93523432fc6019c50f04fa8d42"
+    },
+    {
+      "name": "pzd79-pairs-easy-1000",
+      "id": 17920453445,
+      "digest": "sha256:e448ab18c8bff5805dfee64ef051c2801b199cef358c01f10dc1252e27885c26"
+    },
+    {
+      "name": "pzd79-pairs-medium-1000",
+      "id": 17919818909,
+      "digest": "sha256:bafd4fee06c6296a48beeac699dd83dc3bd1c5d3816be5dbc8351a72bff14cfe"
+    }
+  ],
+  "screening": {
+    "offset": 1100,
+    "count": 48,
+    "profiles": {
+      "easy": [
+        {
+          "file": "screen-easy-2-5000.jsonl",
+          "sha256": "91e7534b09b33f4cce5bfd84e4ff66cf4a6fcfc267a13d2fc6fcd541cdfa8dc7",
+          "difficulty": "easy",
+          "profile": {
+            "densityTrim": 2,
+            "rowReductionBps": 5000
+          },
+          "offset": 1100,
+          "count": 48,
+          "unsafe": 0,
+          "objective": 0.4729139152705169,
+          "summary": {
+            "old": {
+              "random": {
+                "score": {
+                  "mean": 3389.5833333333335,
+                  "median": 2500,
+                  "p90": 7800,
+                  "p95": 9100,
+                  "variance": 6316349.826388889,
+                  "min": 0,
+                  "max": 9900
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 5.729166666666667,
+                "meanRows": 5.875,
+                "meanInitialLegal": 69
+              },
+              "greedy": {
+                "score": {
+                  "mean": 20545.833333333332,
+                  "median": 18900,
+                  "p90": 30100,
+                  "p95": 35500,
+                  "variance": 54581649.30555555,
+                  "min": 8000,
+                  "max": 45000
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 34.291666666666664,
+                "meanRows": 35.5,
+                "meanInitialLegal": 69
+              },
+              "skillWins": 48,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 17156.25,
+                "median": 16050,
+                "p90": 27100,
+                "p95": 33700,
+                "variance": 54024960.9375,
+                "min": 3200,
+                "max": 39000
+              }
+            },
+            "baseline": {
+              "random": {
+                "score": {
+                  "mean": 5429.166666666667,
+                  "median": 3900,
+                  "p90": 12700,
+                  "p95": 14100,
+                  "variance": 18633315.972222224,
+                  "min": 600,
+                  "max": 20200
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 6.729166666666667,
+                "meanRows": 7.104166666666667,
+                "meanInitialLegal": 69
+              },
+              "greedy": {
+                "score": {
+                  "mean": 27750,
+                  "median": 27600,
+                  "p90": 37800,
+                  "p95": 41300,
+                  "variance": 51130833.333333336,
+                  "min": 12800,
+                  "max": 43000
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 37.104166666666664,
+                "meanRows": 38.708333333333336,
+                "meanInitialLegal": 69
+              },
+              "skillWins": 48,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 22320.833333333332,
+                "median": 21500,
+                "p90": 31100,
+                "p95": 35900,
+                "variance": 52483315.972222224,
+                "min": 1400,
+                "max": 38700
+              }
+            },
+            "candidate": {
+              "random": {
+                "score": {
+                  "mean": 4327.083333333333,
+                  "median": 3100,
+                  "p90": 8000,
+                  "p95": 12000,
+                  "variance": 14168224.826388888,
+                  "min": 0,
+                  "max": 21600
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 5.583333333333333,
+                "meanRows": 5.958333333333333,
+                "meanInitialLegal": 75
+              },
+              "greedy": {
+                "score": {
+                  "mean": 19741.666666666668,
+                  "median": 18750,
+                  "p90": 30800,
+                  "p95": 32300,
+                  "variance": 40794097.222222224,
+                  "min": 7300,
+                  "max": 35500
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 31,
+                "meanRows": 31.604166666666668,
+                "meanInitialLegal": 75
+              },
+              "skillWins": 48,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 15414.583333333334,
+                "median": 14200,
+                "p90": 25800,
+                "p95": 30900,
+                "variance": 54177912.32638889,
+                "min": 1600,
+                "max": 35100
+              }
+            }
+          }
+        },
+        {
+          "file": "screen-easy-1-7500.jsonl",
+          "sha256": "968992cc21672992caad6784699e3086918a31d57daf3a5c90a0f48a5e308a51",
+          "difficulty": "easy",
+          "profile": {
+            "densityTrim": 1,
+            "rowReductionBps": 7500
+          },
+          "offset": 1100,
+          "count": 48,
+          "unsafe": 0,
+          "objective": 0.8569355754129793,
+          "summary": {
+            "old": {
+              "random": {
+                "score": {
+                  "mean": 3389.5833333333335,
+                  "median": 2500,
+                  "p90": 7800,
+                  "p95": 9100,
+                  "variance": 6316349.826388889,
+                  "min": 0,
+                  "max": 9900
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 5.729166666666667,
+                "meanRows": 5.875,
+                "meanInitialLegal": 69
+              },
+              "greedy": {
+                "score": {
+                  "mean": 20545.833333333332,
+                  "median": 18900,
+                  "p90": 30100,
+                  "p95": 35500,
+                  "variance": 54581649.30555555,
+                  "min": 8000,
+                  "max": 45000
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 34.291666666666664,
+                "meanRows": 35.5,
+                "meanInitialLegal": 69
+              },
+              "skillWins": 48,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 17156.25,
+                "median": 16050,
+                "p90": 27100,
+                "p95": 33700,
+                "variance": 54024960.9375,
+                "min": 3200,
+                "max": 39000
+              }
+            },
+            "baseline": {
+              "random": {
+                "score": {
+                  "mean": 5429.166666666667,
+                  "median": 3900,
+                  "p90": 12700,
+                  "p95": 14100,
+                  "variance": 18633315.972222224,
+                  "min": 600,
+                  "max": 20200
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 6.729166666666667,
+                "meanRows": 7.104166666666667,
+                "meanInitialLegal": 69
+              },
+              "greedy": {
+                "score": {
+                  "mean": 27750,
+                  "median": 27600,
+                  "p90": 37800,
+                  "p95": 41300,
+                  "variance": 51130833.333333336,
+                  "min": 12800,
+                  "max": 43000
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 37.104166666666664,
+                "meanRows": 38.708333333333336,
+                "meanInitialLegal": 69
+              },
+              "skillWins": 48,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 22320.833333333332,
+                "median": 21500,
+                "p90": 31100,
+                "p95": 35900,
+                "variance": 52483315.972222224,
+                "min": 1400,
+                "max": 38700
+              }
+            },
+            "candidate": {
+              "random": {
+                "score": {
+                  "mean": 4547.916666666667,
+                  "median": 3150,
+                  "p90": 7000,
+                  "p95": 9600,
+                  "variance": 45849578.99305555,
+                  "min": 0,
+                  "max": 48300
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 5.8125,
+                "meanRows": 6.0625,
+                "meanInitialLegal": 72
+              },
+              "greedy": {
+                "score": {
+                  "mean": 20025,
+                  "median": 18900,
+                  "p90": 30800,
+                  "p95": 32500,
+                  "variance": 48365625,
+                  "min": 8900,
+                  "max": 38600
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 31.270833333333332,
+                "meanRows": 32.083333333333336,
+                "meanInitialLegal": 72
+              },
+              "skillWins": 47,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 15477.083333333334,
+                "median": 14650,
+                "p90": 27600,
+                "p95": 32200,
+                "variance": 88410099.8263889,
+                "min": -25700,
+                "max": 36900
+              }
+            }
+          }
+        }
+      ],
+      "medium": [
+        {
+          "file": "screen-medium-0-5000.jsonl",
+          "sha256": "fcf3004b436059bf53131d9ff00e615d0a6fd673aa77d33f0f2e2ce80ff60ca8",
+          "difficulty": "medium",
+          "profile": {
+            "densityTrim": 0,
+            "rowReductionBps": 5000
+          },
+          "offset": 1100,
+          "count": 48,
+          "unsafe": 0,
+          "objective": 0.3374531369592151,
+          "summary": {
+            "old": {
+              "random": {
+                "score": {
+                  "mean": 1808.3333333333333,
+                  "median": 1300,
+                  "p90": 3800,
+                  "p95": 4900,
+                  "variance": 1751180.5555555555,
+                  "min": 0,
+                  "max": 5500
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 3.9166666666666665,
+                "meanRows": 4.020833333333333,
+                "meanInitialLegal": 57
+              },
+              "greedy": {
+                "score": {
+                  "mean": 8556.25,
+                  "median": 8200,
+                  "p90": 12200,
+                  "p95": 12800,
+                  "variance": 8117460.9375,
+                  "min": 2800,
+                  "max": 14300
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 19.958333333333332,
+                "meanRows": 20.041666666666668,
+                "meanInitialLegal": 57
+              },
+              "skillWins": 47,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 6747.916666666667,
+                "median": 6300,
+                "p90": 11000,
+                "p95": 11900,
+                "variance": 11569995.659722222,
+                "min": -600,
+                "max": 13400
+              }
+            },
+            "baseline": {
+              "random": {
+                "score": {
+                  "mean": 2006.25,
+                  "median": 1800,
+                  "p90": 3800,
+                  "p95": 4000,
+                  "variance": 1578085.9375,
+                  "min": 0,
+                  "max": 6100
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 3.7083333333333335,
+                "meanRows": 3.7708333333333335,
+                "meanInitialLegal": 57
+              },
+              "greedy": {
+                "score": {
+                  "mean": 10379.166666666666,
+                  "median": 9650,
+                  "p90": 17500,
+                  "p95": 19900,
+                  "variance": 19762482.638888888,
+                  "min": 2700,
+                  "max": 27200
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 19.833333333333332,
+                "meanRows": 20.041666666666668,
+                "meanInitialLegal": 57
+              },
+              "skillWins": 48,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 8372.916666666666,
+                "median": 7900,
+                "p90": 16100,
+                "p95": 17500,
+                "variance": 19540724.826388888,
+                "min": 600,
+                "max": 24000
+              }
+            },
+            "candidate": {
+              "random": {
+                "score": {
+                  "mean": 1993.75,
+                  "median": 1700,
+                  "p90": 4000,
+                  "p95": 4700,
+                  "variance": 3210585.9375,
+                  "min": 0,
+                  "max": 9600
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 3.6875,
+                "meanRows": 3.75,
+                "meanInitialLegal": 57
+              },
+              "greedy": {
+                "score": {
+                  "mean": 8877.083333333334,
+                  "median": 8700,
+                  "p90": 12000,
+                  "p95": 12300,
+                  "variance": 6085099.826388889,
+                  "min": 4000,
+                  "max": 15400
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 18.104166666666668,
+                "meanRows": 18.166666666666668,
+                "meanInitialLegal": 57
+              },
+              "skillWins": 45,
+              "skillTies": 1,
+              "skillMargin": {
+                "mean": 6883.333333333333,
+                "median": 7350,
+                "p90": 10800,
+                "p95": 11200,
+                "variance": 9951805.555555556,
+                "min": -1800,
+                "max": 13300
+              }
+            }
+          }
+        },
+        {
+          "file": "screen-medium-1-2500.jsonl",
+          "sha256": "7a6b7a08f49d1d6c5fca881eacd993dbda3004509fe88c5841e5ae674952d73e",
+          "difficulty": "medium",
+          "profile": {
+            "densityTrim": 1,
+            "rowReductionBps": 2500
+          },
+          "offset": 1100,
+          "count": 48,
+          "unsafe": 0,
+          "objective": 0.396064798422988,
+          "summary": {
+            "old": {
+              "random": {
+                "score": {
+                  "mean": 1808.3333333333333,
+                  "median": 1300,
+                  "p90": 3800,
+                  "p95": 4900,
+                  "variance": 1751180.5555555555,
+                  "min": 0,
+                  "max": 5500
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 3.9166666666666665,
+                "meanRows": 4.020833333333333,
+                "meanInitialLegal": 57
+              },
+              "greedy": {
+                "score": {
+                  "mean": 8556.25,
+                  "median": 8200,
+                  "p90": 12200,
+                  "p95": 12800,
+                  "variance": 8117460.9375,
+                  "min": 2800,
+                  "max": 14300
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 19.958333333333332,
+                "meanRows": 20.041666666666668,
+                "meanInitialLegal": 57
+              },
+              "skillWins": 47,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 6747.916666666667,
+                "median": 6300,
+                "p90": 11000,
+                "p95": 11900,
+                "variance": 11569995.659722222,
+                "min": -600,
+                "max": 13400
+              }
+            },
+            "baseline": {
+              "random": {
+                "score": {
+                  "mean": 2006.25,
+                  "median": 1800,
+                  "p90": 3800,
+                  "p95": 4000,
+                  "variance": 1578085.9375,
+                  "min": 0,
+                  "max": 6100
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 3.7083333333333335,
+                "meanRows": 3.7708333333333335,
+                "meanInitialLegal": 57
+              },
+              "greedy": {
+                "score": {
+                  "mean": 10379.166666666666,
+                  "median": 9650,
+                  "p90": 17500,
+                  "p95": 19900,
+                  "variance": 19762482.638888888,
+                  "min": 2700,
+                  "max": 27200
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 19.833333333333332,
+                "meanRows": 20.041666666666668,
+                "meanInitialLegal": 57
+              },
+              "skillWins": 48,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 8372.916666666666,
+                "median": 7900,
+                "p90": 16100,
+                "p95": 17500,
+                "variance": 19540724.826388888,
+                "min": 600,
+                "max": 24000
+              }
+            },
+            "candidate": {
+              "random": {
+                "score": {
+                  "mean": 2293.75,
+                  "median": 1850,
+                  "p90": 5100,
+                  "p95": 5700,
+                  "variance": 3182252.6041666665,
+                  "min": 0,
+                  "max": 8100
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 3.9791666666666665,
+                "meanRows": 4.020833333333333,
+                "meanInitialLegal": 60
+              },
+              "greedy": {
+                "score": {
+                  "mean": 8804.166666666666,
+                  "median": 8350,
+                  "p90": 12700,
+                  "p95": 16700,
+                  "variance": 14274982.638888888,
+                  "min": 4000,
+                  "max": 21800
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 17.604166666666668,
+                "meanRows": 17.645833333333332,
+                "meanInitialLegal": 60
+              },
+              "skillWins": 47,
+              "skillTies": 1,
+              "skillMargin": {
+                "mean": 6510.416666666667,
+                "median": 5650,
+                "p90": 11200,
+                "p95": 11400,
+                "variance": 17831766.493055556,
+                "min": 0,
+                "max": 21400
+              }
+            }
+          }
+        }
+      ],
+      "hard": [
+        {
+          "file": "screen-hard-1-7500.jsonl",
+          "sha256": "b2ae2f1ea16eedbe471b6ff814b64b57e468bd8b879594d9cf2068864c704b1e",
+          "difficulty": "hard",
+          "profile": {
+            "densityTrim": 1,
+            "rowReductionBps": 7500
+          },
+          "offset": 1100,
+          "count": 48,
+          "unsafe": 0,
+          "objective": 0.6328564177303451,
+          "summary": {
+            "old": {
+              "random": {
+                "score": {
+                  "mean": 908.3333333333334,
+                  "median": 600,
+                  "p90": 1800,
+                  "p95": 2700,
+                  "variance": 510763.8888888889,
+                  "min": 0,
+                  "max": 3400
+                },
+                "turns": {
+                  "mean": 14.958333333333334,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0.03993055555555555,
+                  "min": 14,
+                  "max": 15
+                },
+                "early": 2,
+                "meanWaves": 2.3541666666666665,
+                "meanRows": 2.3541666666666665,
+                "meanInitialLegal": 42
+              },
+              "greedy": {
+                "score": {
+                  "mean": 4137.5,
+                  "median": 4000,
+                  "p90": 6100,
+                  "p95": 6500,
+                  "variance": 1892343.75,
+                  "min": 1600,
+                  "max": 7900
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 11.208333333333334,
+                "meanRows": 11.229166666666666,
+                "meanInitialLegal": 42
+              },
+              "skillWins": 47,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 3229.1666666666665,
+                "median": 3000,
+                "p90": 5300,
+                "p95": 5700,
+                "variance": 2465815.972222222,
+                "min": -600,
+                "max": 7600
+              }
+            },
+            "baseline": {
+              "random": {
+                "score": {
+                  "mean": 1837.5,
+                  "median": 1400,
+                  "p90": 2900,
+                  "p95": 5800,
+                  "variance": 2596927.0833333335,
+                  "min": 300,
+                  "max": 9200
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 3.3958333333333335,
+                "meanRows": 3.4375,
+                "meanInitialLegal": 42
+              },
+              "greedy": {
+                "score": {
+                  "mean": 5014.583333333333,
+                  "median": 4950,
+                  "p90": 7400,
+                  "p95": 8000,
+                  "variance": 2572912.326388889,
+                  "min": 1400,
+                  "max": 9400
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 11.520833333333334,
+                "meanRows": 11.5625,
+                "meanInitialLegal": 42
+              },
+              "skillWins": 47,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 3177.0833333333335,
+                "median": 3150,
+                "p90": 5900,
+                "p95": 6300,
+                "variance": 3592183.159722222,
+                "min": -4900,
+                "max": 6900
+              }
+            },
+            "candidate": {
+              "random": {
+                "score": {
+                  "mean": 1302.0833333333333,
+                  "median": 1200,
+                  "p90": 2200,
+                  "p95": 2600,
+                  "variance": 968953.9930555555,
+                  "min": 0,
+                  "max": 6300
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 2.8333333333333335,
+                "meanRows": 2.875,
+                "meanInitialLegal": 45
+              },
+              "greedy": {
+                "score": {
+                  "mean": 3504.1666666666665,
+                  "median": 3400,
+                  "p90": 4900,
+                  "p95": 5000,
+                  "variance": 932065.9722222222,
+                  "min": 1600,
+                  "max": 5600
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 9,
+                "meanRows": 9.020833333333334,
+                "meanInitialLegal": 45
+              },
+              "skillWins": 47,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 2202.0833333333335,
+                "median": 2100,
+                "p90": 3700,
+                "p95": 4600,
+                "variance": 1474370.6597222222,
+                "min": -1500,
+                "max": 4800
+              }
+            }
+          }
+        },
+        {
+          "file": "screen-hard-0-5000.jsonl",
+          "sha256": "34f5f5c2b029a3225b4d3ab0eca70db47d5296f333f20f0bf6b7ea48f2a31bed",
+          "difficulty": "hard",
+          "profile": {
+            "densityTrim": 0,
+            "rowReductionBps": 5000
+          },
+          "offset": 1100,
+          "count": 48,
+          "unsafe": 0,
+          "objective": 0.8036156405835647,
+          "summary": {
+            "old": {
+              "random": {
+                "score": {
+                  "mean": 908.3333333333334,
+                  "median": 600,
+                  "p90": 1800,
+                  "p95": 2700,
+                  "variance": 510763.8888888889,
+                  "min": 0,
+                  "max": 3400
+                },
+                "turns": {
+                  "mean": 14.958333333333334,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0.03993055555555555,
+                  "min": 14,
+                  "max": 15
+                },
+                "early": 2,
+                "meanWaves": 2.3541666666666665,
+                "meanRows": 2.3541666666666665,
+                "meanInitialLegal": 42
+              },
+              "greedy": {
+                "score": {
+                  "mean": 4137.5,
+                  "median": 4000,
+                  "p90": 6100,
+                  "p95": 6500,
+                  "variance": 1892343.75,
+                  "min": 1600,
+                  "max": 7900
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 11.208333333333334,
+                "meanRows": 11.229166666666666,
+                "meanInitialLegal": 42
+              },
+              "skillWins": 47,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 3229.1666666666665,
+                "median": 3000,
+                "p90": 5300,
+                "p95": 5700,
+                "variance": 2465815.972222222,
+                "min": -600,
+                "max": 7600
+              }
+            },
+            "baseline": {
+              "random": {
+                "score": {
+                  "mean": 1837.5,
+                  "median": 1400,
+                  "p90": 2900,
+                  "p95": 5800,
+                  "variance": 2596927.0833333335,
+                  "min": 300,
+                  "max": 9200
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 3.3958333333333335,
+                "meanRows": 3.4375,
+                "meanInitialLegal": 42
+              },
+              "greedy": {
+                "score": {
+                  "mean": 5014.583333333333,
+                  "median": 4950,
+                  "p90": 7400,
+                  "p95": 8000,
+                  "variance": 2572912.326388889,
+                  "min": 1400,
+                  "max": 9400
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 11.520833333333334,
+                "meanRows": 11.5625,
+                "meanInitialLegal": 42
+              },
+              "skillWins": 47,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 3177.0833333333335,
+                "median": 3150,
+                "p90": 5900,
+                "p95": 6300,
+                "variance": 3592183.159722222,
+                "min": -4900,
+                "max": 6900
+              }
+            },
+            "candidate": {
+              "random": {
+                "score": {
+                  "mean": 1364.5833333333333,
+                  "median": 1100,
+                  "p90": 2400,
+                  "p95": 2800,
+                  "variance": 1121870.6597222222,
+                  "min": 0,
+                  "max": 6000
+                },
+                "turns": {
+                  "mean": 14.916666666666666,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0.0763888888888889,
+                  "min": 14,
+                  "max": 15
+                },
+                "early": 4,
+                "meanWaves": 2.7291666666666665,
+                "meanRows": 2.7291666666666665,
+                "meanInitialLegal": 42
+              },
+              "greedy": {
+                "score": {
+                  "mean": 4191.666666666667,
+                  "median": 3900,
+                  "p90": 6100,
+                  "p95": 6900,
+                  "variance": 1968263.888888889,
+                  "min": 800,
+                  "max": 7800
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 10.208333333333334,
+                "meanRows": 10.229166666666666,
+                "meanInitialLegal": 42
+              },
+              "skillWins": 45,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 2827.0833333333335,
+                "median": 2900,
+                "p90": 5100,
+                "p95": 5700,
+                "variance": 2973641.4930555555,
+                "min": -1900,
+                "max": 6600
+              }
+            }
+          }
+        },
+        {
+          "file": "screen-hard-0-2500.jsonl",
+          "sha256": "2ab6d3a8499dd77a3496ec98edbc92043dc2b5754d0eac97fa88c33740361bae",
+          "difficulty": "hard",
+          "profile": {
+            "densityTrim": 0,
+            "rowReductionBps": 2500
+          },
+          "offset": 1100,
+          "count": 48,
+          "unsafe": 0,
+          "objective": 1.0359630351237177,
+          "summary": {
+            "old": {
+              "random": {
+                "score": {
+                  "mean": 908.3333333333334,
+                  "median": 600,
+                  "p90": 1800,
+                  "p95": 2700,
+                  "variance": 510763.8888888889,
+                  "min": 0,
+                  "max": 3400
+                },
+                "turns": {
+                  "mean": 14.958333333333334,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0.03993055555555555,
+                  "min": 14,
+                  "max": 15
+                },
+                "early": 2,
+                "meanWaves": 2.3541666666666665,
+                "meanRows": 2.3541666666666665,
+                "meanInitialLegal": 42
+              },
+              "greedy": {
+                "score": {
+                  "mean": 4137.5,
+                  "median": 4000,
+                  "p90": 6100,
+                  "p95": 6500,
+                  "variance": 1892343.75,
+                  "min": 1600,
+                  "max": 7900
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 11.208333333333334,
+                "meanRows": 11.229166666666666,
+                "meanInitialLegal": 42
+              },
+              "skillWins": 47,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 3229.1666666666665,
+                "median": 3000,
+                "p90": 5300,
+                "p95": 5700,
+                "variance": 2465815.972222222,
+                "min": -600,
+                "max": 7600
+              }
+            },
+            "baseline": {
+              "random": {
+                "score": {
+                  "mean": 1837.5,
+                  "median": 1400,
+                  "p90": 2900,
+                  "p95": 5800,
+                  "variance": 2596927.0833333335,
+                  "min": 300,
+                  "max": 9200
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 3.3958333333333335,
+                "meanRows": 3.4375,
+                "meanInitialLegal": 42
+              },
+              "greedy": {
+                "score": {
+                  "mean": 5014.583333333333,
+                  "median": 4950,
+                  "p90": 7400,
+                  "p95": 8000,
+                  "variance": 2572912.326388889,
+                  "min": 1400,
+                  "max": 9400
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 11.520833333333334,
+                "meanRows": 11.5625,
+                "meanInitialLegal": 42
+              },
+              "skillWins": 47,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 3177.0833333333335,
+                "median": 3150,
+                "p90": 5900,
+                "p95": 6300,
+                "variance": 3592183.159722222,
+                "min": -4900,
+                "max": 6900
+              }
+            },
+            "candidate": {
+              "random": {
+                "score": {
+                  "mean": 1595.8333333333333,
+                  "median": 1300,
+                  "p90": 3200,
+                  "p95": 3400,
+                  "variance": 1619982.638888889,
+                  "min": 0,
+                  "max": 6000
+                },
+                "turns": {
+                  "mean": 14.916666666666666,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0.0763888888888889,
+                  "min": 14,
+                  "max": 15
+                },
+                "early": 4,
+                "meanWaves": 3,
+                "meanRows": 3.0416666666666665,
+                "meanInitialLegal": 42
+              },
+              "greedy": {
+                "score": {
+                  "mean": 4610.416666666667,
+                  "median": 4300,
+                  "p90": 6600,
+                  "p95": 9700,
+                  "variance": 3633433.159722222,
+                  "min": 800,
+                  "max": 11200
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 10.645833333333334,
+                "meanRows": 10.645833333333334,
+                "meanInitialLegal": 42
+              },
+              "skillWins": 45,
+              "skillTies": 1,
+              "skillMargin": {
+                "mean": 3014.5833333333335,
+                "median": 3100,
+                "p90": 5500,
+                "p95": 7600,
+                "variance": 4600828.993055556,
+                "min": -1900,
+                "max": 9100
+              }
+            }
+          }
+        }
+      ]
+    },
+    "notes": "Six prespecified candidates, plus hard trim1/7500 added after weak first hard screen. No holdout accessed before selecting each difficulty."
+  },
+  "holdout": {
+    "offset": 1400,
+    "count": 96,
+    "profiles": {
+      "easy": [
+        {
+          "file": "holdout-easy-2-5000.jsonl",
+          "sha256": "968a4a317e07eca19420932ebaad11996dfec1a2a8858ae9f5dc91c5b96f6082",
+          "difficulty": "easy",
+          "profile": {
+            "densityTrim": 2,
+            "rowReductionBps": 5000
+          },
+          "offset": 1400,
+          "count": 96,
+          "unsafe": 0,
+          "objective": 0.3680448656007404,
+          "summary": {
+            "old": {
+              "random": {
+                "score": {
+                  "mean": 3464.5833333333335,
+                  "median": 2550,
+                  "p90": 8000,
+                  "p95": 9100,
+                  "variance": 7252495.659722222,
+                  "min": 0,
+                  "max": 12400
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 6.0625,
+                "meanRows": 6.34375,
+                "meanInitialLegal": 69
+              },
+              "greedy": {
+                "score": {
+                  "mean": 20530.208333333332,
+                  "median": 19050,
+                  "p90": 30600,
+                  "p95": 38900,
+                  "variance": 54437316.62326389,
+                  "min": 9600,
+                  "max": 43200
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 35.020833333333336,
+                "meanRows": 36.4375,
+                "meanInitialLegal": 69
+              },
+              "skillWins": 96,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 17065.625,
+                "median": 15900,
+                "p90": 26600,
+                "p95": 31300,
+                "variance": 50718714.192708336,
+                "min": 4000,
+                "max": 39700
+              }
+            },
+            "baseline": {
+              "random": {
+                "score": {
+                  "mean": 6169.791666666667,
+                  "median": 5150,
+                  "p90": 12500,
+                  "p95": 16500,
+                  "variance": 24272733.289930556,
+                  "min": 0,
+                  "max": 26800
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 7.40625,
+                "meanRows": 7.84375,
+                "meanInitialLegal": 69
+              },
+              "greedy": {
+                "score": {
+                  "mean": 29604.166666666668,
+                  "median": 26600,
+                  "p90": 43400,
+                  "p95": 55300,
+                  "variance": 134034149.30555555,
+                  "min": 11100,
+                  "max": 71200
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 38.166666666666664,
+                "meanRows": 39.614583333333336,
+                "meanInitialLegal": 69
+              },
+              "skillWins": 96,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 23434.375,
+                "median": 20800,
+                "p90": 37300,
+                "p95": 47800,
+                "variance": 123890380.859375,
+                "min": 7000,
+                "max": 63600
+              }
+            },
+            "candidate": {
+              "random": {
+                "score": {
+                  "mean": 3951.0416666666665,
+                  "median": 2950,
+                  "p90": 9400,
+                  "p95": 10200,
+                  "variance": 15784790.581597222,
+                  "min": 0,
+                  "max": 27800
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 5.552083333333333,
+                "meanRows": 5.78125,
+                "meanInitialLegal": 75
+              },
+              "greedy": {
+                "score": {
+                  "mean": 19616.666666666668,
+                  "median": 18900,
+                  "p90": 28400,
+                  "p95": 35400,
+                  "variance": 49345138.88888889,
+                  "min": 8400,
+                  "max": 44900
+                },
+                "turns": {
+                  "mean": 21,
+                  "median": 21,
+                  "p90": 21,
+                  "p95": 21,
+                  "variance": 0,
+                  "min": 21,
+                  "max": 21
+                },
+                "early": 0,
+                "meanWaves": 30.885416666666668,
+                "meanRows": 31.604166666666668,
+                "meanInitialLegal": 75
+              },
+              "skillWins": 95,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 15665.625,
+                "median": 14800,
+                "p90": 25600,
+                "p95": 31800,
+                "variance": 56835380.859375,
+                "min": -9900,
+                "max": 35500
+              }
+            }
+          }
+        }
+      ],
+      "medium": [
+        {
+          "file": "holdout-medium-0-5000.jsonl",
+          "sha256": "089fd03d996f1538f9e72cf278227b5ff0124747b659111e17fdbe3063c907bd",
+          "difficulty": "medium",
+          "profile": {
+            "densityTrim": 0,
+            "rowReductionBps": 5000
+          },
+          "offset": 1400,
+          "count": 96,
+          "unsafe": 0,
+          "objective": 0.2838358431315589,
+          "summary": {
+            "old": {
+              "random": {
+                "score": {
+                  "mean": 1731.25,
+                  "median": 1300,
+                  "p90": 3600,
+                  "p95": 4900,
+                  "variance": 1927773.4375,
+                  "min": 0,
+                  "max": 6900
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 3.6770833333333335,
+                "meanRows": 3.7395833333333335,
+                "meanInitialLegal": 57
+              },
+              "greedy": {
+                "score": {
+                  "mean": 9792.708333333334,
+                  "median": 8900,
+                  "p90": 14700,
+                  "p95": 16600,
+                  "variance": 13167134.331597222,
+                  "min": 4200,
+                  "max": 22500
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 21.614583333333332,
+                "meanRows": 21.916666666666668,
+                "meanInitialLegal": 57
+              },
+              "skillWins": 96,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 8061.458333333333,
+                "median": 7300,
+                "p90": 13800,
+                "p95": 15600,
+                "variance": 13041952.039930556,
+                "min": 2300,
+                "max": 20400
+              }
+            },
+            "baseline": {
+              "random": {
+                "score": {
+                  "mean": 2986.4583333333335,
+                  "median": 2300,
+                  "p90": 6300,
+                  "p95": 8000,
+                  "variance": 5737420.789930556,
+                  "min": 0,
+                  "max": 12000
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 4.791666666666667,
+                "meanRows": 4.875,
+                "meanInitialLegal": 57
+              },
+              "greedy": {
+                "score": {
+                  "mean": 11635.416666666666,
+                  "median": 10850,
+                  "p90": 19000,
+                  "p95": 21400,
+                  "variance": 16292078.993055556,
+                  "min": 4000,
+                  "max": 23800
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 21.125,
+                "meanRows": 21.375,
+                "meanInitialLegal": 57
+              },
+              "skillWins": 94,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 8648.958333333334,
+                "median": 8400,
+                "p90": 14000,
+                "p95": 18400,
+                "variance": 20212290.581597224,
+                "min": -2100,
+                "max": 21100
+              }
+            },
+            "candidate": {
+              "random": {
+                "score": {
+                  "mean": 1904.1666666666667,
+                  "median": 1650,
+                  "p90": 3600,
+                  "p95": 4800,
+                  "variance": 1628940.9722222222,
+                  "min": 0,
+                  "max": 6100
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 3.625,
+                "meanRows": 3.7083333333333335,
+                "meanInitialLegal": 57
+              },
+              "greedy": {
+                "score": {
+                  "mean": 9258.333333333334,
+                  "median": 9150,
+                  "p90": 13400,
+                  "p95": 14100,
+                  "variance": 6787013.888888889,
+                  "min": 3700,
+                  "max": 15700
+                },
+                "turns": {
+                  "mean": 18,
+                  "median": 18,
+                  "p90": 18,
+                  "p95": 18,
+                  "variance": 0,
+                  "min": 18,
+                  "max": 18
+                },
+                "early": 0,
+                "meanWaves": 18.84375,
+                "meanRows": 19.010416666666668,
+                "meanInitialLegal": 57
+              },
+              "skillWins": 96,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 7354.166666666667,
+                "median": 7200,
+                "p90": 10700,
+                "p95": 13000,
+                "variance": 7531649.305555556,
+                "min": 2300,
+                "max": 14300
+              }
+            }
+          }
+        }
+      ],
+      "hard": [
+        {
+          "file": "holdout-hard-1-7500.jsonl",
+          "sha256": "26ad0f62703214abfc7701162bd200f666c93cf0b230340960bf3c1183c7e8a0",
+          "difficulty": "hard",
+          "profile": {
+            "densityTrim": 1,
+            "rowReductionBps": 7500
+          },
+          "offset": 1400,
+          "count": 96,
+          "unsafe": 0,
+          "objective": 0.3404152236118994,
+          "summary": {
+            "old": {
+              "random": {
+                "score": {
+                  "mean": 1256.25,
+                  "median": 1050,
+                  "p90": 2700,
+                  "p95": 3300,
+                  "variance": 872460.9375,
+                  "min": 0,
+                  "max": 4000
+                },
+                "turns": {
+                  "mean": 14.916666666666666,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0.0763888888888889,
+                  "min": 14,
+                  "max": 15
+                },
+                "early": 8,
+                "meanWaves": 2.9583333333333335,
+                "meanRows": 2.9791666666666665,
+                "meanInitialLegal": 42
+              },
+              "greedy": {
+                "score": {
+                  "mean": 4076.0416666666665,
+                  "median": 3950,
+                  "p90": 6200,
+                  "p95": 7100,
+                  "variance": 2423071.831597222,
+                  "min": 800,
+                  "max": 9400
+                },
+                "turns": {
+                  "mean": 14.989583333333334,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0.010308159722222222,
+                  "min": 14,
+                  "max": 15
+                },
+                "early": 1,
+                "meanWaves": 11.1875,
+                "meanRows": 11.229166666666666,
+                "meanInitialLegal": 42
+              },
+              "skillWins": 94,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 2819.7916666666665,
+                "median": 2800,
+                "p90": 5000,
+                "p95": 5900,
+                "variance": 2691379.123263889,
+                "min": -2200,
+                "max": 7000
+              }
+            },
+            "baseline": {
+              "random": {
+                "score": {
+                  "mean": 1409.375,
+                  "median": 1200,
+                  "p90": 2800,
+                  "p95": 3200,
+                  "variance": 899599.609375,
+                  "min": 0,
+                  "max": 4600
+                },
+                "turns": {
+                  "mean": 14.979166666666666,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0.020399305555555556,
+                  "min": 14,
+                  "max": 15
+                },
+                "early": 2,
+                "meanWaves": 2.9375,
+                "meanRows": 2.9895833333333335,
+                "meanInitialLegal": 42
+              },
+              "greedy": {
+                "score": {
+                  "mean": 4980.208333333333,
+                  "median": 4800,
+                  "p90": 6600,
+                  "p95": 7000,
+                  "variance": 1571379.123263889,
+                  "min": 2300,
+                  "max": 9300
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 11.510416666666666,
+                "meanRows": 11.53125,
+                "meanInitialLegal": 42
+              },
+              "skillWins": 96,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 3570.8333333333335,
+                "median": 3400,
+                "p90": 5800,
+                "p95": 6600,
+                "variance": 2826857.638888889,
+                "min": 200,
+                "max": 8900
+              }
+            },
+            "candidate": {
+              "random": {
+                "score": {
+                  "mean": 1172.9166666666667,
+                  "median": 900,
+                  "p90": 2200,
+                  "p95": 3100,
+                  "variance": 1144891.4930555555,
+                  "min": 0,
+                  "max": 6000
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 2.3958333333333335,
+                "meanRows": 2.40625,
+                "meanInitialLegal": 45
+              },
+              "greedy": {
+                "score": {
+                  "mean": 3676.0416666666665,
+                  "median": 3600,
+                  "p90": 5000,
+                  "p95": 5600,
+                  "variance": 1149113.498263889,
+                  "min": 1400,
+                  "max": 7500
+                },
+                "turns": {
+                  "mean": 15,
+                  "median": 15,
+                  "p90": 15,
+                  "p95": 15,
+                  "variance": 0,
+                  "min": 15,
+                  "max": 15
+                },
+                "early": 0,
+                "meanWaves": 9.479166666666666,
+                "meanRows": 9.479166666666666,
+                "meanInitialLegal": 45
+              },
+              "skillWins": 93,
+              "skillTies": 0,
+              "skillMargin": {
+                "mean": 2503.125,
+                "median": 2400,
+                "p90": 4300,
+                "p95": 5000,
+                "variance": 1825302.734375,
+                "min": -1800,
+                "max": 6600
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "candidateGames": 1248,
+  "unsafe": 0,
+  "generationFailed": 0,
+  "rankedAcceptance": "OWNER_REVIEW_REQUIRED",
+  "sourceNotes": "Archived legacy/full-generator results reused, private plan digest checked for every pair; candidate rows rerun on Node 24. Final pilot source reproducibility checked hard seed 1400 both bots except runtimeMs. All rows in docs/engine/evidence/pzd79-ranked-calibration-v2. Not full calibrated 10k validation."
+}
