@@ -81,5 +81,36 @@ const means = Object.fromEntries(cohorts.map(cohort => [cohort, Object.fromEntri
     oldGreedyAdvantage: oldRandom === null || oldGreedy === null ? null : oldGreedy - oldRandom,
     candidateGreedyAdvantage: candidateRandom === null || candidateGreedy === null ? null : candidateGreedy - candidateRandom }];
 }))]));
-console.log(JSON.stringify({ expectedPerGroup: expected, missing, unsafe: bad, dataIntegrity: missing === 0 && bad === 0 ? 'PASS' : 'FAIL', rankedAcceptance: 'OWNER_REVIEW_REQUIRED', difficultyAndSkill: means, report }, null, 2));
+// Compare skill on the SAME seed/plan, not just unrelated cohort averages.
+const pairedSkill = Object.fromEntries(cohorts.map(cohort => [cohort, Object.fromEntries(difficulties.map(difficulty => {
+  const random = groups.get([difficulty, 'random', cohort].join('/')) ?? [];
+  const greedy = new Map((groups.get([difficulty, 'greedy', cohort].join('/')) ?? []).map(r => [r.seed, r]));
+  const pairs = random.flatMap(r => {
+    const g = greedy.get(r.seed);
+    if (g === undefined) return [];
+    for (const side of ['old', 'candidate'] as const) {
+      if (r[side].status === 'completed' && g[side].status === 'completed' &&
+          r[side].boardFingerprint !== g[side].boardFingerprint) throw new Error('bot start diverged: ' + difficulty + '/' + cohort + '/' + r.seed + '/' + side);
+    }
+    if ([r.old, r.candidate, g.old, g.candidate].some(game => game.status !== 'completed')) return [];
+    return [{ old: g.old.score! - r.old.score!, candidate: g.candidate.score! - r.candidate.score! }];
+  });
+  const distribution = (side: 'old' | 'candidate') => ({
+    wins: pairs.filter(p => p[side] > 0).length,
+    ties: pairs.filter(p => p[side] === 0).length,
+    losses: pairs.filter(p => p[side] < 0).length,
+    winRate: pairs.length ? pairs.filter(p => p[side] > 0).length / pairs.length : null,
+    scoreMargin: stats(pairs.map(p => p[side])),
+  });
+  return [difficulty, {
+    pairedCompleted: pairs.length,
+    old: distribution('old'),
+    candidate: distribution('candidate'),
+    oldWinToCandidateLoss: pairs.filter(p => p.old > 0 && p.candidate < 0).length,
+    oldLossToCandidateWin: pairs.filter(p => p.old < 0 && p.candidate > 0).length,
+    oldWinToCandidateTie: pairs.filter(p => p.old > 0 && p.candidate === 0).length,
+    marginDelta: stats(pairs.map(p => p.candidate - p.old)),
+  }];
+}))]));
+console.log(JSON.stringify({ expectedPerGroup: expected, missing, unsafe: bad, dataIntegrity: missing === 0 && bad === 0 ? 'PASS' : 'FAIL', rankedAcceptance: 'OWNER_REVIEW_REQUIRED', difficultyAndSkill: means, pairedSkill, report }, null, 2));
 if (missing || bad) process.exitCode = 1;
