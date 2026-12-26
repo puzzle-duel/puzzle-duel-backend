@@ -13,10 +13,11 @@ import { hasOrthogonalRun, occupiedCount } from '../core001v3/board.mts';
 import {
   generateDynamicFunCore, scanMatchGroups, selectDynamicFunPiece,
   generateGeometricDynamicFunCore, selectGeometricDynamicFunPiece,
+  generateFinalGeometricDynamicFunCore, selectFinalGeometricDynamicFunPiece,
   placeholderSupply, buildPermutationPool, piecesEqual, FATIGUE_HISTORY, SHAPES, DIRECTIONS,
   type DfdBalance, type DfdSupply,
 } from './director.mts';
-import { clearGeometricPieceMatches, hasGeometricMatch, scanGeometricPieceGroups } from '../shared/geometric-piece.mts';
+import { clearGeometricPieceMatches, hasGeometricMatch, scanGeometricPieceGroups, clearGeometricPieceMatchesV2, hasGeometricMatchV2, scanGeometricPieceGroupsV2 } from '../shared/geometric-piece.mts';
 import {
   CELESTIAL_MAX_ROWS_PER_TURN, CELESTIAL_MAX_WAVES_PER_TURN,
   CELESTIAL_PRIVATE_ROW_PLAN_VERSION, celestialRankedRowCapacity,
@@ -36,9 +37,13 @@ export const CELESTIAL_RANKED_BALANCE: Readonly<Record<CelestialDifficulty, DfdB
 
 export const GEOMETRIC_RANKED_EXPERIMENT = 'core-001.v3.celestial-flow.geometric.candidate.v1' as const;
 
+/** Final candidate is intentionally not a legacy wire contract. */
+export const FINAL_GEOMETRIC_RANKED_EXPERIMENT = 'core-001.v3.celestial-flow.geometric.candidate.v2' as const;
+type RankedExperiment = typeof GEOMETRIC_RANKED_EXPERIMENT | typeof FINAL_GEOMETRIC_RANKED_EXPERIMENT;
+
 export type CelestialRankedState = Readonly<{
   /** Only present for offline candidate; never serialized by the legacy contract. */
-  experiment?: typeof GEOMETRIC_RANKED_EXPERIMENT;
+  experiment?: RankedExperiment;
   board: GameState;
   supply: DfdSupply;
   planDigest: string;
@@ -160,7 +165,7 @@ export function parseCelestialRankedState(raw: unknown, initial = false): Celest
  * and command idempotency belong to the later adjudication integration.
  */
 type RankedGeometry = Readonly<{
-  experiment?: typeof GEOMETRIC_RANKED_EXPERIMENT;
+  experiment?: RankedExperiment;
   generate: typeof generateDynamicFunCore;
   select: typeof selectDynamicFunPiece;
   hasMatch: typeof hasOrthogonalRun;
@@ -176,6 +181,18 @@ const sharedGeometry: RankedGeometry = {
   select: selectGeometricDynamicFunPiece, hasMatch: hasGeometricMatch,
   clear: clearGeometricPieceMatches, scan: scanGeometricPieceGroups,
 };
+
+const finalGeometry: RankedGeometry = {
+  experiment: FINAL_GEOMETRIC_RANKED_EXPERIMENT, generate: generateFinalGeometricDynamicFunCore,
+  select: selectFinalGeometricDynamicFunPiece, hasMatch: hasGeometricMatchV2,
+  clear: clearGeometricPieceMatchesV2, scan: scanGeometricPieceGroupsV2,
+};
+
+/** Separate final offline epoch; no legacy serialization or live registry. */
+export function bindFinalGeometricRankedExperiment(plan: PrivateCelestialRowPlan, expectedDigest: string, difficulty: CelestialDifficulty) {
+  const engine = bindWithGeometry(plan, expectedDigest, difficulty, finalGeometry);
+  return Object.freeze({ start: engine.start, apply: engine.apply });
+}
 
 export function bindCelestialRankedEngine(
   plan: PrivateCelestialRowPlan,
@@ -225,7 +242,8 @@ function bindWithGeometry(plan: PrivateCelestialRowPlan, expectedDigest: string,
   }
 
   function requireBound(state: CelestialRankedState): void {
-    if (state.experiment !== geometry.experiment || state.planDigest !== digest || state.board.boardSize !== balance.boardSize ||
+    if (state.experiment !== geometry.experiment ||
+        (geometry.experiment === FINAL_GEOMETRIC_RANKED_EXPERIMENT && state.board.blocked.length !== 0) || state.planDigest !== digest || state.board.boardSize !== balance.boardSize ||
         state.board.moveLimit !== balance.moveLimit || !Number.isSafeInteger(state.cursor) ||
         state.cursor < 0 || state.cursor > state.board.turnsUsed * CELESTIAL_MAX_ROWS_PER_TURN ||
         state.supply.generatedCount !== 3 + Math.min(state.board.turnsUsed, balance.moveLimit - 1)) {

@@ -22,8 +22,8 @@ import {
   type Shape,
 } from '../core001v3/index.mts';
 import { emptyPlayableCount, hasOrthogonalRun } from '../core001v3/board.mts';
-import { applyGeometricProbeMove } from '../core001v3/resolution.mts';
-import { hasGeometricMatch, scanGeometricPieceGroups } from '../shared/geometric-piece.mts';
+import { applyGeometricProbeMove, applyFinalGeometricProbeMove } from '../core001v3/resolution.mts';
+import { hasGeometricMatch, scanGeometricPieceGroups, hasGeometricMatchV2, scanGeometricPieceGroupsV2 } from '../shared/geometric-piece.mts';
 import {
   comboUtilityMilli,
   dartRound,
@@ -238,6 +238,7 @@ export function scanMatchGroups(cells: Cells): { cleared: Set<string>; groups: n
  */
 type DfdGeometry = Readonly<{ apply: typeof applyMove; hasMatch: typeof hasOrthogonalRun; scan: typeof scanMatchGroups }>;
 const legacyGeometry: DfdGeometry = { apply: applyMove, hasMatch: hasOrthogonalRun, scan: scanMatchGroups };
+const finalGeometry: DfdGeometry = { apply: applyFinalGeometricProbeMove, hasMatch: hasGeometricMatchV2, scan: scanGeometricPieceGroupsV2 };
 const sharedGeometry: DfdGeometry = { apply: applyGeometricProbeMove, hasMatch: hasGeometricMatch, scan: scanGeometricPieceGroups };
 
 export function waveMatchGroupCounts(
@@ -749,6 +750,12 @@ export function selectGeometricDynamicFunPiece(settled: GameState, fillOfferInde
   return selectWithGeometry(settled, fillOfferIndex, supply, sharedGeometry);
 }
 
+/** Explicit final-geometry supply selection. */
+export function selectFinalGeometricDynamicFunPiece(settled: GameState, fillOfferIndex: number, supply: DfdSupply): DfdPick {
+  if (settled.blocked.length !== 0) throw new Error('final_geometry_blocked_board');
+  return selectWithGeometry(settled, fillOfferIndex, supply, finalGeometry);
+}
+
 function selectWithGeometry(settled: GameState, fillOfferIndex: number, supply: DfdSupply, geometry: DfdGeometry): DfdPick {
   const ready = ensurePoolInventory(supply);
   const catalog = ready.remainingPool;
@@ -1016,6 +1023,11 @@ export function generateDynamicFunCore(balance: DfdBalance, seed: number): DfdGe
 
 export function generateGeometricDynamicFunCore(balance: DfdBalance, seed: number): DfdGenerated | null {
   return generateWithGeometry(balance, seed, sharedGeometry);
+}
+
+/** New generation epoch: no obstacle sampling, same size, occupancy and economy. */
+export function generateFinalGeometricDynamicFunCore(balance: DfdBalance, seed: number): DfdGenerated | null {
+  return generateWithGeometry({ ...balance, obstacleCount: 0 }, seed, finalGeometry);
 }
 
 function generateWithGeometry(balance: DfdBalance, seed: number, geometry: DfdGeometry): DfdGenerated | null {

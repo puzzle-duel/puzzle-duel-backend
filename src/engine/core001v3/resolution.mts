@@ -3,7 +3,7 @@ import { checkedNonNegAdd, checkedNonNegMul } from './checked_int.mts';
 import type { GameplayRejection, MoveSafety } from './failure.mts';
 import { ValidationFailure } from './failure.mts';
 import { applyShift, clearMatches } from './match_shift.mts';
-import { clearGeometricPieceMatches, hasGeometricMatch } from '../shared/geometric-piece.mts';
+import { clearGeometricPieceMatches, hasGeometricMatch, clearGeometricPieceMatchesV2, hasGeometricMatchV2 } from '../shared/geometric-piece.mts';
 import { parseGameState } from './parse.mts';
 import {
   applyPlacement,
@@ -264,6 +264,12 @@ export function applyMove(state: GameState, move: Move): MoveResult {
 /** Internal simulation probe only; carrier v3 state is not a new wire contract. */
 export function applyGeometricProbeMove(state: GameState, move: Move): MoveResult {
   return applyWithGeometry(state, move, sharedGeometry);
+}
+
+/** Final obstacle-free probe, for explicitly pinned new epochs only. */
+export function applyFinalGeometricProbeMove(state: GameState, move: Move): MoveResult {
+  if (state.blocked.length !== 0) return { ok: false, kind: 'unsafe', reason: 'invalid_final_state', state };
+  return applyWithGeometry(state, move, { clear: clearGeometricPieceMatchesV2, hasMatch: hasGeometricMatchV2 });
 }
 
 function applyWithGeometry(state: GameState, move: Move, geometry: ProbeGeometry): MoveResult {
