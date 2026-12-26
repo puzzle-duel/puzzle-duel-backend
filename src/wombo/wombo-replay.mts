@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type pg from 'pg';
 
@@ -19,7 +20,11 @@ import {
   snapshotForXp,
 } from '../tournament/progression/progression-math.mts';
 import { playerProgressionEnabled } from '../tournament/progression/progression-flag.mts';
-import { progressionSchemaPresent } from '../tournament/progression/progression-awards.mts';
+import {
+  progressionAdvisoryKeys,
+  progressionSchemaPresent,
+  progressionSourceAdvisoryKeys,
+} from '../tournament/progression/progression-awards.mts';
 
 const COMPLETION_ID = /^[A-Za-z0-9._:-]{8,128}$/;
 
@@ -170,6 +175,8 @@ async function awardWomboXp(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const sourceLock = progressionSourceAdvisoryKeys('wombo_completion', completionId);
+    await client.query('SELECT pg_advisory_xact_lock($1, $2)', sourceLock);
     const existing = await client.query<{ player_id: string }>(
       `SELECT player_id FROM player_progression_award
        WHERE source_type = 'wombo_completion' AND source_id = $1`,
@@ -179,11 +186,16 @@ async function awardWomboXp(
       await client.query('COMMIT');
       return existing.rows[0].player_id === playerId;
     }
+    // Same player lock as Tournament awards, including the first XP row.
+    await client.query('SELECT pg_advisory_xact_lock($1, $2)', progressionAdvisoryKeys(playerId));
     const before = await client.query<{ xp: string | number; revision: string | number }>(
       `SELECT xp, revision FROM player_progression WHERE player_id = $1 FOR UPDATE`,
       [playerId],
     );
     const previousXp = Number(before.rows[0]?.xp ?? 0);
+    if (!Number.isSafeInteger(previousXp + WOMBO_XP_DELTA)) {
+      throw new Error('PROGRESSION_AWARD_OVERFLOW');
+    }
     const previousLevel = levelForXp(previousXp);
     const next = snapshotForXp(previousXp + WOMBO_XP_DELTA);
     const revision = Number(before.rows[0]?.revision ?? 0) + 1;
@@ -238,9 +250,7 @@ async function awardWomboXp(
 
 export function createWomboReplayHandler(args: {
   pool: pg.Pool;
-  memory?: MemoryWomboCompletionStore;
 }) {
-  const memory = args.memory ?? new MemoryWomboCompletionStore();
   return async (req: IncomingMessage, res: ServerResponse, playerId: string): Promise<void> => {
     const reply = (status: number, data: object) => {
       res.writeHead(status);
@@ -274,15 +284,9 @@ export function createWomboReplayHandler(args: {
       score: verdict.score,
       bonusMoves: verdict.bonusMoves,
     });
-    let stored = memory.put(request.completionId, {
-      playerId,
-      payload,
-      score: verdict.score,
-      bonusMoves: verdict.bonusMoves,
-      xpGranted: false,
-    });
+    let stored: 'inserted' | 'duplicate' | 'conflict';
     try {
-      const digest = payload;
+      const digest = createHash('sha256').update(payload).digest('hex');
       const inserted = await args.pool.query(
         `INSERT INTO wombo_completion
            (completion_id, player_id, payload_digest, score, bonus_moves, ruleset_id, generator_id, created_at_ms)
@@ -310,12 +314,13 @@ export function createWomboReplayHandler(args: {
           row != null && row.player_id === playerId && row.payload_digest === digest
             ? 'duplicate'
             : 'conflict';
-      } else if (stored !== 'conflict') {
+      } else {
         stored = 'inserted';
       }
     } catch {
-      // Schema may be absent until the owner-approved migration. Memory still
-      // protects duplicate submits inside this process.
+      // No durable receipt, no accepted completion and no XP.
+      reply(503, { error: 'SCHEMA_NOT_READY' });
+      return;
     }
     if (stored === 'conflict') {
       reply(409, { error: 'IDEMPOTENCY_PAYLOAD_CONFLICT' });
@@ -325,7 +330,9 @@ export function createWomboReplayHandler(args: {
     try {
       xpGranted = await awardWomboXp(args.pool, playerId, request.completionId);
     } catch {
-      xpGranted = false;
+      // A retry with the same completion ID may finish the durable award.
+      reply(503, { error: 'SCHEMA_NOT_READY' });
+      return;
     }
     reply(stored === 'duplicate' ? 200 : 201, {
       verified: true,
