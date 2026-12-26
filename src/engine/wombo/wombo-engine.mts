@@ -2,7 +2,10 @@
  * Independent core-001.wombo.v1 / gen-001.wombo.v1 engine.
  * Tournament and Practice keep core-001.v3. This module never calls findMatches.
  */
+import { createHash } from 'node:crypto';
+import { CELESTIAL_MAX_ROWS_PER_TURN, CELESTIAL_MAX_WAVES_PER_TURN, CELESTIAL_QUEUE_DEPTH } from '../dynamic-fun/celestial-row-plan.mts';
 import { Pcg32 } from '../../generator.mts';
+import { scanGeometricMatches } from '../shared/geometric-match.mts';
 import { blockedKey, inBounds } from '../core001v3/board.mts';
 import { checkedNonNegAdd } from '../core001v3/checked_int.mts';
 import { applyShift } from '../core001v3/match_shift.mts';
@@ -30,6 +33,9 @@ import {
 export const WOMBO_RULESET_ID = 'core-001.wombo.v1' as const;
 export const WOMBO_RULESET_VERSION = 1 as const;
 export const WOMBO_GENERATOR_ID = 'gen-001.wombo.v1' as const;
+export const WOMBO_SHARED_RULESET_ID = 'core-001.wombo.v3' as const;
+export const WOMBO_SHARED_RULESET_VERSION = 3 as const;
+export const WOMBO_SHARED_GENERATOR_ID = 'gen-001.wombo.v3' as const;
 export const WOMBO_OFFER_SEED_SALT = 0x9e3779b9;
 export const WOMBO_CANDIDATE_INITIAL_MOVES = 18;
 export const WOMBO_FUTURE_PIECE_COUNT = 96;
@@ -153,9 +159,9 @@ export type WomboWave = Readonly<{
 }>;
 
 export type WomboState = Readonly<{
-  rulesetId: typeof WOMBO_RULESET_ID;
-  rulesetVersion: typeof WOMBO_RULESET_VERSION;
-  generatorId: typeof WOMBO_GENERATOR_ID;
+  rulesetId: typeof WOMBO_RULESET_ID | typeof WOMBO_SHARED_RULESET_ID;
+  rulesetVersion: typeof WOMBO_RULESET_VERSION | typeof WOMBO_SHARED_RULESET_VERSION;
+  generatorId: typeof WOMBO_GENERATOR_ID | typeof WOMBO_SHARED_GENERATOR_ID;
   profileId: string;
   seed: number;
   boardSize: 8;
@@ -292,6 +298,30 @@ export function scanWomboGroups(
   return { groups: Object.freeze(groups), clearedCells: Object.freeze(cleared) };
 }
 
+type WomboScan = typeof scanWomboGroups;
+
+export function scanSharedWomboGroups(cells: readonly (readonly (Piece | null)[])[]): ReturnType<WomboScan> {
+  if (cells.length !== 8 || cells.some(row => row.length !== 8)) throw new Error('invalid_shared_wombo_board');
+  const matched = scanGeometricMatches(cells.map(row => row.map(piece => piece?.shape ?? null)));
+  const groups = matched.map(group => {
+    const coordinates = group.indices.map(i => freezeCoord(Math.floor(i / 8), i % 8));
+    const first = coordinates[0]!;
+    return Object.freeze({ groupId: `${first.row},${first.column}`, groupSize: coordinates.length,
+      shape: cells[first.row]![first.column]!.shape, cells: Object.freeze(coordinates) });
+  });
+  const clearedCells = groups.flatMap(group => group.cells).sort((a, b) => a.row - b.row || a.column - b.column);
+  return { groups: Object.freeze(groups), clearedCells: Object.freeze(clearedCells) };
+}
+
+function sharedIdentity(state: WomboState): boolean {
+  if (state.rulesetId === WOMBO_SHARED_RULESET_ID &&
+      state.rulesetVersion === WOMBO_SHARED_RULESET_VERSION &&
+      state.generatorId === WOMBO_SHARED_GENERATOR_ID) return true;
+  if (state.rulesetId === WOMBO_RULESET_ID && state.rulesetVersion === WOMBO_RULESET_VERSION &&
+      state.generatorId === WOMBO_GENERATOR_ID) return false;
+  throw new Error('invalid_wombo_identity');
+}
+
 function fingerprint(cells: readonly (readonly (Piece | null)[])[]): string {
   let out = '';
   for (const row of cells) {
@@ -365,7 +395,10 @@ function freezeState(state: WomboState): WomboState {
 }
 
 export function applyWomboCoreMove(state: WomboState, move: Move): WomboMoveResult {
-  if (scanWomboGroups(state.cells).groups.length > 0) {
+  let shared: boolean;
+  try { shared = sharedIdentity(state); } catch { return { ok: false, kind: 'unsafe', reason: 'invalidWomboIdentity', state }; }
+  const scan = shared ? scanSharedWomboGroups : scanWomboGroups;
+  if (scan(state.cells).groups.length > 0) {
     return { ok: false, kind: 'unsafe', reason: 'unresolvedPreMoveGroup', state };
   }
   const placement = applyPlacement(carrier(state), move);
@@ -377,12 +410,14 @@ export function applyWomboCoreMove(state: WomboState, move: Move): WomboMoveResu
       state,
     };
   }
-  return resolveApplied(state, placement);
+  return resolveApplied(state, placement, shared);
 }
 
-function resolveApplied(original: WomboState, applied: PlacementApplied): WomboMoveResult {
+function resolveApplied(original: WomboState, applied: PlacementApplied, shared: boolean): WomboMoveResult {
+  const scanGroups = shared ? scanSharedWomboGroups : scanWomboGroups;
+  const minimumClear = shared ? 3 : 4;
   let board = copyCells(applied.cells);
-  const maxWaves = Math.floor(occupiedCount(board) / 4);
+  const maxWaves = Math.floor(occupiedCount(board) / minimumClear);
   const waves: WomboWave[] = [];
   const seenBoards = new Set<string>([fingerprint(board)]);
   let clearedSinceShift = false;
@@ -395,10 +430,10 @@ function resolveApplied(original: WomboState, applied: PlacementApplied): WomboM
   });
 
   while (true) {
-    const scan = scanWomboGroups(board);
-    if (scan.groups.length > 0) {
+    const scan = scanGroups(board);
+    if (scan.groups.length > 0 && !(shared && clearedSinceShift)) {
       if (waves.length >= maxWaves) return fail('waveBoundExceeded');
-      if (scan.clearedCells.length < 4) return fail('resolutionCorrupt');
+      if (scan.clearedCells.length < minimumClear) return fail('resolutionCorrupt');
       const before = occupiedCount(board);
       const afterClear = copyCells(board);
       for (const cell of scan.clearedCells) {
@@ -451,14 +486,14 @@ function resolveApplied(original: WomboState, applied: PlacementApplied): WomboM
     board = copyCells(shift.cells);
     clearedSinceShift = false;
     const nextPrint = fingerprint(board);
-    const postShift = scanWomboGroups(board);
+    const postShift = scanGroups(board);
     if (postShift.groups.length === 0 && seenBoards.has(nextPrint)) {
       return fail('repeatedState');
     }
     seenBoards.add(nextPrint);
   }
 
-  if (scanWomboGroups(board).groups.length > 0) return fail('invalidFinalState');
+  if (scanGroups(board).groups.length > 0) return fail('invalidFinalState');
 
   const offers: OfferSlot[] = [...original.offers];
   let future = [...original.futurePieces];
@@ -528,7 +563,7 @@ function shuffle<T>(rng: Pcg32, items: T[]): void {
   }
 }
 
-function clusterSameShapes(rng: Pcg32, cells: (Piece | null)[][]): void {
+function clusterSameShapes(rng: Pcg32, cells: (Piece | null)[][], scan: WomboScan): void {
   const occupied: Coordinate[] = [];
   for (let row = 0; row < 8; row++) {
     for (let column = 0; column < 8; column++) {
@@ -545,7 +580,7 @@ function clusterSameShapes(rng: Pcg32, cells: (Piece | null)[][]): void {
     cells[left.row]![left.column] = cells[right.row]![right.column] ?? null;
     cells[right.row]![right.column] = leftPiece ?? null;
     const improved =
-      scanWomboGroups(cells).groups.length === 0 && opportunityScore(cells) > before;
+      scan(cells).groups.length === 0 && opportunityScore(cells) > before;
     if (!improved) {
       cells[right.row]![right.column] = cells[left.row]![left.column] ?? null;
       cells[left.row]![left.column] = leftPiece ?? null;
@@ -631,12 +666,13 @@ function stateFromBoard(
   profile: WomboProfile,
   cells: (Piece | null)[][],
   blocked: Coordinate[],
+  shared: boolean,
 ): WomboState {
   const offers = womboOfferStream(seed, 3 + WOMBO_FUTURE_PIECE_COUNT);
   return freezeState({
-    rulesetId: WOMBO_RULESET_ID,
-    rulesetVersion: WOMBO_RULESET_VERSION,
-    generatorId: WOMBO_GENERATOR_ID,
+    rulesetId: shared ? WOMBO_SHARED_RULESET_ID : WOMBO_RULESET_ID,
+    rulesetVersion: shared ? WOMBO_SHARED_RULESET_VERSION : WOMBO_RULESET_VERSION,
+    generatorId: shared ? WOMBO_SHARED_GENERATOR_ID : WOMBO_GENERATOR_ID,
     profileId: profile.id,
     seed,
     boardSize: 8,
@@ -667,6 +703,7 @@ type OpportunityMetrics = {
 function measureOpportunity(
   cells: (Piece | null)[][],
   blocked: readonly Coordinate[],
+  scan: WomboScan,
 ): OpportunityMetrics {
   const blockedKeys = new Set(blocked.map((cell) => `${cell.row},${cell.column}`));
   let completingCells = 0;
@@ -680,7 +717,7 @@ function measureOpportunity(
       let completes = false;
       for (const shape of SHAPES) {
         cells[row]![column] = freezePiece({ shape, direction: 'up' });
-        const found = scanWomboGroups(cells).groups.length > 0;
+        const found = scan(cells).groups.length > 0;
         cells[row]![column] = null;
         if (found) {
           completes = true;
@@ -772,6 +809,7 @@ function plantNearGroup(
   blockedKeys: ReadonlySet<string>,
   shape: Shape,
   preferredQuadrant: number,
+  scan: WomboScan,
 ): boolean {
   for (let attempt = 0; attempt < 24; attempt++) {
     const template = NEAR_GROUP_TEMPLATES[rng.randBound(NEAR_GROUP_TEMPLATES.length)]!;
@@ -803,7 +841,7 @@ function plantNearGroup(
         direction: DIRECTIONS[rng.randBound(4)]!,
       });
     }
-    const grouped = scanWomboGroups(cells).groups.length > 0;
+    const grouped = scan(cells).groups.length > 0;
     let hasGap = false;
     for (const cell of placed) {
       for (const [dr, dc] of NEIGHBORS) {
@@ -844,6 +882,7 @@ function plantPair(
   cells: (Piece | null)[][],
   blockedKeys: ReadonlySet<string>,
   shape: Shape,
+  scan: WomboScan,
 ): boolean {
   for (let attempt = 0; attempt < 16; attempt++) {
     const row = rng.randBound(8);
@@ -859,7 +898,7 @@ function plantPair(
       shape,
       direction: DIRECTIONS[rng.randBound(4)]!,
     });
-    if (scanWomboGroups(cells).groups.length > 0) {
+    if (scan(cells).groups.length > 0) {
       cells[row]![column] = null;
       cells[nextRow]![nextColumn] = null;
       continue;
@@ -875,12 +914,13 @@ function fillPairsThenSingles(
   blockedKeys: ReadonlySet<string>,
   remaining: number,
   shapeCounts: number[],
+  scan: WomboScan,
 ): boolean {
   if (remaining <= 0) return true;
   const needed = neededShapes(remaining, shapeCounts);
   let index = 0;
   while (index + 1 < needed.length && needed[index] === needed[index + 1]) {
-    if (plantPair(rng, cells, blockedKeys, needed[index]!)) index += 2;
+    if (plantPair(rng, cells, blockedKeys, needed[index]!, scan)) index += 2;
     else break;
   }
   const empties: Coordinate[] = [];
@@ -901,7 +941,7 @@ function fillPairsThenSingles(
         shape,
         direction: DIRECTIONS[rng.randBound(4)]!,
       });
-      if (scanWomboGroups(cells).groups.length > 0) {
+      if (scan(cells).groups.length > 0) {
         cells[cell.row]![cell.column] = null;
         continue;
       }
@@ -951,7 +991,8 @@ function assignShiftDirections(cells: (Piece | null)[][], blockedKeys: ReadonlyS
   }
 }
 
-function generateScatter(seed: number, profile: WomboProfile): WomboState {
+function generateScatter(seed: number, profile: WomboProfile, shared: boolean): WomboState {
+  const scan = shared ? scanSharedWomboGroups : scanWomboGroups;
   const rng = new Pcg32();
   rng.seed32(seed);
   let best: { state: WomboState; opportunity: number } | null = null;
@@ -971,11 +1012,11 @@ function generateScatter(seed: number, profile: WomboProfile): WomboState {
         direction: DIRECTIONS[rng.randBound(4)]!,
       });
     }
-    if (scanWomboGroups(cells).groups.length > 0) continue;
-    clusterSameShapes(rng, cells);
-    if (scanWomboGroups(cells).groups.length > 0) continue;
+    if (scan(cells).groups.length > 0) continue;
+    clusterSameShapes(rng, cells, scan);
+    if (scan(cells).groups.length > 0) continue;
     const opportunity = opportunityScore(cells);
-    const state = stateFromBoard(seed, profile, cells, blocked);
+    const state = stateFromBoard(seed, profile, cells, blocked, shared);
     if (best == null || opportunity > best.opportunity) best = { state, opportunity };
     if (best.opportunity >= 8 && attempt >= 8) break;
   }
@@ -983,7 +1024,8 @@ function generateScatter(seed: number, profile: WomboProfile): WomboState {
   return best.state;
 }
 
-function generateNearGroups(seed: number, profile: WomboProfile): WomboState {
+function generateNearGroups(seed: number, profile: WomboProfile, shared: boolean): WomboState {
+  const scan = shared ? scanSharedWomboGroups : scanWomboGroups;
   const rng = new Pcg32();
   rng.seed32(seed);
   let best: { state: WomboState; opportunity: number; completing: number; regions: number } | null =
@@ -1000,21 +1042,21 @@ function generateNearGroups(seed: number, profile: WomboProfile): WomboState {
     for (let group = 0; group < profile.nearGroupCount; group++) {
       if (remaining < 3) break;
       const shape = SHAPES[group % 3]!;
-      if (plantNearGroup(rng, cells, blockedKeysSet, shape, group % 4)) {
+      if (plantNearGroup(rng, cells, blockedKeysSet, shape, group % 4, scan)) {
         remaining -= 3;
         shapeCounts[group % 3]! += 3;
       }
     }
-    if (!fillPairsThenSingles(rng, cells, blockedKeysSet, remaining, shapeCounts)) {
+    if (!fillPairsThenSingles(rng, cells, blockedKeysSet, remaining, shapeCounts, scan)) {
       lastReason = 'fill';
       continue;
     }
     assignShiftDirections(cells, blockedKeysSet);
-    if (scanWomboGroups(cells).groups.length > 0) {
+    if (scan(cells).groups.length > 0) {
       lastReason = 'starting_group';
       continue;
     }
-    const metrics = measureOpportunity(cells, blocked);
+    const metrics = measureOpportunity(cells, blocked, scan);
     if (metrics.completingCells < profile.minCompletingCells) {
       lastReason = 'completing';
       continue;
@@ -1031,7 +1073,7 @@ function generateNearGroups(seed: number, profile: WomboProfile): WomboState {
       lastReason = 'single_choice';
       continue;
     }
-    const state = stateFromBoard(seed, profile, cells, blocked);
+    const state = stateFromBoard(seed, profile, cells, blocked, shared);
     const preview =
       profile.layout === 'chainGroups'
         ? previewWomboChains(state)
@@ -1069,10 +1111,20 @@ export function generateWomboChallenge(
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
     throw new Error('seed');
   }
+  return generateWithGeometry(seed, profile, false);
+}
+
+/** Offline v3 candidate. Existing endpoint remains v1-pinned. */
+export function generateSharedWomboChallenge(seed: number, profile: WomboProfile): WomboState {
+  if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) throw new Error('seed');
+  return generateWithGeometry(seed, profile, true);
+}
+
+function generateWithGeometry(seed: number, profile: WomboProfile, shared: boolean): WomboState {
   if (profile.layout === 'nearGroups' || profile.layout === 'chainGroups') {
-    return generateNearGroups(seed, profile);
+    return generateNearGroups(seed, profile, shared);
   }
-  return generateScatter(seed, profile);
+  return generateScatter(seed, profile, shared);
 }
 
 export function previewWomboChains(state: WomboState): {
@@ -1103,7 +1155,7 @@ export function previewWomboChains(state: WomboState): {
         }
         const probe = state.cells.map((boardRow) => [...boardRow]);
         probe[row]![column] = piece;
-        if (scanWomboGroups(probe).groups.length === 0) continue;
+        if (!sharedIdentity(state) && scanWomboGroups(probe).groups.length === 0) continue;
         tried += 1;
         const applied = applyWomboCoreMove(state, {
           offerIndex: offer as 0 | 1 | 2,
@@ -1124,6 +1176,7 @@ export function previewWomboChains(state: WomboState): {
 }
 
 export function applyWomboPlayMove(state: WomboState, move: Move): WomboMoveResult {
+  if (state.rulesetId !== WOMBO_RULESET_ID) return { ok: false, kind: 'unsafe', reason: 'legacyWomboIdentityRequired', state };
   const core = applyWomboCoreMove(state, move);
   if (!core.ok) return core;
   const bonus = bonusMovesForWaves(core.waveCount);
@@ -1186,4 +1239,142 @@ export function stateWire(state: WomboState): Record<string, unknown> {
     bonusMovesGranted: state.bonusMovesGranted,
     bestWaveCount: state.bestWaveCount,
   };
+}
+
+/** Index-addressed row source, matching Dart generateCelestialFlowRow.
+ * This is the arcade seed stream, NOT ranked's private HMAC plan. */
+export function sharedWomboRow(seed: number, rowIndex: number): readonly (Piece | null)[] {
+  if (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff ||
+      !Number.isSafeInteger(rowIndex) || rowIndex < 0) throw new Error('invalid_wombo_row_index');
+  const rng = new Pcg32();
+  rng.seed32(createHash('sha256').update(`pzd.celestial-flow.row.v1:${seed}:8:${rowIndex}`).digest().readUInt32BE(0));
+  const columns = Array.from({ length: 8 }, (_, i) => i);
+  shuffle(rng, columns);
+  const occupied = new Set(columns.slice(0, 6 + rng.randBound(2)));
+  const row: (Piece | null)[] = Array.from({ length: 8 }, () => null);
+  for (let c = 0; c < 8; c++) {
+    if (!occupied.has(c)) continue;
+    const shapes = SHAPES.filter(shape => c < 2 || row[c - 1]?.shape !== shape || row[c - 2]?.shape !== shape);
+    row[c] = freezePiece({ shape: shapes[rng.randBound(shapes.length)]!, direction: DIRECTIONS[rng.randBound(4)]! });
+  }
+  return Object.freeze(row);
+}
+
+export type SharedWomboCelestialState = Readonly<{
+  board: WomboState;
+  queue: readonly (readonly (Piece | null)[])[];
+  nextRowIndex: number;
+}>;
+export type SharedWomboRowEvent = Readonly<{
+  entered: readonly (Piece | null)[];
+  exited: readonly (Piece | null)[];
+  exitedBlocked: readonly Coordinate[];
+  after: SharedWomboCelestialState;
+}>;
+export type SharedWomboCelestialResult =
+  | Readonly<{ ok: true; state: SharedWomboCelestialState; move: WomboMoveApplied; rows: readonly SharedWomboRowEvent[]; preFlowWaves: number }>
+  | Readonly<{ ok: false; state: SharedWomboCelestialState; reason: string }>;
+
+function freezeSharedEnvelope(board: WomboState, queue: readonly (readonly (Piece | null)[])[], nextRowIndex: number): SharedWomboCelestialState {
+  if (!sharedIdentity(board) || queue.length !== CELESTIAL_QUEUE_DEPTH ||
+      queue.some(row => row.length !== 8) || !Number.isSafeInteger(nextRowIndex) ||
+      nextRowIndex < queue.length) throw new Error('invalid_shared_wombo_envelope');
+  return Object.freeze({ board, queue: freezeCells(queue), nextRowIndex });
+}
+
+/** Candidate-only start; legacy replay registry does not call this. */
+export function startSharedWomboCelestial(seed: number, profile: WomboProfile): SharedWomboCelestialState {
+  const board = generateSharedWomboChallenge(seed, profile);
+  if (!hasLegal(board) || scanSharedWomboGroups(board.cells).groups.length > 0) throw new Error('invalid_shared_wombo_start');
+  return freezeSharedEnvelope(board, Array.from({ length: CELESTIAL_QUEUE_DEPTH }, (_, i) => sharedWomboRow(seed, i)), CELESTIAL_QUEUE_DEPTH);
+}
+
+function resolveSharedSeam(board: WomboState, cells: readonly (readonly (Piece | null)[])[], blocked: readonly Coordinate[]): WomboMoveApplied {
+  const sample = freezePiece({ shape: 'circle', direction: 'up' });
+  const temporary = freezeState({
+    ...board, cells: emptyCells(), blocked, offers: [live(sample), live(sample), live(sample)],
+    futurePieces: [], score: 0, turnsUsed: 0, moveLimit: 1, status: 'in_progress',
+  });
+  const result = resolveApplied(temporary, {
+    ok: true, kind: 'applied', before: carrier(temporary), placedPiece: sample,
+    landing: freezeCoord(0, 0), offerIndex: 0, cells, turnsUsed: 1, score: 0,
+    offerConsumption: { kind: 'deferred', offerIndex: 0 },
+  }, true);
+  if (!result.ok) throw new Error('shared_wombo_seam_' + result.reason);
+  return result;
+}
+
+/** Whole placement + all base waves + FIFO row/seam waves. No player identity, no
+ * network or XP mutation; bounds reject atomically rather than trim rewards. */
+export function applySharedWomboCelestialMove(state: SharedWomboCelestialState, move: Move): SharedWomboCelestialResult {
+  const fail = (reason: string): SharedWomboCelestialResult => ({ ok: false, state, reason });
+  try {
+    freezeSharedEnvelope(state.board, state.queue, state.nextRowIndex);
+    const base = applyWomboCoreMove(state.board, move);
+    if (!base.ok) return fail(base.reason);
+    const before = state.board;
+    const after = base.state;
+    let cells = after.cells, blocked = after.blocked, queue = state.queue, nextRowIndex = state.nextRowIndex;
+    const waves = [...base.waves];
+    const rowEvents: SharedWomboRowEvent[] = [];
+    let pending = waves.reduce((n, wave) => n + wave.matchedGroups.length, 0);
+    let scoreDelta = base.scoreDelta;
+    const add = (a: number, b: number) => checkedNonNegAdd(a, b, () => { throw new Error('scoreOverflow'); });
+    while (pending > 0) {
+      if (rowEvents.length >= CELESTIAL_MAX_ROWS_PER_TURN ||
+          rowEvents.length + pending > CELESTIAL_MAX_ROWS_PER_TURN) return fail('waveBoundExceeded');
+      pending--;
+      const entered = queue[0]!;
+      const exited = cells[7]!;
+      const exitedBlocked = blocked.filter(coord => coord.row === 7);
+      cells = freezeCells([entered, ...cells.slice(0, 7)]);
+      blocked = Object.freeze(blocked.filter(coord => coord.row < 7)
+        .map(coord => freezeCoord(coord.row + 1, coord.column)));
+      queue = freezeCells([...queue.slice(1), sharedWomboRow(before.seed, nextRowIndex)]);
+      nextRowIndex++;
+      rowEvents.push(Object.freeze({
+        entered, exited, exitedBlocked: Object.freeze(exitedBlocked),
+        after: freezeSharedEnvelope(freezeState({ ...after, cells, blocked }), queue, nextRowIndex),
+      }));
+      const seam = resolveSharedSeam(after, cells, blocked);
+      for (const local of seam.waves) {
+        if (waves.length >= CELESTIAL_MAX_WAVES_PER_TURN) return fail('waveBoundExceeded');
+        const waveIndex = waves.length + 1;
+        const delta = local.matchedGroups.reduce((n, group) => n + womboGroupScore(group.groupSize, waveIndex), 0);
+        scoreDelta = add(scoreDelta, delta);
+        waves.push(Object.freeze({ ...local, waveIndex, scoreDelta: delta }));
+        pending += local.matchedGroups.length;
+      }
+      cells = seam.state.cells;
+    }
+    if (scanSharedWomboGroups(cells).groups.length > 0) return fail('invalidFinalState');
+    const bonus = bonusMovesForWaves(waves.length);
+    const moveLimit = add(before.moveLimit, bonus);
+    const probe = freezeState({ ...after, cells, blocked, moveLimit, status: 'in_progress',
+      score: add(before.score, scoreDelta), bonusMovesGranted: add(before.bonusMovesGranted, bonus),
+      bestWaveCount: Math.max(before.bestWaveCount, waves.length) });
+    const board = freezeState({ ...probe, status: probe.turnsUsed >= moveLimit || !hasLegal(probe) ? 'ended' : 'in_progress' });
+    const result: WomboMoveApplied = Object.freeze({
+      ok: true, landing: base.landing, turnsUsed: base.turnsUsed, scoreDelta, waveCount: waves.length,
+      bonusMovesAwarded: bonus, comboLevel: comboLevel(waves.length), waves: Object.freeze(waves), state: board,
+    });
+    return Object.freeze({ ok: true, state: freezeSharedEnvelope(board, queue, nextRowIndex),
+      move: result, rows: Object.freeze(rowEvents), preFlowWaves: base.waves.length });
+  } catch {
+    return fail('resolutionCorrupt');
+  }
+}
+
+
+/** Deterministic offline completion replay. This does not admit new requests to
+ * the old completion endpoint, nor grant a receipt or XP. */
+export function replaySharedWomboCelestial(seed: number, moves: readonly Move[], profile: WomboProfile) {
+  let state = startSharedWomboCelestial(seed, profile);
+  for (const move of moves) {
+    if (state.board.status === 'ended') return { ok: false as const, reason: 'game_ended', state };
+    const out = applySharedWomboCelestialMove(state, move);
+    if (!out.ok) return out;
+    state = out.state;
+  }
+  return { ok: true as const, state };
 }
