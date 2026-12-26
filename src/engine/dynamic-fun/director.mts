@@ -1056,3 +1056,49 @@ export function generateMedianGeometricExperimentCore(balance: DfdBalance, seed:
   candidates.sort((a, b) => a.score - b.score || a.candidateIndex - b.candidateIndex);
   return candidates[Math.floor(candidates.length / 2)] ?? null;
 }
+
+// PZD-79 offline calibration: retain a high-value visible move while reducing
+// the second moment of the immediate score of a uniformly random legal move.
+// No runtime generator selects this; all eight candidates use the existing
+// seed domain, board construction, pool and authoritative geometric probe.
+export function generateSelectiveGeometricExperimentCore(balance: DfdBalance, seed: number): DfdGenerated | null {
+  if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff ||
+      !Number.isInteger(balance.occupiedCount) || balance.occupiedCount < 3 ||
+      balance.occupiedCount + balance.obstacleCount >= balance.boardSize ** 2) return null;
+  const domain = seeded(domainSeed(seed));
+  const candidates: { generated: DfdGenerated; best: number; sumSquares: number; legal: number }[] = [];
+  let attempts = 0;
+  for (let i = 0; i < 8 && attempts < 256; i++) {
+    const built = buildCandidate(domain, balance, seed, 256 - attempts, sharedGeometry);
+    attempts += built.attempts;
+    if (built.state === null || built.supply === null) continue;
+    const state = built.state;
+    let legal = 0;
+    let best = 0;
+    let sumSquares = 0;
+    for (let slot = 0; slot < state.offers.length; slot++) {
+      if (state.offers[slot]?.kind !== 'piece') continue;
+      for (let row = 0; row < state.boardSize; row++) for (let column = 0; column < state.boardSize; column++) {
+        if (state.cells[row]![column] !== null || isBlocked(state, row, column)) continue;
+        const out = sharedGeometry.apply(state, { offerIndex: slot as 0 | 1 | 2, tap: { row, column } });
+        if (out.kind !== 'applied') continue;
+        legal++;
+        best = Math.max(best, out.scoreDelta);
+        sumSquares += out.scoreDelta * out.scoreDelta;
+      }
+    }
+    if (legal === 0 || !Number.isSafeInteger(sumSquares)) continue;
+    candidates.push({ generated: { state, supply: built.supply, attempts, score: best, candidateIndex: i }, best, sumSquares, legal });
+  }
+  if (candidates.length === 0) return null;
+  const bestScores = candidates.map(c => c.best).sort((a, b) => a - b);
+  const floor = bestScores[Math.floor(bestScores.length / 2)]!;
+  const eligible = candidates.filter(c => c.best >= floor);
+  eligible.sort((a, b) => {
+    // Exact rational comparison, without a rounded floating ranking threshold.
+    const left = BigInt(a.sumSquares) * BigInt(b.legal);
+    const right = BigInt(b.sumSquares) * BigInt(a.legal);
+    return left < right ? -1 : left > right ? 1 : b.best - a.best || a.generated.candidateIndex - b.generated.candidateIndex;
+  });
+  return eligible[0]?.generated ?? null;
+}

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { reduceExperimentRows } from './pzd79-ranked-calibration-rows.mts';
-import { generateMedianGeometricExperimentCore } from '../src/engine/dynamic-fun/director.mts';
+import { reduceExperimentRows, diversifyExperimentRows } from './pzd79-ranked-calibration-rows.mts';
+import { generateMedianGeometricExperimentCore, generateSelectiveGeometricExperimentCore } from '../src/engine/dynamic-fun/director.mts';
 // Offline statistics only. Uses actual Celestial ranked execution, not mocks.
 // Candidate states are not accepted by legacy server/manifest serialization.
 import { createHash } from 'node:crypto';
@@ -84,6 +84,9 @@ function play(engine: Engine, initial: CelestialRankedState | null, seed: number
 
 const densityTrim = integerArg('density-trim', 0);
 const rowMin = process.argv.includes('--min-row');
+const initialSelector = process.argv.find(a => a.startsWith('--initial-selector='))?.split('=')[1] ?? 'median';
+if (initialSelector !== 'median' && initialSelector !== 'selective') throw new Error('initial-selector');
+const diversifyRows = process.argv.includes('--diversify-rows');
 const rowReductionBps = integerArg('row-reduction-bps', rowMin ? 10000 : 0);
 if (rowReductionBps > 10000 || (rowMin && rowReductionBps !== 10000)) throw new Error('row-reduction-bps');
 const difficulty = (process.argv.find(a => a.startsWith('--difficulty='))?.split('=')[1] ?? 'easy') as CelestialDifficulty;
@@ -102,15 +105,17 @@ if (oldRows.size !== archiveRows.length) throw new Error('duplicate paired archi
 for (let seed = offset; seed < offset + count; seed++) {
   const source = generatePrivateCelestialRowPlan(syntheticKey, `pzd79-offline-${seed}-${difficulty}`, 1, balance.boardSize, balance.moveLimit);
   const oldDigest = privateCelestialPlanDigest(source);
-  const plan = reduceExperimentRows(source, seed, rowReductionBps);
+  const reduced = reduceExperimentRows(source, seed, rowReductionBps);
+  const plan = diversifyRows ? diversifyExperimentRows(reduced) : reduced;
   const digest = privateCelestialPlanDigest(plan);
   const candidate = bindGeometricRankedExperiment(plan, digest, difficulty);
-  const generated = generateMedianGeometricExperimentCore({ ...balance, occupiedCount: balance.occupiedCount - densityTrim }, seed);
+  const generate = initialSelector === 'selective' ? generateSelectiveGeometricExperimentCore : generateMedianGeometricExperimentCore;
+  const generated = generate({ ...balance, occupiedCount: balance.occupiedCount - densityTrim }, seed);
   const initial = generated === null ? null : Object.freeze({ board: generated.state, supply: generated.supply, planDigest: digest, cursor: 0, experiment: GEOMETRIC_RANKED_EXPERIMENT });
   for (const bot of bots) {
     const row = oldRows.get(seed + '/' + bot);
     if (!row || row.digest !== oldDigest) throw new Error('paired seed mismatch');
     const game = play(candidate, initial, seed, bot, true);
-    console.log(JSON.stringify({ seed, difficulty, bot, old: row.old, baseline: row.candidate, candidate: game, rowMin: rowReductionBps === 10000, rowReductionBps, densityTrim, samePlan: oldDigest === digest }));
+    console.log(JSON.stringify({ seed, difficulty, bot, old: row.old, baseline: row.candidate, candidate: game, rowMin: rowReductionBps === 10000, rowReductionBps, densityTrim, initialSelector, diversifyRows, baselinePlanDigest: oldDigest, candidatePlanDigest: digest, samePlan: oldDigest === digest }));
   }
 }

@@ -20,3 +20,40 @@ export function reduceExperimentRows(
     return Object.freeze(row.map((p, c) => c === removed ? null : p));
   })) });
 }
+
+/** Rearrange only existing pieces within each row. Decrease same-shape
+ * adjacent occupied neighbours, never create a horizontal run of three.
+ * Entire plan remains independent of player inputs, no supply count change. */
+export function diversifyExperimentRows(source: PrivateCelestialRowPlan): PrivateCelestialRowPlan {
+  const adjacent = (row: PrivateCelestialRowPlan['rows'][number]): number =>
+    row.reduce((n, p, i) => n + Number(i > 0 && p !== null && p.shape === row[i - 1]?.shape), 0);
+  const hasRun = (row: PrivateCelestialRowPlan['rows'][number]): boolean =>
+    row.some((p, i) => i > 1 && p !== null && p.shape === row[i - 1]?.shape && p.shape === row[i - 2]?.shape);
+  const rows = source.rows.map(row => {
+    let best = adjacent(row);
+    if (best === 0) return row;
+    const work = [...row];
+    // Every accepted swap strictly reduces the non-negative objective.
+    for (;;) {
+      let choice: [number, number] | undefined;
+      let score = best;
+      for (let i = 0; i < work.length; i++) for (let j = i + 1; j < work.length; j++) {
+        const a = work[i];
+        const b = work[j];
+        if (a == null || b == null || a.shape === b.shape) continue;
+        work[i] = b; work[j] = a;
+        const candidate = adjacent(work);
+        if (candidate < score && !hasRun(work)) { score = candidate; choice = [i, j]; }
+        work[i] = a; work[j] = b;
+      }
+      if (!choice) break;
+      const [i, j] = choice;
+      const a = work[i]!;
+      work[i] = work[j]!;
+      work[j] = a;
+      best = score;
+    }
+    return Object.freeze(work);
+  });
+  return Object.freeze({ ...source, rows: Object.freeze(rows) });
+}
