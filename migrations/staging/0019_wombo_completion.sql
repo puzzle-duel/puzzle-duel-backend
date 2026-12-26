@@ -22,3 +22,7 @@ CREATE TABLE IF NOT EXISTS public.wombo_completion (
 );
 
 REVOKE ALL ON public.wombo_completion FROM PUBLIC;
+
+-- The isolated app runtime may append/read verified completions, never mutate them.
+REVOKE ALL ON public.wombo_completion FROM pzd_app_runtime;
+GRANT SELECT, INSERT ON public.wombo_completion TO pzd_app_runtime;
