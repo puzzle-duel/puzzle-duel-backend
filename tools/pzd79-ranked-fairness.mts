@@ -12,7 +12,7 @@ import { hasGeometricMatch } from '../src/engine/shared/geometric-piece.mts';
 
 type Bot = 'random' | 'greedy';
 type Engine = { start(seed: number): CelestialRankedState; apply(state: CelestialRankedState, move: Move): CelestialRankedOutcome };
-type Game = { status: 'completed' | 'unsafe' | 'generation_failed'; score: number; turns: number; groups: number; waves: number; cleared: number; rows: number; firstScore: number; initialLegal: number; end: string; boardFingerprint: string };
+type Game = { status: 'completed' | 'unsafe' | 'generation_failed'; score: number; turns: number; groups: number; waves: number; cleared: number; rows: number; firstScore: number; initialLegal: number; end: string; boardFingerprint: string; runtimeMs: number };
 const difficultyList: CelestialDifficulty[] = ['easy', 'medium', 'hard'];
 const bots: Bot[] = ['random', 'greedy'];
 const syntheticKey = createHash('sha256').update('pzd79-offline-fairness-test-vector-not-runtime-secret').digest();
@@ -52,14 +52,15 @@ function pick(board: GameState, candidates: Move[], bot: Bot, rng: Pcg32, geomet
   return best;
 }
 function play(engine: Engine, initial: CelestialRankedState | null, seed: number, bot: Bot, geometric: boolean): Game {
+  const started = performance.now();
   const rng = new Pcg32();
   rng.seed32((seed ^ 0x71f0cb12) >>> 0);
-  if (initial === null) return { status: 'generation_failed', score: 0, turns: 0, groups: 0, waves: 0, cleared: 0, rows: 0, firstScore: 0, initialLegal: 0, end: 'generation_failed', boardFingerprint: '' };
+  if (initial === null) return { status: 'generation_failed', score: 0, turns: 0, groups: 0, waves: 0, cleared: 0, rows: 0, firstScore: 0, initialLegal: 0, end: 'generation_failed', boardFingerprint: '', runtimeMs: 0 };
   let state = initial;
   const fingerprint = createHash('sha256').update(canonicalJsonV3({ cells: state.board.cells, blocked: state.board.blocked, offers: state.board.offers })).digest('hex');
   const initialLegal = moves(state.board).length;
   let groups = 0, waves = 0, cleared = 0, rows = 0, firstScore = 0;
-  const result = (status: Game['status'], end: string): Game => ({ status, score: state.board.score, turns: state.board.turnsUsed, groups, waves, cleared, rows, firstScore, initialLegal, end, boardFingerprint: fingerprint });
+  const result = (status: Game['status'], end: string): Game => ({ status, score: state.board.score, turns: state.board.turnsUsed, groups, waves, cleared, rows, firstScore, initialLegal, end, boardFingerprint: fingerprint, runtimeMs: Math.round(performance.now() - started) });
   while (state.board.status === 'in_progress') {
     const options = moves(state.board);
     if (options.length === 0 || state.board.turnsUsed >= state.board.moveLimit) return result('unsafe', 'illegal_in_progress_state');
@@ -86,7 +87,7 @@ function start(engine: Engine, seed: number): CelestialRankedState | null {
 const offset = integerArg('offset', 0);
 const count = integerArg('count', 10000);
 const cohort = process.argv.find(a => a.startsWith('--cohort='))?.split('=')[1] ?? 'full-generator';
-if (!['full-generator', 'common-start'].includes(cohort)) throw new Error('cohort');
+if (!['full-generator', 'common-start', 'both'].includes(cohort)) throw new Error('cohort');
 const selected = process.argv.find(a => a.startsWith('--difficulty='))?.split('=')[1];
 if (selected !== undefined && !difficultyList.includes(selected as CelestialDifficulty)) throw new Error('difficulty');
 if (count === 0 || offset + count > 0x100000000) throw new Error('seed range');
@@ -97,17 +98,28 @@ for (const difficulty of selected ? [selected as CelestialDifficulty] : difficul
     const digest = privateCelestialPlanDigest(plan);
     const legacy = bindCelestialRankedEngine(plan, digest, difficulty);
     const candidate = bindGeometricRankedExperiment(plan, digest, difficulty);
+    const legacyStart = performance.now();
     const a = start(legacy, seed);
+    const legacyGenerationMs = Math.round(performance.now() - legacyStart);
     // Common-start cohort holds the old board/offer/supply snapshot constant.
     // Invalid candidate starts are reported as exclusions; never silently repair.
-    const generated = cohort === 'full-generator' ? start(candidate, seed) : null;
-    const excluded = cohort === 'common-start' && a !== null && hasGeometricMatch(a.board.cells);
-    const b = cohort === 'full-generator' ? generated : a === null || excluded ? null :
+    const candidateStart = performance.now();
+    const full = cohort !== 'common-start';
+    const generated = full ? start(candidate, seed) : null;
+    const candidateGenerationMs = full ? Math.round(performance.now() - candidateStart) : null;
+    const excluded = a !== null && hasGeometricMatch(a.board.cells);
+    const common = a === null || excluded ? null :
       Object.freeze({ ...a, experiment: GEOMETRIC_RANKED_EXPERIMENT });
     for (const bot of bots) {
       const oldGame = play(legacy, a, seed, bot, false);
-      const newGame = excluded ? { status: 'excluded_initial_geometry' } : play(candidate, b, seed, bot, true);
-      console.log(JSON.stringify({ seed, difficulty, bot, cohort: 'paired-seed-' + cohort, digest, old: oldGame, candidate: newGame }));
+      if (full) {
+        const newGame = play(candidate, generated, seed, bot, true);
+        console.log(JSON.stringify({ seed, difficulty, bot, cohort: 'paired-seed-full-generator', digest, legacyGenerationMs, candidateGenerationMs, old: oldGame, candidate: newGame }));
+      }
+      if (cohort !== 'full-generator') {
+        const newGame = excluded ? { status: 'excluded_initial_geometry' } : play(candidate, common, seed, bot, true);
+        console.log(JSON.stringify({ seed, difficulty, bot, cohort: 'paired-seed-common-start', digest, legacyGenerationMs, candidateGenerationMs: null, old: oldGame, candidate: newGame }));
+      }
     }
   }
 }

@@ -11,3 +11,5 @@ Node 24 local smoke: 10 seeds per difficulty × random/greedy × legacy/candidat
 Harness: `node --experimental-strip-types tools/pzd79-ranked-fairness.mts --count=10000 --difficulty=hard --cohort=full-generator`; repeat easy/medium and common-start. Output JSONL; preserve raw rows and summarize only completed pairs; include exclusions and unsafe/generation failures separately. Use independent offset shards without overlap.
 
 Raw smoke evidence: `docs/engine/PZD-79-ranked-smoke.jsonl` (64 paired rows; synthetic seeds only). This is a preflight, not a fairness gate. Backend draft PR #123 targets version/0.0.10. Practice and Wombo client candidate flows are in draft PR #119, live routing remains unchanged.
+
+Full fairness workflow: `.github/workflows/pzd79-ranked-fairness.yml` uses Node 26 preflight/typecheck, 30 independent shards (1000 seeds each; easy/medium/hard, both bots and both cohorts with shared legacy evidence), exact coverage/plan checks and raw + summary artifacts. A successful completeness check is never an activation approval. Local 1 seed per difficulty both-cohort summary smoke PASS; full run pending at this commit.
