@@ -57,3 +57,12 @@ Each file below was read from the feature branch base; current implementation gu
 - No feature flags or silent fallback. New pinned contracts and same scan/clear/shift/supply/row behavior in all three modes.
 - Full 10k per difficulty, common-start vs full-generator cohorts, exact deterministic Dart/TS replay parity, and owner acceptance before ranked activation.
 - Verify all approved UI/tutorial, scoring, offline XP, diagnostics and physical UAT before release. No staging DB reset/deploy in this checkpoint.
+
+## Additional architecture/security audit
+- `docs/adr/ADR-T01-tournament-ranked-session.md` — reviewed; historical/auth/security/product contract retained.
+- `docs/adr/ADR-T02-tournament-core-protocol-security.md` — reviewed; historical/auth/security/product contract retained.
+- `docs/architecture/PZD-38-TOURNAMENT-CORE-PROTOCOL-SECURITY-CONTRACT.md` — reviewed; historical/auth/security/product contract retained.
+- `docs/architecture/TOURNAMENT-V1-IMPLEMENTATION-READY-ARCHITECTURE.md` — reviewed; historical/auth/security/product contract retained.
+- `docs/features/PZD-55-weekly-tournament-hub.md` — reviewed; historical/auth/security/product contract retained.
+- `docs/tournament/PZD-40-RANKED-HTTP-FEATURE-GATE.md` — reviewed; historical/auth/security/product contract retained.
+- `docs/tournament/PZD-42-UAT.md` — reviewed; historical/auth/security/product contract retained.
