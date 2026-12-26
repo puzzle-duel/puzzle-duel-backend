@@ -1036,3 +1036,23 @@ function generateWithGeometry(balance: DfdBalance, seed: number, geometry: DfdGe
   }
   return best;
 }
+
+// PZD-79 offline calibration only. No live generator or wire contract selects this.
+
+export function generateMedianGeometricExperimentCore(balance: DfdBalance, seed: number): DfdGenerated | null {
+  if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) return null;
+  if (!Number.isInteger(balance.occupiedCount) || balance.occupiedCount < 3 ||
+      balance.occupiedCount + balance.obstacleCount >= balance.boardSize ** 2) return null;
+  const domain = seeded(domainSeed(seed));
+  const candidates: DfdGenerated[] = [];
+  let attempts = 0;
+  for (let i = 0; i < 8 && attempts < 256; i++) {
+    const built = buildCandidate(domain, balance, seed, 256 - attempts, sharedGeometry);
+    attempts += built.attempts;
+    if (built.state === null || built.supply === null) continue;
+    const score = scoreInitialBoard(built.state, 120, seeded(probeSeed(seed, i)), sharedGeometry);
+    candidates.push({ state: built.state, supply: built.supply, attempts, score, candidateIndex: i });
+  }
+  candidates.sort((a, b) => a.score - b.score || a.candidateIndex - b.candidateIndex);
+  return candidates[Math.floor(candidates.length / 2)] ?? null;
+}

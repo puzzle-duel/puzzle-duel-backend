@@ -1,0 +1,1077 @@
+{
+  "method": "offline median initial opportunity, deterministic min row candidate; historical archived full paired seed baseline",
+  "status": "EXPLORATORY_NOT_ACCEPTANCE",
+  "seedRanges": {
+    "pilot": [
+      200,
+      239
+    ],
+    "holdout": [
+      400,
+      459
+    ]
+  },
+  "profiles": [
+    {
+      "id": "easy-2",
+      "difficulty": "easy",
+      "densityTrim": 2,
+      "minRow": true,
+      "seeds": 40,
+      "seedMin": 200,
+      "seedMax": 239,
+      "games": 80,
+      "sha256": "bdf221abf8af05341cd3d8bfa529add365c526ad943366cdf580f619d81e2bfe",
+      "metrics": {
+        "old": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 2827.5,
+            "median": 2400.0,
+            "p90": 6000,
+            "p95": 6600,
+            "variance": 4395493.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 4.925,
+            "meanRows": 5.25,
+            "meanGroups": 5.25
+          },
+          "greedy": {
+            "mean": 18490,
+            "median": 18350.0,
+            "p90": 26900,
+            "p95": 28300,
+            "variance": 31736900,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 33.225,
+            "meanRows": 34.4,
+            "meanGroups": 34.4
+          }
+        },
+        "baseline": {
+          "greedyWins": 39,
+          "random": {
+            "mean": 6660,
+            "median": 5250.0,
+            "p90": 11600,
+            "p95": 11800,
+            "variance": 39610400,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 7.925,
+            "meanRows": 8.325,
+            "meanGroups": 8.325
+          },
+          "greedy": {
+            "mean": 29957.5,
+            "median": 26550.0,
+            "p90": 43200,
+            "p95": 58600,
+            "variance": 192937443.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 37.975,
+            "meanRows": 39.45,
+            "meanGroups": 39.45
+          }
+        },
+        "candidate": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 3150,
+            "median": 2450.0,
+            "p90": 6100,
+            "p95": 8200,
+            "variance": 6534500,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 4.7,
+            "meanRows": 4.9,
+            "meanGroups": 4.9
+          },
+          "greedy": {
+            "mean": 16850,
+            "median": 16800.0,
+            "p90": 22700,
+            "p95": 24300,
+            "variance": 22182500,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 28.9,
+            "meanRows": 29.425,
+            "meanGroups": 29.425
+          }
+        }
+      }
+    },
+    {
+      "id": "easy-4-min-holdout",
+      "difficulty": "easy",
+      "densityTrim": 4,
+      "minRow": true,
+      "seeds": 60,
+      "seedMin": 400,
+      "seedMax": 459,
+      "games": 120,
+      "sha256": "ee9e1f50330d5f0aa877178c037bfe34251dafe9b0cfc5feaa956acb2058ce8b",
+      "metrics": {
+        "old": {
+          "greedyWins": 60,
+          "random": {
+            "mean": 3480,
+            "median": 3050.0,
+            "p90": 6100,
+            "p95": 7300,
+            "variance": 8635933.33,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 5.75,
+            "meanRows": 6.05,
+            "meanGroups": 6.05
+          },
+          "greedy": {
+            "mean": 20791.67,
+            "median": 19450.0,
+            "p90": 29100,
+            "p95": 33300,
+            "variance": 58512430.56,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 35.033,
+            "meanRows": 36.55,
+            "meanGroups": 36.55
+          }
+        },
+        "baseline": {
+          "greedyWins": 60,
+          "random": {
+            "mean": 5800,
+            "median": 5200.0,
+            "p90": 11400,
+            "p95": 12900,
+            "variance": 21136666.67,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 7,
+            "meanRows": 7.333,
+            "meanGroups": 7.333
+          },
+          "greedy": {
+            "mean": 31983.33,
+            "median": 28600.0,
+            "p90": 48600,
+            "p95": 52400,
+            "variance": 181374722.22,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 38.733,
+            "meanRows": 40.5,
+            "meanGroups": 40.5
+          }
+        },
+        "candidate": {
+          "greedyWins": 60,
+          "random": {
+            "mean": 2708.33,
+            "median": 2050.0,
+            "p90": 5100,
+            "p95": 6000,
+            "variance": 4670097.22,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 4.533,
+            "meanRows": 4.65,
+            "meanGroups": 4.65
+          },
+          "greedy": {
+            "mean": 15155,
+            "median": 15250.0,
+            "p90": 20100,
+            "p95": 21100,
+            "variance": 19638141.67,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 27.25,
+            "meanRows": 27.6,
+            "meanGroups": 27.6
+          }
+        }
+      }
+    },
+    {
+      "id": "easy-4",
+      "difficulty": "easy",
+      "densityTrim": 4,
+      "minRow": true,
+      "seeds": 40,
+      "seedMin": 200,
+      "seedMax": 239,
+      "games": 80,
+      "sha256": "d1486745e21d1361cf6845d9cdf16d4d6d2182cbfae42c59d44cb844fb738299",
+      "metrics": {
+        "old": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 2827.5,
+            "median": 2400.0,
+            "p90": 6000,
+            "p95": 6600,
+            "variance": 4395493.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 4.925,
+            "meanRows": 5.25,
+            "meanGroups": 5.25
+          },
+          "greedy": {
+            "mean": 18490,
+            "median": 18350.0,
+            "p90": 26900,
+            "p95": 28300,
+            "variance": 31736900,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 33.225,
+            "meanRows": 34.4,
+            "meanGroups": 34.4
+          }
+        },
+        "baseline": {
+          "greedyWins": 39,
+          "random": {
+            "mean": 6660,
+            "median": 5250.0,
+            "p90": 11600,
+            "p95": 11800,
+            "variance": 39610400,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 7.925,
+            "meanRows": 8.325,
+            "meanGroups": 8.325
+          },
+          "greedy": {
+            "mean": 29957.5,
+            "median": 26550.0,
+            "p90": 43200,
+            "p95": 58600,
+            "variance": 192937443.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 37.975,
+            "meanRows": 39.45,
+            "meanGroups": 39.45
+          }
+        },
+        "candidate": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 2800,
+            "median": 2650.0,
+            "p90": 5100,
+            "p95": 5800,
+            "variance": 2726000,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 4.725,
+            "meanRows": 4.85,
+            "meanGroups": 4.85
+          },
+          "greedy": {
+            "mean": 17365,
+            "median": 16000.0,
+            "p90": 25500,
+            "p95": 28600,
+            "variance": 28192775,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 21,
+            "meanWaves": 28.875,
+            "meanRows": 29.65,
+            "meanGroups": 29.65
+          }
+        }
+      }
+    },
+    {
+      "id": "hard-0-normal-holdout",
+      "difficulty": "hard",
+      "densityTrim": 0,
+      "minRow": false,
+      "seeds": 60,
+      "seedMin": 400,
+      "seedMax": 459,
+      "games": 120,
+      "sha256": "77085aac379397cb4b7be372fbbb372a1ea6747498821e20b1d0a0d9f531cdf0",
+      "metrics": {
+        "old": {
+          "greedyWins": 59,
+          "random": {
+            "mean": 1025,
+            "median": 900.0,
+            "p90": 1800,
+            "p95": 2100,
+            "variance": 383541.67,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 2,
+            "meanTurns": 14.967,
+            "meanWaves": 2.633,
+            "meanRows": 2.667,
+            "meanGroups": 2.667
+          },
+          "greedy": {
+            "mean": 4000,
+            "median": 3700.0,
+            "p90": 5900,
+            "p95": 6200,
+            "variance": 2356666.67,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 10.783,
+            "meanRows": 10.8,
+            "meanGroups": 10.8
+          }
+        },
+        "baseline": {
+          "greedyWins": 57,
+          "random": {
+            "mean": 1495,
+            "median": 1200.0,
+            "p90": 2700,
+            "p95": 3100,
+            "variance": 780141.67,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 3.267,
+            "meanRows": 3.283,
+            "meanGroups": 3.283
+          },
+          "greedy": {
+            "mean": 4615,
+            "median": 4350.0,
+            "p90": 7200,
+            "p95": 7900,
+            "variance": 3313608.33,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 10.9,
+            "meanRows": 10.9,
+            "meanGroups": 10.9
+          }
+        },
+        "candidate": {
+          "greedyWins": 60,
+          "random": {
+            "mean": 1170,
+            "median": 1100.0,
+            "p90": 2000,
+            "p95": 2700,
+            "variance": 586100,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 4,
+            "meanTurns": 14.933,
+            "meanWaves": 2.583,
+            "meanRows": 2.6,
+            "meanGroups": 2.6
+          },
+          "greedy": {
+            "mean": 4580,
+            "median": 4700.0,
+            "p90": 6500,
+            "p95": 6700,
+            "variance": 1714600,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 10.9,
+            "meanRows": 10.9,
+            "meanGroups": 10.9
+          }
+        }
+      }
+    },
+    {
+      "id": "hard-0",
+      "difficulty": "hard",
+      "densityTrim": 0,
+      "minRow": true,
+      "seeds": 40,
+      "seedMin": 200,
+      "seedMax": 239,
+      "games": 80,
+      "sha256": "436b3004235803946b3de2b5820bc678ed3cd8d9e5555e48b1f71431e14f0b51",
+      "metrics": {
+        "old": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 1250,
+            "median": 1150.0,
+            "p90": 1800,
+            "p95": 2700,
+            "variance": 834500,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 2,
+            "meanTurns": 14.95,
+            "meanWaves": 3.325,
+            "meanRows": 3.325,
+            "meanGroups": 3.325
+          },
+          "greedy": {
+            "mean": 4265,
+            "median": 4200.0,
+            "p90": 5300,
+            "p95": 6700,
+            "variance": 1588775,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 11.575,
+            "meanRows": 11.6,
+            "meanGroups": 11.6
+          }
+        },
+        "baseline": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 1562.5,
+            "median": 1450.0,
+            "p90": 2300,
+            "p95": 3200,
+            "variance": 686343.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 3.25,
+            "meanRows": 3.275,
+            "meanGroups": 3.275
+          },
+          "greedy": {
+            "mean": 5022.5,
+            "median": 4900.0,
+            "p90": 6300,
+            "p95": 7400,
+            "variance": 1910243.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 11.675,
+            "meanRows": 11.675,
+            "meanGroups": 11.675
+          }
+        },
+        "candidate": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 1047.5,
+            "median": 1150.0,
+            "p90": 1700,
+            "p95": 1900,
+            "variance": 449493.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 3,
+            "meanTurns": 14.925,
+            "meanWaves": 2.375,
+            "meanRows": 2.375,
+            "meanGroups": 2.375
+          },
+          "greedy": {
+            "mean": 3757.5,
+            "median": 3800.0,
+            "p90": 4600,
+            "p95": 4800,
+            "variance": 624943.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 9.675,
+            "meanRows": 9.675,
+            "meanGroups": 9.675
+          }
+        }
+      }
+    },
+    {
+      "id": "hard-2",
+      "difficulty": "hard",
+      "densityTrim": 2,
+      "minRow": true,
+      "seeds": 40,
+      "seedMin": 200,
+      "seedMax": 239,
+      "games": 80,
+      "sha256": "3f398f530f8ee9346f428e63949dabc81e111feae6ea057ad05c2d841a1aa85d",
+      "metrics": {
+        "old": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 1250,
+            "median": 1150.0,
+            "p90": 1800,
+            "p95": 2700,
+            "variance": 834500,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 2,
+            "meanTurns": 14.95,
+            "meanWaves": 3.325,
+            "meanRows": 3.325,
+            "meanGroups": 3.325
+          },
+          "greedy": {
+            "mean": 4265,
+            "median": 4200.0,
+            "p90": 5300,
+            "p95": 6700,
+            "variance": 1588775,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 11.575,
+            "meanRows": 11.6,
+            "meanGroups": 11.6
+          }
+        },
+        "baseline": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 1562.5,
+            "median": 1450.0,
+            "p90": 2300,
+            "p95": 3200,
+            "variance": 686343.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 3.25,
+            "meanRows": 3.275,
+            "meanGroups": 3.275
+          },
+          "greedy": {
+            "mean": 5022.5,
+            "median": 4900.0,
+            "p90": 6300,
+            "p95": 7400,
+            "variance": 1910243.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 11.675,
+            "meanRows": 11.675,
+            "meanGroups": 11.675
+          }
+        },
+        "candidate": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 955,
+            "median": 900.0,
+            "p90": 1800,
+            "p95": 2100,
+            "variance": 339475,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 2.325,
+            "meanRows": 2.325,
+            "meanGroups": 2.325
+          },
+          "greedy": {
+            "mean": 3590,
+            "median": 3650.0,
+            "p90": 4800,
+            "p95": 4900,
+            "variance": 908900,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 15,
+            "meanWaves": 9.15,
+            "meanRows": 9.15,
+            "meanGroups": 9.15
+          }
+        }
+      }
+    },
+    {
+      "id": "medium-0-normal-holdout",
+      "difficulty": "medium",
+      "densityTrim": 0,
+      "minRow": false,
+      "seeds": 60,
+      "seedMin": 400,
+      "seedMax": 459,
+      "games": 120,
+      "sha256": "e6626e5ea887f73de7373aa1f3e75e732127723573ebcf945be03fbe2de09e6e",
+      "metrics": {
+        "old": {
+          "greedyWins": 59,
+          "random": {
+            "mean": 2198.33,
+            "median": 1600.0,
+            "p90": 4500,
+            "p95": 6300,
+            "variance": 4256163.89,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 4.217,
+            "meanRows": 4.3,
+            "meanGroups": 4.3
+          },
+          "greedy": {
+            "mean": 9445,
+            "median": 9100.0,
+            "p90": 12500,
+            "p95": 14000,
+            "variance": 8815141.67,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 21.317,
+            "meanRows": 21.6,
+            "meanGroups": 21.6
+          }
+        },
+        "baseline": {
+          "greedyWins": 57,
+          "random": {
+            "mean": 3241.67,
+            "median": 2300.0,
+            "p90": 5800,
+            "p95": 8400,
+            "variance": 11563097.22,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 4.917,
+            "meanRows": 5.017,
+            "meanGroups": 5.017
+          },
+          "greedy": {
+            "mean": 12248.33,
+            "median": 11050.0,
+            "p90": 17600,
+            "p95": 20000,
+            "variance": 36186163.89,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 21.45,
+            "meanRows": 21.833,
+            "meanGroups": 21.833
+          }
+        },
+        "candidate": {
+          "greedyWins": 59,
+          "random": {
+            "mean": 2680,
+            "median": 1800.0,
+            "p90": 5000,
+            "p95": 5700,
+            "variance": 8464600,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 4.3,
+            "meanRows": 4.4,
+            "meanGroups": 4.4
+          },
+          "greedy": {
+            "mean": 10248.33,
+            "median": 9700.0,
+            "p90": 13400,
+            "p95": 16600,
+            "variance": 11873497.22,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 19.767,
+            "meanRows": 20.033,
+            "meanGroups": 20.033
+          }
+        }
+      }
+    },
+    {
+      "id": "medium-0",
+      "difficulty": "medium",
+      "densityTrim": 0,
+      "minRow": true,
+      "seeds": 40,
+      "seedMin": 200,
+      "seedMax": 239,
+      "games": 80,
+      "sha256": "ed2b95c686164ca2eb4b0e85bb8a83fd52416c53b6a9a783d52c9dc615e03f8e",
+      "metrics": {
+        "old": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 1455,
+            "median": 1200.0,
+            "p90": 3100,
+            "p95": 3200,
+            "variance": 1213475,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 3.45,
+            "meanRows": 3.475,
+            "meanGroups": 3.475
+          },
+          "greedy": {
+            "mean": 8170,
+            "median": 7750.0,
+            "p90": 10800,
+            "p95": 11600,
+            "variance": 4467600,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 19.4,
+            "meanRows": 19.525,
+            "meanGroups": 19.525
+          }
+        },
+        "baseline": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 2212.5,
+            "median": 1950.0,
+            "p90": 3900,
+            "p95": 4300,
+            "variance": 2302593.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 4.125,
+            "meanRows": 4.225,
+            "meanGroups": 4.225
+          },
+          "greedy": {
+            "mean": 10862.5,
+            "median": 10450.0,
+            "p90": 15500,
+            "p95": 17100,
+            "variance": 11171843.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 20.3,
+            "meanRows": 20.5,
+            "meanGroups": 20.5
+          }
+        },
+        "candidate": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 1960,
+            "median": 1800.0,
+            "p90": 3500,
+            "p95": 4000,
+            "variance": 1396400,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 3.85,
+            "meanRows": 3.85,
+            "meanGroups": 3.85
+          },
+          "greedy": {
+            "mean": 7840,
+            "median": 7750.0,
+            "p90": 10800,
+            "p95": 11100,
+            "variance": 4786400,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 17.1,
+            "meanRows": 17.15,
+            "meanGroups": 17.15
+          }
+        }
+      }
+    },
+    {
+      "id": "medium-2",
+      "difficulty": "medium",
+      "densityTrim": 2,
+      "minRow": true,
+      "seeds": 40,
+      "seedMin": 200,
+      "seedMax": 239,
+      "games": 80,
+      "sha256": "0a83beb7d6e141c994f69e609966d75ddd72b0680c16d47a9eb3febf6f6f50cd",
+      "metrics": {
+        "old": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 1455,
+            "median": 1200.0,
+            "p90": 3100,
+            "p95": 3200,
+            "variance": 1213475,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 3.45,
+            "meanRows": 3.475,
+            "meanGroups": 3.475
+          },
+          "greedy": {
+            "mean": 8170,
+            "median": 7750.0,
+            "p90": 10800,
+            "p95": 11600,
+            "variance": 4467600,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 19.4,
+            "meanRows": 19.525,
+            "meanGroups": 19.525
+          }
+        },
+        "baseline": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 2212.5,
+            "median": 1950.0,
+            "p90": 3900,
+            "p95": 4300,
+            "variance": 2302593.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 4.125,
+            "meanRows": 4.225,
+            "meanGroups": 4.225
+          },
+          "greedy": {
+            "mean": 10862.5,
+            "median": 10450.0,
+            "p90": 15500,
+            "p95": 17100,
+            "variance": 11171843.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 20.3,
+            "meanRows": 20.5,
+            "meanGroups": 20.5
+          }
+        },
+        "candidate": {
+          "greedyWins": 40,
+          "random": {
+            "mean": 2307.5,
+            "median": 1950.0,
+            "p90": 5100,
+            "p95": 5800,
+            "variance": 2851193.75,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 4.175,
+            "meanRows": 4.3,
+            "meanGroups": 4.3
+          },
+          "greedy": {
+            "mean": 7990,
+            "median": 7300.0,
+            "p90": 11700,
+            "p95": 12500,
+            "variance": 5052400,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 17.475,
+            "meanRows": 17.6,
+            "meanGroups": 17.6
+          }
+        }
+      }
+    },
+    {
+      "id": "medium-4-min-holdout",
+      "difficulty": "medium",
+      "densityTrim": 4,
+      "minRow": true,
+      "seeds": 60,
+      "seedMin": 400,
+      "seedMax": 459,
+      "games": 120,
+      "sha256": "3d3f77a9681a7eecb10f4222e20c8608fdc1124dcd58db1c14f8668a563bd9cd",
+      "metrics": {
+        "old": {
+          "greedyWins": 59,
+          "random": {
+            "mean": 2198.33,
+            "median": 1600.0,
+            "p90": 4500,
+            "p95": 6300,
+            "variance": 4256163.89,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 4.217,
+            "meanRows": 4.3,
+            "meanGroups": 4.3
+          },
+          "greedy": {
+            "mean": 9445,
+            "median": 9100.0,
+            "p90": 12500,
+            "p95": 14000,
+            "variance": 8815141.67,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 21.317,
+            "meanRows": 21.6,
+            "meanGroups": 21.6
+          }
+        },
+        "baseline": {
+          "greedyWins": 57,
+          "random": {
+            "mean": 3241.67,
+            "median": 2300.0,
+            "p90": 5800,
+            "p95": 8400,
+            "variance": 11563097.22,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 4.917,
+            "meanRows": 5.017,
+            "meanGroups": 5.017
+          },
+          "greedy": {
+            "mean": 12248.33,
+            "median": 11050.0,
+            "p90": 17600,
+            "p95": 20000,
+            "variance": 36186163.89,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 21.45,
+            "meanRows": 21.833,
+            "meanGroups": 21.833
+          }
+        },
+        "candidate": {
+          "greedyWins": 60,
+          "random": {
+            "mean": 1338.33,
+            "median": 1150.0,
+            "p90": 2700,
+            "p95": 3000,
+            "variance": 1048363.89,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 2.667,
+            "meanRows": 2.7,
+            "meanGroups": 2.7
+          },
+          "greedy": {
+            "mean": 7428.33,
+            "median": 7250.0,
+            "p90": 9800,
+            "p95": 10300,
+            "variance": 3416697.22,
+            "unsafe": 0,
+            "generationFailed": 0,
+            "noLegalMoves": 0,
+            "meanTurns": 18,
+            "meanWaves": 16.533,
+            "meanRows": 16.583,
+            "meanGroups": 16.583
+          }
+        }
+      }
+    }
+  ],
+  "games": 960
+}
