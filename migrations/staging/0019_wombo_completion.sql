@@ -21,6 +21,12 @@ CREATE TABLE IF NOT EXISTS public.wombo_completion (
   CONSTRAINT wombo_completion_player_len CHECK (char_length(player_id) BETWEEN 1 AND 128)
 );
 
+-- The same verified v3 replay cannot be re-labelled with a new completion ID
+-- for additional XP. Historical v1 receipts retain their existing semantics.
+CREATE UNIQUE INDEX IF NOT EXISTS wombo_completion_shared_player_payload_uq
+  ON public.wombo_completion (player_id, payload_digest)
+  WHERE ruleset_id = 'core-001.wombo.v3';
+
 REVOKE ALL ON public.wombo_completion FROM PUBLIC;
 
 -- The isolated app runtime may append/read verified completions, never mutate them.

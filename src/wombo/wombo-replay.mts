@@ -4,12 +4,16 @@ import type pg from 'pg';
 
 import {
   WOMBO_GENERATOR_ID,
+  WOMBO_SHARED_GENERATOR_ID,
+  WOMBO_SHARED_RULESET_ID,
+  WOMBO_SHARED_RULESET_VERSION,
+  WOMBO_FUTURE_PIECE_COUNT,
   WOMBO_RULESET_ID,
   WOMBO_RULESET_VERSION,
   WOMBO_XP_DELTA,
-  generateWomboChallenge,
   profileById,
   replayWomboMoves,
+  replaySharedWomboCelestial,
   stateWire,
   type WomboState,
 } from '../engine/wombo/wombo-engine.mts';
@@ -18,6 +22,7 @@ import {
   frameTierForLevel,
   levelForXp,
   snapshotForXp,
+  PROGRESSION_RULE_VERSION,
 } from '../tournament/progression/progression-math.mts';
 import { playerProgressionEnabled } from '../tournament/progression/progression-flag.mts';
 import {
@@ -27,6 +32,18 @@ import {
 } from '../tournament/progression/progression-awards.mts';
 
 const COMPLETION_ID = /^[A-Za-z0-9._:-]{8,128}$/;
+const MAX_STORED_INT = 2147483647;
+function supportedEpoch(value: { rulesetId?: unknown; rulesetVersion?: unknown; generatorId?: unknown }): 'legacy' | 'shared' | null {
+  if (value.rulesetId === WOMBO_RULESET_ID && value.rulesetVersion === WOMBO_RULESET_VERSION && value.generatorId === WOMBO_GENERATOR_ID) return 'legacy';
+  if (value.rulesetId === WOMBO_SHARED_RULESET_ID && value.rulesetVersion === WOMBO_SHARED_RULESET_VERSION && value.generatorId === WOMBO_SHARED_GENERATOR_ID) return 'shared';
+  return null;
+}
+function validCoordinate(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < 8;
+}
+function validStoredInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_STORED_INT;
+}
 
 export type WomboReplayRequest = Readonly<{
   completionId: string;
@@ -58,33 +75,37 @@ export function parseWomboReplayRequest(body: unknown): WomboReplayRequest | nul
   if (!Number.isInteger(value.seed) || (value.seed as number) < 0 || (value.seed as number) > 0xffffffff) {
     return null;
   }
-  if (value.rulesetId !== WOMBO_RULESET_ID || value.rulesetVersion !== WOMBO_RULESET_VERSION) {
-    return null;
-  }
-  if (value.generatorId !== WOMBO_GENERATOR_ID) return null;
+  const epoch = supportedEpoch({ rulesetId: value.rulesetId, rulesetVersion: value.rulesetVersion, generatorId: value.generatorId });
+  if (epoch == null) return null;
   if (typeof value.profileId !== 'string' || profileById(value.profileId) == null) return null;
-  if (!Array.isArray(value.moves) || value.moves.length > 80) return null;
+  // Shared flow has 3 initial offers plus a finite 96-piece refill stream.
+  const maxMoves = epoch === 'shared' ? WOMBO_FUTURE_PIECE_COUNT + 3 : 80;
+  if (!Array.isArray(value.moves) || value.moves.length === 0 || value.moves.length > maxMoves) return null;
   const moves: Move[] = [];
   for (const item of value.moves) {
     if (item == null || typeof item !== 'object') return null;
     const move = item as Record<string, unknown>;
-    const tap = move.tap as Record<string, unknown> | undefined;
     if (move.offerIndex !== 0 && move.offerIndex !== 1 && move.offerIndex !== 2) return null;
-    if (tap == null || !Number.isInteger(tap.row) || !Number.isInteger(tap.column)) return null;
-    moves.push({
-      offerIndex: move.offerIndex,
-      tap: { row: tap.row as number, column: tap.column as number },
-    });
+    let row: unknown;
+    let column: unknown;
+    if (Array.isArray(move.tap) && move.tap.length === 2) {
+      [row, column] = move.tap;
+    } else if (epoch === 'legacy' && move.tap != null && typeof move.tap === 'object' && !Array.isArray(move.tap)) {
+      // Preserve the previously published v1 request representation.
+      ({ row, column } = move.tap as Record<string, unknown>);
+    } else {
+      return null;
+    }
+    if (!validCoordinate(row) || !validCoordinate(column)) return null;
+    moves.push({ offerIndex: move.offerIndex, tap: { row, column } });
   }
-  if (!Number.isInteger(value.claimedScore) || !Number.isInteger(value.claimedBonusMoves)) {
-    return null;
-  }
+  if (!validStoredInt(value.claimedScore) || !validStoredInt(value.claimedBonusMoves)) return null;
   return {
     completionId: value.completionId,
     seed: value.seed as number,
-    rulesetId: value.rulesetId,
+    rulesetId: value.rulesetId as string,
     rulesetVersion: value.rulesetVersion as number,
-    generatorId: value.generatorId,
+    generatorId: value.generatorId as string,
     profileId: value.profileId,
     moves,
     claimedScore: value.claimedScore as number,
@@ -95,35 +116,29 @@ export function parseWomboReplayRequest(body: unknown): WomboReplayRequest | nul
 export function verifyWomboReplay(request: WomboReplayRequest): WomboReplayVerdict {
   const profile = profileById(request.profileId);
   if (profile == null) return { ok: false, error: 'WOMBO_PROFILE_UNKNOWN' };
-  let start: WomboState;
+  const epoch = supportedEpoch(request);
+  if (epoch == null) return { ok: false, error: 'WOMBO_VERSION_MISMATCH' };
+  let state: WomboState;
   try {
-    start = generateWomboChallenge(request.seed, profile);
+    if (epoch === 'shared') {
+      const replay = replaySharedWomboCelestial(request.seed, request.moves, profile);
+      if (!replay.ok) return { ok: false, error: 'WOMBO_REPLAY_REJECTED' };
+      state = replay.state.board;
+    } else {
+      const replay = replayWomboMoves(request.seed, request.moves, profile);
+      if (!replay.ok) return { ok: false, error: 'WOMBO_REPLAY_REJECTED' };
+      state = replay.state;
+    }
   } catch {
     return { ok: false, error: 'WOMBO_GENERATION_FAILED' };
   }
-  if (start.rulesetId !== request.rulesetId || start.generatorId !== request.generatorId) {
-    return { ok: false, error: 'WOMBO_VERSION_MISMATCH' };
-  }
-  let replayed: ReturnType<typeof replayWomboMoves>;
-  try {
-    replayed = replayWomboMoves(request.seed, request.moves, profile);
-  } catch {
-    return { ok: false, error: 'WOMBO_GENERATION_FAILED' };
-  }
-  if (!replayed.ok) return { ok: false, error: 'WOMBO_REPLAY_REJECTED' };
-  if (replayed.state.status !== 'ended') return { ok: false, error: 'WOMBO_GAME_INCOMPLETE' };
-  if (
-    replayed.state.score !== request.claimedScore ||
-    replayed.state.bonusMovesGranted !== request.claimedBonusMoves
-  ) {
+  if (state.rulesetId !== request.rulesetId || state.rulesetVersion !== request.rulesetVersion ||
+      state.generatorId !== request.generatorId) return { ok: false, error: 'WOMBO_VERSION_MISMATCH' };
+  if (state.status !== 'ended') return { ok: false, error: 'WOMBO_GAME_INCOMPLETE' };
+  if (state.score !== request.claimedScore || state.bonusMovesGranted !== request.claimedBonusMoves) {
     return { ok: false, error: 'WOMBO_SCORE_MISMATCH' };
   }
-  return {
-    ok: true,
-    state: replayed.state,
-    score: replayed.state.score,
-    bonusMoves: replayed.state.bonusMovesGranted,
-  };
+  return { ok: true, state, score: state.score, bonusMoves: state.bonusMovesGranted };
 }
 
 type StoredCompletion = Readonly<{
@@ -165,26 +180,65 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
 }
 
+type WomboAwardReceipt = Readonly<{
+  granted: true;
+  sourceType: 'wombo_completion';
+  sourceId: string;
+  ruleVersion: string;
+  xpDelta: number;
+  previousLevel: number;
+  awardedLevel: number;
+  levelsGained: number;
+  awardedTotalXP: number;
+  revision: number;
+  frameTier: string;
+}>;
+
+type AwardRow = {
+  player_id: string;
+  rule_version: string;
+  xp_delta: string | number;
+  previous_level: string | number;
+  awarded_level: string | number;
+  levels_gained: string | number;
+  awarded_total_xp: string | number;
+  awarded_revision: string | number;
+  frame_tier: string;
+};
+
+function receiptForRow(row: AwardRow, completionId: string): WomboAwardReceipt {
+  return {
+    granted: true, sourceType: 'wombo_completion', sourceId: completionId,
+    ruleVersion: row.rule_version, xpDelta: Number(row.xp_delta),
+    previousLevel: Number(row.previous_level), awardedLevel: Number(row.awarded_level),
+    levelsGained: Number(row.levels_gained), awardedTotalXP: Number(row.awarded_total_xp),
+    revision: Number(row.awarded_revision), frameTier: row.frame_tier,
+  };
+}
+
 async function awardWomboXp(
   pool: pg.Pool,
   playerId: string,
   completionId: string,
-): Promise<boolean> {
-  if (!playerProgressionEnabled()) return false;
-  if (!(await progressionSchemaPresent(pool))) return false;
+): Promise<WomboAwardReceipt | null> {
+  if (!playerProgressionEnabled()) return null;
+  if (!(await progressionSchemaPresent(pool))) return null;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const sourceLock = progressionSourceAdvisoryKeys('wombo_completion', completionId);
-    await client.query('SELECT pg_advisory_xact_lock($1, $2)', sourceLock);
-    const existing = await client.query<{ player_id: string }>(
-      `SELECT player_id FROM player_progression_award
+    await client.query('SELECT pg_advisory_xact_lock($1, $2)', progressionSourceAdvisoryKeys('wombo_completion', completionId));
+    const existing = await client.query<AwardRow>(
+      `SELECT player_id, rule_version, xp_delta, previous_level, awarded_level,
+              levels_gained, awarded_total_xp, awarded_revision, frame_tier
+       FROM player_progression_award
        WHERE source_type = 'wombo_completion' AND source_id = $1`,
       [completionId],
     );
     if (existing.rows[0] != null) {
+      if (existing.rows[0].player_id !== playerId) throw new Error('WOMBO_AWARD_OWNER_MISMATCH');
+      const receipt = receiptForRow(existing.rows[0], completionId);
       await client.query('COMMIT');
-      return existing.rows[0].player_id === playerId;
+      return receipt;
     }
     // Same player lock as Tournament awards, including the first XP row.
     await client.query('SELECT pg_advisory_xact_lock($1, $2)', progressionAdvisoryKeys(playerId));
@@ -193,55 +247,51 @@ async function awardWomboXp(
       [playerId],
     );
     const previousXp = Number(before.rows[0]?.xp ?? 0);
-    if (!Number.isSafeInteger(previousXp + WOMBO_XP_DELTA)) {
+    const revision = Number(before.rows[0]?.revision ?? 0) + 1;
+    if (!Number.isSafeInteger(previousXp + WOMBO_XP_DELTA) || !Number.isSafeInteger(revision)) {
       throw new Error('PROGRESSION_AWARD_OVERFLOW');
     }
     const previousLevel = levelForXp(previousXp);
     const next = snapshotForXp(previousXp + WOMBO_XP_DELTA);
-    const revision = Number(before.rows[0]?.revision ?? 0) + 1;
+    const receipt: WomboAwardReceipt = {
+      granted: true, sourceType: 'wombo_completion', sourceId: completionId,
+      ruleVersion: PROGRESSION_RULE_VERSION, xpDelta: WOMBO_XP_DELTA,
+      previousLevel, awardedLevel: next.level, levelsGained: next.level - previousLevel,
+      awardedTotalXP: previousXp + WOMBO_XP_DELTA, revision, frameTier: frameTierForLevel(next.level),
+    };
+    const now = Date.now();
     const inserted = await client.query(
       `INSERT INTO player_progression_award
          (source_type, source_id, player_id, rule_version, xp_delta,
           previous_level, awarded_level, levels_gained, awarded_total_xp,
           awarded_revision, frame_tier, awarded_at_ms, provenance)
-       VALUES ('wombo_completion', $1, $2, 'progression-001.v1', $3, $4, $5, $6, $7, $8, $9, $10, 'server_award')
+       VALUES ('wombo_completion', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'server_award')
        ON CONFLICT (source_type, source_id) DO NOTHING
        RETURNING source_id`,
-      [
-        completionId,
-        playerId,
-        WOMBO_XP_DELTA,
-        previousLevel,
-        next.level,
-        Math.max(0, next.level - previousLevel),
-        previousXp + WOMBO_XP_DELTA,
-        revision,
-        frameTierForLevel(next.level),
-        Date.now(),
-      ],
+      [completionId, playerId, receipt.ruleVersion, receipt.xpDelta,
+       receipt.previousLevel, receipt.awardedLevel, receipt.levelsGained,
+       receipt.awardedTotalXP, receipt.revision, receipt.frameTier, now],
     );
-    if ((inserted.rowCount ?? 0) === 0) {
-      await client.query('COMMIT');
-      return true;
-    }
-    await client.query(
+    if ((inserted.rowCount ?? 0) !== 1) throw new Error('WOMBO_AWARD_INSERT_CONFLICT');
+    const updated = await client.query<{ xp: string | number; revision: string | number }>(
       `INSERT INTO player_progression
          (player_id, xp, rule_version, revision, created_at_ms, updated_at_ms)
-       VALUES ($1, $2, 'progression-001.v1', 1, $3, $3)
+       VALUES ($1, $2, $3, 1, $4, $4)
        ON CONFLICT (player_id) DO UPDATE SET
          xp = player_progression.xp + EXCLUDED.xp,
          revision = player_progression.revision + 1,
-         updated_at_ms = EXCLUDED.updated_at_ms`,
-      [playerId, WOMBO_XP_DELTA, Date.now()],
+         updated_at_ms = EXCLUDED.updated_at_ms
+       RETURNING xp, revision`,
+      [playerId, WOMBO_XP_DELTA, PROGRESSION_RULE_VERSION, now],
     );
-    await client.query('COMMIT');
-    return true;
-  } catch (error) {
-    try {
-      await client.query('ROLLBACK');
-    } catch {
-      // ignore
+    if (Number(updated.rows[0]?.xp) !== receipt.awardedTotalXP ||
+        Number(updated.rows[0]?.revision) !== receipt.revision) {
+      throw new Error('WOMBO_PROGRESSION_PROJECTION_MISMATCH');
     }
+    await client.query('COMMIT');
+    return receipt;
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* never mask original failure */ }
     throw error;
   } finally {
     client.release();
@@ -278,6 +328,9 @@ export function createWomboReplayHandler(args: {
       return;
     }
     const payload = JSON.stringify({
+      ...(request.rulesetId === WOMBO_SHARED_RULESET_ID ? {
+        rulesetId: request.rulesetId, rulesetVersion: request.rulesetVersion, generatorId: request.generatorId,
+      } : {}),
       seed: request.seed,
       profileId: request.profileId,
       moves: request.moves,
@@ -291,7 +344,7 @@ export function createWomboReplayHandler(args: {
         `INSERT INTO wombo_completion
            (completion_id, player_id, payload_digest, score, bonus_moves, ruleset_id, generator_id, created_at_ms)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (completion_id) DO NOTHING
+         ON CONFLICT DO NOTHING
          RETURNING completion_id`,
         [
           request.completionId,
@@ -326,9 +379,9 @@ export function createWomboReplayHandler(args: {
       reply(409, { error: 'IDEMPOTENCY_PAYLOAD_CONFLICT' });
       return;
     }
-    let xpGranted = false;
+    let progressionAward: WomboAwardReceipt | null;
     try {
-      xpGranted = await awardWomboXp(args.pool, playerId, request.completionId);
+      progressionAward = await awardWomboXp(args.pool, playerId, request.completionId);
     } catch {
       // A retry with the same completion ID may finish the durable award.
       reply(503, { error: 'SCHEMA_NOT_READY' });
@@ -339,8 +392,9 @@ export function createWomboReplayHandler(args: {
       duplicate: stored === 'duplicate',
       score: verdict.score,
       bonusMoves: verdict.bonusMoves,
-      xpDelta: xpGranted ? WOMBO_XP_DELTA : 0,
-      xpGranted,
+      xpDelta: progressionAward?.xpDelta ?? 0,
+      xpGranted: progressionAward != null,
+      ...(progressionAward == null ? {} : { progressionAward }),
       state: stateWire(verdict.state),
     });
   };
