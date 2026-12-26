@@ -1,0 +1,101 @@
+name: PZD-79 calibrated ranked fairness (offline)
+on:
+  pull_request:
+    branches:
+      - feature/pzd-79-shared-pattern-resolver
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pzd79-calibrated-fairness-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  preflight:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'feature/pzd-79-ranked-calibration-v2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: node --experimental-strip-types --test test/engine/pzd79-ranked-experiment.test.mts test/engine/dynamic-fun/pzd79-ranked-calibration-rows.test.mts test/engine/dynamic-fun/pzd79-ranked-calibration-selective.test.mts
+  shard:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        difficulty: [easy, medium, hard]
+        offset: [0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Retrieve exact archived old and uncalibrated paired evidence
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: 51968089529
+          name: pzd79-pairs-${{ matrix.difficulty }}-${{ matrix.offset }}
+          path: baseline
+      - name: Run fixed V2 profile, neither score nor turn economy changed
+        env:
+          DIFFICULTY: ${{ matrix.difficulty }}
+          OFFSET: ${{ matrix.offset }}
+        run: |
+          set -euo pipefail
+          case "$DIFFICULTY" in
+            easy) trim=2; bps=5000 ;;
+            medium) trim=0; bps=5000 ;;
+            hard) trim=1; bps=7500 ;;
+            *) exit 1 ;;
+          esac
+          mkdir -p evidence
+          node --experimental-strip-types tools/pzd79-ranked-calibration-pilot.mts --difficulty="$DIFFICULTY" --offset="$OFFSET" --count=1000 --density-trim="$trim" --row-reduction-bps="$bps" --initial-selector=median --baseline-file="baseline/$DIFFICULTY-$OFFSET.jsonl" > "evidence/$DIFFICULTY-$OFFSET.jsonl"
+          test "$(wc -l < "evidence/$DIFFICULTY-$OFFSET.jsonl")" -eq 2000
+          python3 tools/pzd79-ranked-calibration-summary.py --offset "$OFFSET" --count 1000 --require-plan-digests "evidence/$DIFFICULTY-$OFFSET.jsonl" > /tmp/shard-summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pzd79-calibrated-${{ matrix.difficulty }}-${{ matrix.offset }}
+          path: evidence/*.jsonl
+          if-no-files-found: error
+          retention-days: 14
+  report:
+    needs: shard
+    if: always() && !cancelled() && needs.shard.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pzd79-calibrated-*
+          path: evidence
+      - name: Enforce complete paired coverage and publish distributions, not acceptance
+        run: |
+          set -euo pipefail
+          mkdir -p combined
+          for d in easy medium hard; do
+            for offset in $(seq 0 1000 9000); do
+              cat "evidence/pzd79-calibrated-$d-$offset/$d-$offset.jsonl" >> "combined/$d.jsonl"
+            done
+            test "$(wc -l < "combined/$d.jsonl")" -eq 20000
+          done
+          python3 tools/pzd79-ranked-calibration-summary.py --offset 0 --count 10000 --require-plan-digests combined/easy.jsonl combined/medium.jsonl combined/hard.jsonl > pzd79-calibrated-summary.json
+          echo "30,000 seed/difficulty pairs × 2 policies; rankedAcceptance=OWNER_REVIEW_REQUIRED" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pzd79-calibrated-summary
+          path: pzd79-calibrated-summary.json
+          if-no-files-found: error
+          retention-days: 14
