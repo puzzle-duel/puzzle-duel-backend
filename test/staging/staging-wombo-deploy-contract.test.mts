@@ -21,8 +21,9 @@ test('Caddy allows the exact Wombo replay path but not a Wombo wildcard', () => 
 test('Inspector recognizes the existing safe replay route category', () => {
   const allowed = read('.github/workflows/staging-diagnostic-status.yml')
     .match(/allowed_routes=set\('([^']+)'\.split\(\)\)/);
-  assert.ok(allowed);
-  assert.equal(allowed[1].split(' ').filter((route) => route === 'wombo_replay').length, 1);
+  const allowedRoutes = allowed?.[1];
+  assert.ok(allowedRoutes);
+  assert.equal(allowedRoutes.split(' ').filter((route) => route === 'wombo_replay').length, 1);
   assert.match(read('src/diagnostics/http-correlation.mts'),
     /if \(path === '\/v1\/wombo\/replay'\) return 'wombo_replay';/);
 });
