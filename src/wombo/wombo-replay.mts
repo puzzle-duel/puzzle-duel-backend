@@ -90,11 +90,21 @@ export function parseWomboReplayRequest(body: unknown): WomboReplayRequest | nul
 export function verifyWomboReplay(request: WomboReplayRequest): WomboReplayVerdict {
   const profile = profileById(request.profileId);
   if (profile == null) return { ok: false, error: 'WOMBO_PROFILE_UNKNOWN' };
-  const start = generateWomboChallenge(request.seed, profile);
+  let start: WomboState;
+  try {
+    start = generateWomboChallenge(request.seed, profile);
+  } catch {
+    return { ok: false, error: 'WOMBO_GENERATION_FAILED' };
+  }
   if (start.rulesetId !== request.rulesetId || start.generatorId !== request.generatorId) {
     return { ok: false, error: 'WOMBO_VERSION_MISMATCH' };
   }
-  const replayed = replayWomboMoves(request.seed, request.moves, profile);
+  let replayed: ReturnType<typeof replayWomboMoves>;
+  try {
+    replayed = replayWomboMoves(request.seed, request.moves, profile);
+  } catch {
+    return { ok: false, error: 'WOMBO_GENERATION_FAILED' };
+  }
   if (!replayed.ok) return { ok: false, error: 'WOMBO_REPLAY_REJECTED' };
   if (replayed.state.status !== 'ended') return { ok: false, error: 'WOMBO_GAME_INCOMPLETE' };
   if (

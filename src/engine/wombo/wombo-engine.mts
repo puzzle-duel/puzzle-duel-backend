@@ -36,16 +36,92 @@ export const WOMBO_FUTURE_PIECE_COUNT = 96;
 export const WOMBO_GENERATION_ATTEMPTS = 48;
 export const WOMBO_XP_DELTA = 20;
 
+export type WomboLayout = 'scatter' | 'nearGroups' | 'chainGroups';
+
 export type WomboProfile = Readonly<{
   id: string;
   obstacleCount: number;
   occupiedCount: number;
+  layout: WomboLayout;
+  nearGroupCount: number;
+  minCompletingCells: number;
+  minOpportunityRegions: number;
+  minLegalEmpties: number;
 }>;
 
+function scatterProfile(id: string, obstacleCount: number, occupiedCount: number): WomboProfile {
+  return Object.freeze({
+    id,
+    obstacleCount,
+    occupiedCount,
+    layout: 'scatter',
+    nearGroupCount: 0,
+    minCompletingCells: 0,
+    minOpportunityRegions: 0,
+    minLegalEmpties: 0,
+  });
+}
+
+function nearProfile(
+  id: string,
+  obstacleCount: number,
+  occupiedCount: number,
+  nearGroupCount: number,
+  minCompletingCells: number,
+  minOpportunityRegions: number,
+  minLegalEmpties: number,
+): WomboProfile {
+  return Object.freeze({
+    id,
+    obstacleCount,
+    occupiedCount,
+    layout: 'nearGroups',
+    nearGroupCount,
+    minCompletingCells,
+    minOpportunityRegions,
+    minLegalEmpties,
+  });
+}
+
+function chainProfile(
+  id: string,
+  obstacleCount: number,
+  occupiedCount: number,
+  nearGroupCount: number,
+  minCompletingCells: number,
+  minOpportunityRegions: number,
+  minLegalEmpties: number,
+): WomboProfile {
+  return Object.freeze({
+    id,
+    obstacleCount,
+    occupiedCount,
+    layout: 'chainGroups',
+    nearGroupCount,
+    minCompletingCells,
+    minOpportunityRegions,
+    minLegalEmpties,
+  });
+}
+
 export const WOMBO_PROFILES: readonly WomboProfile[] = Object.freeze([
-  Object.freeze({ id: 'sparse-4-32', obstacleCount: 4, occupiedCount: 32 }),
-  Object.freeze({ id: 'mid-5-40', obstacleCount: 5, occupiedCount: 40 }),
-  Object.freeze({ id: 'dense-6-44', obstacleCount: 6, occupiedCount: 44 }),
+  scatterProfile('sparse-4-32', 4, 32),
+  scatterProfile('mid-5-40', 5, 40),
+  scatterProfile('dense-6-44', 6, 44),
+  nearProfile('opp-open-3-28', 3, 28, 6, 5, 3, 20),
+  nearProfile('opp-compact-4-32', 4, 32, 7, 6, 3, 18),
+  nearProfile('opp-mid-4-34', 4, 34, 7, 6, 3, 16),
+  nearProfile('opp-balanced-5-36', 5, 36, 8, 6, 3, 14),
+  nearProfile('opp-reserve-4-38', 4, 38, 8, 6, 3, 14),
+  nearProfile('opp-layout-5-40', 5, 40, 8, 5, 3, 12),
+  nearProfile('opp-layout-4-40', 4, 40, 8, 5, 3, 12),
+  nearProfile('opp-layout-5-42', 5, 42, 9, 5, 2, 10),
+  chainProfile('chain-4-36', 4, 36, 7, 6, 3, 16),
+  chainProfile('chain-5-38', 5, 38, 8, 6, 3, 14),
+  chainProfile('chain-4-40', 4, 40, 8, 5, 3, 12),
+  chainProfile('chain-5-40', 5, 40, 8, 5, 3, 12),
+  chainProfile('chain-4-42', 4, 42, 8, 5, 2, 10),
+  chainProfile('chain-5-42', 5, 42, 9, 5, 2, 10),
 ]);
 
 export const WOMBO_DEFAULT_PROFILE = WOMBO_PROFILES[1]!;
@@ -513,13 +589,369 @@ export function womboOfferStream(seed: number, count: number): Piece[] {
   return pieces;
 }
 
-export function generateWomboChallenge(
+const NEAR_GROUP_TEMPLATES: readonly (readonly (readonly [number, number])[])[] = [
+  [
+    [0, 0],
+    [0, 1],
+    [0, 2],
+  ],
+  [
+    [0, 0],
+    [1, 0],
+    [2, 0],
+  ],
+  [
+    [0, 0],
+    [0, 1],
+    [1, 0],
+  ],
+  [
+    [0, 0],
+    [0, 1],
+    [1, 1],
+  ],
+  [
+    [0, 0],
+    [1, 0],
+    [1, 1],
+  ],
+  [
+    [0, 1],
+    [1, 0],
+    [1, 1],
+  ],
+];
+
+function emptyCells(): (Piece | null)[][] {
+  return Array.from({ length: 8 }, () => Array.from({ length: 8 }, () => null));
+}
+
+function stateFromBoard(
   seed: number,
-  profile: WomboProfile = WOMBO_DEFAULT_PROFILE,
+  profile: WomboProfile,
+  cells: (Piece | null)[][],
+  blocked: Coordinate[],
 ): WomboState {
-  if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
-    throw new Error('seed');
+  const offers = womboOfferStream(seed, 3 + WOMBO_FUTURE_PIECE_COUNT);
+  return freezeState({
+    rulesetId: WOMBO_RULESET_ID,
+    rulesetVersion: WOMBO_RULESET_VERSION,
+    generatorId: WOMBO_GENERATOR_ID,
+    profileId: profile.id,
+    seed,
+    boardSize: 8,
+    moveLimit: WOMBO_CANDIDATE_INITIAL_MOVES,
+    blocked,
+    cells,
+    offers: [live(offers[0]!), live(offers[1]!), live(offers[2]!)],
+    futurePieces: offers.slice(3),
+    turnsUsed: 0,
+    score: 0,
+    status: 'in_progress',
+    bonusMovesGranted: 0,
+    bestWaveCount: 0,
+  });
+}
+
+type OpportunityMetrics = {
+  score: number;
+  completingCells: number;
+  nearGroups3: number;
+  nearGroups2: number;
+  regions: number;
+  legalEmpties: number;
+  shiftHints: number;
+  adjacency: number;
+};
+
+function measureOpportunity(
+  cells: (Piece | null)[][],
+  blocked: readonly Coordinate[],
+): OpportunityMetrics {
+  const blockedKeys = new Set(blocked.map((cell) => `${cell.row},${cell.column}`));
+  let completingCells = 0;
+  let legalEmpties = 0;
+  const regionHits = new Set<number>();
+  for (let row = 0; row < 8; row++) {
+    for (let column = 0; column < 8; column++) {
+      if (blockedKeys.has(`${row},${column}`)) continue;
+      if (cells[row]![column] != null) continue;
+      legalEmpties += 1;
+      let completes = false;
+      for (const shape of SHAPES) {
+        cells[row]![column] = freezePiece({ shape, direction: 'up' });
+        const found = scanWomboGroups(cells).groups.length > 0;
+        cells[row]![column] = null;
+        if (found) {
+          completes = true;
+          break;
+        }
+      }
+      if (completes) {
+        completingCells += 1;
+        regionHits.add((row < 4 ? 0 : 2) + (column < 4 ? 0 : 1));
+      }
+    }
   }
+
+  const seen = Array.from({ length: 64 }, () => false);
+  let nearGroups3 = 0;
+  let nearGroups2 = 0;
+  for (let row = 0; row < 8; row++) {
+    for (let column = 0; column < 8; column++) {
+      const index = row * 8 + column;
+      if (seen[index]) continue;
+      const piece = cells[row]![column];
+      if (piece == null) {
+        seen[index] = true;
+        continue;
+      }
+      let size = 0;
+      const stack: Coordinate[] = [freezeCoord(row, column)];
+      seen[index] = true;
+      while (stack.length > 0) {
+        const current = stack.pop()!;
+        size += 1;
+        for (const [dr, dc] of NEIGHBORS) {
+          const nextRow = current.row + dr;
+          const nextColumn = current.column + dc;
+          if (nextRow < 0 || nextColumn < 0 || nextRow > 7 || nextColumn > 7) continue;
+          const nextIndex = nextRow * 8 + nextColumn;
+          if (seen[nextIndex]) continue;
+          const next = cells[nextRow]![nextColumn];
+          if (next == null || next.shape !== piece.shape) continue;
+          seen[nextIndex] = true;
+          stack.push(freezeCoord(nextRow, nextColumn));
+        }
+      }
+      if (size === 3) nearGroups3 += 1;
+      if (size === 2) nearGroups2 += 1;
+    }
+  }
+
+  let shiftHints = 0;
+  let adjacency = 0;
+  for (let row = 0; row < 8; row++) {
+    for (let column = 0; column < 8; column++) {
+      const piece = cells[row]![column];
+      if (piece == null) continue;
+      if (column + 1 < 8 && cells[row]![column + 1]?.shape === piece.shape) adjacency += 1;
+      if (row + 1 < 8 && cells[row + 1]![column]?.shape === piece.shape) adjacency += 1;
+      if (
+        column + 2 < 8 &&
+        cells[row]![column + 1] == null &&
+        cells[row]![column + 2]?.shape === piece.shape
+      ) {
+        shiftHints += 1;
+      }
+      if (
+        row + 2 < 8 &&
+        cells[row + 1]![column] == null &&
+        cells[row + 2]![column]?.shape === piece.shape
+      ) {
+        shiftHints += 1;
+      }
+    }
+  }
+
+  return {
+    score: 10 * completingCells + 5 * nearGroups3 + 2 * nearGroups2 + 6 * regionHits.size + shiftHints,
+    completingCells,
+    nearGroups3,
+    nearGroups2,
+    regions: regionHits.size,
+    legalEmpties,
+    shiftHints,
+    adjacency,
+  };
+}
+
+function plantNearGroup(
+  rng: Pcg32,
+  cells: (Piece | null)[][],
+  blockedKeys: ReadonlySet<string>,
+  shape: Shape,
+  preferredQuadrant: number,
+): boolean {
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const template = NEAR_GROUP_TEMPLATES[rng.randBound(NEAR_GROUP_TEMPLATES.length)]!;
+    const originRow = rng.randBound(8);
+    const originColumn = rng.randBound(8);
+    if (attempt < 16) {
+      const quadrant = (originRow < 4 ? 0 : 2) + (originColumn < 4 ? 0 : 1);
+      if (quadrant !== preferredQuadrant) continue;
+    }
+    const placed: Coordinate[] = [];
+    let valid = true;
+    for (const [dr, dc] of template) {
+      const row = originRow + dr;
+      const column = originColumn + dc;
+      if (row < 0 || column < 0 || row > 7 || column > 7) {
+        valid = false;
+        break;
+      }
+      if (blockedKeys.has(`${row},${column}`) || cells[row]![column] != null) {
+        valid = false;
+        break;
+      }
+      placed.push(freezeCoord(row, column));
+    }
+    if (!valid) continue;
+    for (const cell of placed) {
+      cells[cell.row]![cell.column] = freezePiece({
+        shape,
+        direction: DIRECTIONS[rng.randBound(4)]!,
+      });
+    }
+    const grouped = scanWomboGroups(cells).groups.length > 0;
+    let hasGap = false;
+    for (const cell of placed) {
+      for (const [dr, dc] of NEIGHBORS) {
+        const row = cell.row + dr;
+        const column = cell.column + dc;
+        if (row < 0 || column < 0 || row > 7 || column > 7) continue;
+        if (blockedKeys.has(`${row},${column}`)) continue;
+        if (cells[row]![column] == null) hasGap = true;
+      }
+    }
+    if (grouped || !hasGap) {
+      for (const cell of placed) cells[cell.row]![cell.column] = null;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function neededShapes(remaining: number, shapeCounts: number[]): Shape[] {
+  const occupiedNow = shapeCounts[0]! + shapeCounts[1]! + shapeCounts[2]!;
+  const targetTotal = occupiedNow + remaining;
+  const base = Math.floor(targetTotal / 3);
+  const extra = targetTotal % 3;
+  const needed: Shape[] = [];
+  for (let i = 0; i < 3; i++) {
+    const want = base + (i < extra ? 1 : 0);
+    for (let n = shapeCounts[i]!; n < want; n++) needed.push(SHAPES[i]!);
+  }
+  while (needed.length < remaining) needed.push(SHAPES[needed.length % 3]!);
+  if (needed.length > remaining) needed.length = remaining;
+  needed.sort((a, b) => SHAPES.indexOf(a) - SHAPES.indexOf(b));
+  return needed;
+}
+
+function plantPair(
+  rng: Pcg32,
+  cells: (Piece | null)[][],
+  blockedKeys: ReadonlySet<string>,
+  shape: Shape,
+): boolean {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const row = rng.randBound(8);
+    const column = rng.randBound(8);
+    const horizontal = rng.randBound(2) === 0;
+    const nextRow = horizontal ? row : row + 1;
+    const nextColumn = horizontal ? column + 1 : column;
+    if (nextRow > 7 || nextColumn > 7) continue;
+    if (blockedKeys.has(`${row},${column}`) || blockedKeys.has(`${nextRow},${nextColumn}`)) continue;
+    if (cells[row]![column] != null || cells[nextRow]![nextColumn] != null) continue;
+    cells[row]![column] = freezePiece({ shape, direction: DIRECTIONS[rng.randBound(4)]! });
+    cells[nextRow]![nextColumn] = freezePiece({
+      shape,
+      direction: DIRECTIONS[rng.randBound(4)]!,
+    });
+    if (scanWomboGroups(cells).groups.length > 0) {
+      cells[row]![column] = null;
+      cells[nextRow]![nextColumn] = null;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function fillPairsThenSingles(
+  rng: Pcg32,
+  cells: (Piece | null)[][],
+  blockedKeys: ReadonlySet<string>,
+  remaining: number,
+  shapeCounts: number[],
+): boolean {
+  if (remaining <= 0) return true;
+  const needed = neededShapes(remaining, shapeCounts);
+  let index = 0;
+  while (index + 1 < needed.length && needed[index] === needed[index + 1]) {
+    if (plantPair(rng, cells, blockedKeys, needed[index]!)) index += 2;
+    else break;
+  }
+  const empties: Coordinate[] = [];
+  for (let row = 0; row < 8; row++) {
+    for (let column = 0; column < 8; column++) {
+      if (!blockedKeys.has(`${row},${column}`) && cells[row]![column] == null) {
+        empties.push(freezeCoord(row, column));
+      }
+    }
+  }
+  shuffle(rng, empties);
+  for (; index < needed.length; index++) {
+    const shape = needed[index]!;
+    let placed = false;
+    for (const cell of empties) {
+      if (cells[cell.row]![cell.column] != null) continue;
+      cells[cell.row]![cell.column] = freezePiece({
+        shape,
+        direction: DIRECTIONS[rng.randBound(4)]!,
+      });
+      if (scanWomboGroups(cells).groups.length > 0) {
+        cells[cell.row]![cell.column] = null;
+        continue;
+      }
+      placed = true;
+      break;
+    }
+    if (!placed) return false;
+  }
+  return true;
+}
+
+function assignShiftDirections(cells: (Piece | null)[][], blockedKeys: ReadonlySet<string>): void {
+  for (let row = 0; row < 8; row++) {
+    for (let column = 0; column < 8; column++) {
+      const piece = cells[row]![column];
+      if (piece == null) continue;
+      let bestDir = piece.direction;
+      let bestScore = -1;
+      for (let d = 0; d < 4; d++) {
+        const [dr, dc] = NEIGHBORS[d]!;
+        const nextRow = row + dr;
+        const nextColumn = column + dc;
+        let score = 0;
+        if (
+          nextRow >= 0 &&
+          nextColumn >= 0 &&
+          nextRow < 8 &&
+          nextColumn < 8 &&
+          !blockedKeys.has(`${nextRow},${nextColumn}`) &&
+          cells[nextRow]![nextColumn] == null
+        ) {
+          score += 1;
+          for (const [lr, lc] of NEIGHBORS) {
+            const lookRow = nextRow + lr;
+            const lookColumn = nextColumn + lc;
+            if (lookRow < 0 || lookColumn < 0 || lookRow > 7 || lookColumn > 7) continue;
+            if (cells[lookRow]![lookColumn]?.shape === piece.shape) score += 3;
+          }
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestDir = DIRECTIONS[d]!;
+        }
+      }
+      cells[row]![column] = freezePiece({ shape: piece.shape, direction: bestDir });
+    }
+  }
+}
+
+function generateScatter(seed: number, profile: WomboProfile): WomboState {
   const rng = new Pcg32();
   rng.seed32(seed);
   let best: { state: WomboState; opportunity: number } | null = null;
@@ -529,9 +961,7 @@ export function generateWomboChallenge(
     );
     const blockedKeysSet = new Set(blocked.map((cell) => `${cell.row},${cell.column}`));
     const occupied = sampleCells(rng, profile.occupiedCount, blockedKeysSet);
-    const cells: (Piece | null)[][] = Array.from({ length: 8 }, () =>
-      Array.from({ length: 8 }, () => null),
-    );
+    const cells = emptyCells();
     const shapes: Shape[] = occupied.map((_, index) => SHAPES[index % 3]!);
     shuffle(rng, shapes);
     for (let i = 0; i < occupied.length; i++) {
@@ -545,30 +975,152 @@ export function generateWomboChallenge(
     clusterSameShapes(rng, cells);
     if (scanWomboGroups(cells).groups.length > 0) continue;
     const opportunity = opportunityScore(cells);
-    const offers = womboOfferStream(seed, 3 + WOMBO_FUTURE_PIECE_COUNT);
-    const state = freezeState({
-      rulesetId: WOMBO_RULESET_ID,
-      rulesetVersion: WOMBO_RULESET_VERSION,
-      generatorId: WOMBO_GENERATOR_ID,
-      profileId: profile.id,
-      seed,
-      boardSize: 8,
-      moveLimit: WOMBO_CANDIDATE_INITIAL_MOVES,
-      blocked,
-      cells,
-      offers: [live(offers[0]!), live(offers[1]!), live(offers[2]!)],
-      futurePieces: offers.slice(3),
-      turnsUsed: 0,
-      score: 0,
-      status: 'in_progress',
-      bonusMovesGranted: 0,
-      bestWaveCount: 0,
-    });
+    const state = stateFromBoard(seed, profile, cells, blocked);
     if (best == null || opportunity > best.opportunity) best = { state, opportunity };
     if (best.opportunity >= 8 && attempt >= 8) break;
   }
   if (best == null) throw new Error('exhausted');
   return best.state;
+}
+
+function generateNearGroups(seed: number, profile: WomboProfile): WomboState {
+  const rng = new Pcg32();
+  rng.seed32(seed);
+  let best: { state: WomboState; opportunity: number; completing: number; regions: number } | null =
+    null;
+  let lastReason = 'exhausted';
+  for (let attempt = 1; attempt <= WOMBO_GENERATION_ATTEMPTS; attempt++) {
+    const blocked = sampleCells(rng, profile.obstacleCount, new Set()).sort((a, b) =>
+      a.row !== b.row ? a.row - b.row : a.column - b.column,
+    );
+    const blockedKeysSet = new Set(blocked.map((cell) => `${cell.row},${cell.column}`));
+    const cells = emptyCells();
+    const shapeCounts = [0, 0, 0];
+    let remaining = profile.occupiedCount;
+    for (let group = 0; group < profile.nearGroupCount; group++) {
+      if (remaining < 3) break;
+      const shape = SHAPES[group % 3]!;
+      if (plantNearGroup(rng, cells, blockedKeysSet, shape, group % 4)) {
+        remaining -= 3;
+        shapeCounts[group % 3]! += 3;
+      }
+    }
+    if (!fillPairsThenSingles(rng, cells, blockedKeysSet, remaining, shapeCounts)) {
+      lastReason = 'fill';
+      continue;
+    }
+    assignShiftDirections(cells, blockedKeysSet);
+    if (scanWomboGroups(cells).groups.length > 0) {
+      lastReason = 'starting_group';
+      continue;
+    }
+    const metrics = measureOpportunity(cells, blocked);
+    if (metrics.completingCells < profile.minCompletingCells) {
+      lastReason = 'completing';
+      continue;
+    }
+    if (metrics.regions < profile.minOpportunityRegions) {
+      lastReason = 'regions';
+      continue;
+    }
+    if (metrics.legalEmpties < profile.minLegalEmpties) {
+      lastReason = 'empties';
+      continue;
+    }
+    if (metrics.completingCells < 2) {
+      lastReason = 'single_choice';
+      continue;
+    }
+    const state = stateFromBoard(seed, profile, cells, blocked);
+    const preview =
+      profile.layout === 'chainGroups'
+        ? previewWomboChains(state)
+        : { bestWaves: 0, chainMoves: 0, explodingMoves: 0 };
+    const rankedScore =
+      profile.layout === 'chainGroups'
+        ? metrics.score + 40 * preview.bestWaves + 8 * preview.chainMoves
+        : metrics.score;
+    if (best == null || rankedScore > best.opportunity) {
+      best = {
+        state,
+        opportunity: rankedScore,
+        completing: metrics.completingCells,
+        regions: metrics.regions,
+      };
+    }
+    const chainReady = profile.layout !== 'chainGroups' || preview.bestWaves >= 3;
+    if (
+      chainReady &&
+      best.completing >= profile.minCompletingCells + 2 &&
+      best.regions >= profile.minOpportunityRegions &&
+      attempt >= 8
+    ) {
+      break;
+    }
+  }
+  if (best == null) throw new Error(lastReason);
+  return best.state;
+}
+
+export function generateWomboChallenge(
+  seed: number,
+  profile: WomboProfile = WOMBO_DEFAULT_PROFILE,
+): WomboState {
+  if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
+    throw new Error('seed');
+  }
+  if (profile.layout === 'nearGroups' || profile.layout === 'chainGroups') {
+    return generateNearGroups(seed, profile);
+  }
+  return generateScatter(seed, profile);
+}
+
+export function previewWomboChains(state: WomboState): {
+  bestWaves: number;
+  chainMoves: number;
+  explodingMoves: number;
+} {
+  let bestWaves = 0;
+  let chainMoves = 0;
+  let explodingMoves = 0;
+  let tried = 0;
+  for (let offer = 0; offer < 3; offer++) {
+    const slot = state.offers[offer]!;
+    const piece = pieceOrNull(slot);
+    if (piece == null || !isSelectable(slot)) continue;
+    for (let row = 0; row < 8; row++) {
+      for (let column = 0; column < 8; column++) {
+        if (
+          !canPlaceAt({
+            boardSize: 8,
+            cells: state.cells,
+            blocked: state.blocked,
+            piece,
+            tap: { row, column },
+          })
+        ) {
+          continue;
+        }
+        const probe = state.cells.map((boardRow) => [...boardRow]);
+        probe[row]![column] = piece;
+        if (scanWomboGroups(probe).groups.length === 0) continue;
+        tried += 1;
+        const applied = applyWomboCoreMove(state, {
+          offerIndex: offer as 0 | 1 | 2,
+          tap: { row, column },
+        });
+        if (applied.ok) {
+          if (applied.waveCount > 0) explodingMoves += 1;
+          if (applied.waveCount >= 2) chainMoves += 1;
+          if (applied.waveCount > bestWaves) bestWaves = applied.waveCount;
+        }
+        if (tried >= 24 && bestWaves >= 2) {
+          return { bestWaves, chainMoves, explodingMoves };
+        }
+      }
+    }
+  }
+  return { bestWaves, chainMoves, explodingMoves };
 }
 
 export function applyWomboPlayMove(state: WomboState, move: Move): WomboMoveResult {
