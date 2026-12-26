@@ -35,7 +35,7 @@ export function sharedWomboTraceDigest(out: Extract<SharedWomboCelestialResult, 
       waveIndex: w.waveIndex, scoreDelta: w.scoreDelta,
       matchedGroups: w.matchedGroups.map(g => ({ groupId: g.groupId, groupSize: g.groupSize, shape: g.shape, matchedCells: g.cells.map(coord) })),
       clearedCells: w.clearedCells.map(coord),
-      movedPieces: w.movedPieces.map(p => ({ from: coord(p.from), to: coord(p.to), shape: p.shape, direction: p.direction })),
+      movedPieces: w.movedPieces.map(p => ({ sourceIndex: p.sourceIndex, from: coord(p.from), to: coord(p.to), shape: p.shape, direction: p.direction })),
       boardAfterClear: w.boardAfterClear, boardAfterShift: w.boardAfterShift,
     })),
     rows: out.rows.map(r => ({
@@ -63,7 +63,7 @@ function legal(s: SharedWomboCelestialState): Move[] {
 export function buildSharedWomboFixture() {
   const profile = profileById('chain-4-42')!;
   return {
-    version: 'pzd79.synthetic.wombo-celestial.v1',
+    version: 'pzd79.synthetic.wombo-celestial.v2',
     cases: [{ seed: 7, policy: 'random', maxTurns: 99 }, { seed: 42, policy: 'greedy', maxTurns: 10 }].map(c => {
       let state = startSharedWomboCelestial(c.seed, profile);
       const initialDigest = sharedWomboStateDigest(state);
