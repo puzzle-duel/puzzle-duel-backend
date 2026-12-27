@@ -2,6 +2,7 @@ name: PZD-49 Backend staging CD
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches: [main, "version/**"]
     paths:
       - ".github/workflows/staging-cd.yml"

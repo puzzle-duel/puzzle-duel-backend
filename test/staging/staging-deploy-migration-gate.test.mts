@@ -24,6 +24,7 @@ const repo = 'puzzle-duel/puzzle-duel-backend';
 test('staging deployment depends on successful fresh live migration verification', () => {
   const readiness = canonical.split('\n  migration-readiness:\n')[1]!.split('\n  deploy:\n')[0]!;
   const deploy = canonical.split('\n  deploy:\n')[1]!;
+  assert.match(canonical, /types: \[opened, synchronize, reopened, edited\]/);
   assert.match(readiness, /needs: verify/);
   assert.match(readiness, /environment: pzd-staging-migrations/);
   assert.match(readiness, /github\.run_attempt == 1/);
@@ -166,7 +167,7 @@ test('missing history, checksum drift, invalid index, transport failure and fals
 
 test('nonrelease, PR, wrong workflow, stale SHA, rerun and unconfirmed dispatch stop before SSH', (t) => {
   const f = fixture(t);
-  for (const change of [
+  const rejectedContexts: Record<string, string>[] = [
     { GITHUB_REF: 'refs/heads/main' },
     { GITHUB_REF: 'refs/heads/version/0.0.10-test' },
     { GITHUB_EVENT_NAME: 'pull_request' },
@@ -176,8 +177,9 @@ test('nonrelease, PR, wrong workflow, stale SHA, rerun and unconfirmed dispatch 
     { GITHUB_EVENT_NAME: 'workflow_dispatch' },
     { GITHUB_REPOSITORY: 'fork/backend' },
     { PZD_MIGRATION_HOST: '' },
-  ]) {
-    const result = f.run(change as Record<string, string>);
+  ];
+  for (const change of rejectedContexts) {
+    const result = f.run(change);
     assert.notEqual(result.status, 0, JSON.stringify(change));
     assert.equal(existsSync(f.trace), false);
   }
