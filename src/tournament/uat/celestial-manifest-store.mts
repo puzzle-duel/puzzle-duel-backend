@@ -269,7 +269,7 @@ export async function insertCelestialDayInTransaction(
 /** Isolated single-day test publication. Staging operator uses the whole-week
  * helper instead; no single-day production/staging activation path. */
 export async function publishCelestialManifest(
-  pool: pg.Pool, date: string, secret: Uint8Array,
+  pool: pg.Pool, date: string, secret: Uint8Array, rules: CelestialEpoch = CELESTIAL_RANKED_RULES,
 ): Promise<PinnedDailyManifest> {
   requireDate(date);
   const client = await pool.connect();
@@ -277,7 +277,7 @@ export async function publishCelestialManifest(
     await client.query('BEGIN');
     await lockWeeklySettlement(client);
     await lockUtcManifestPublication(client);
-    const manifest = await insertCelestialDayInTransaction(client, date, secret);
+    const manifest = await insertCelestialDayInTransaction(client, date, secret, rules);
     await client.query('COMMIT');
     return manifest;
   } catch (error) {
