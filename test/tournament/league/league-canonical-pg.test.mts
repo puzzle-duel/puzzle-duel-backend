@@ -414,9 +414,11 @@ test('canonical F2-B awarded schema, projection completeness and week-boundary o
   // league OPEN and recover without a switch that disables league.
   await pool.query(`
     CREATE FUNCTION pzd_test_reject_league_projection() RETURNS trigger
-    LANGUAGE plpgsql AS $ BEGIN
+    LANGUAGE plpgsql AS $pzd_test$
+    BEGIN
       RAISE EXCEPTION 'TEST_LEAGUE_PROJECTION_UNAVAILABLE';
-    END; $;
+    END;
+    $pzd_test$;
     CREATE TRIGGER pzd_test_projection_outage
     BEFORE INSERT ON league_verified_score_projection
     FOR EACH ROW EXECUTE FUNCTION pzd_test_reject_league_projection();
