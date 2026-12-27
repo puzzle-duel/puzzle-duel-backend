@@ -2,8 +2,8 @@
  * PZD-71 league persistence, verified score projection, group reads, settlement.
  *
  * League GET never calls F2-C global ranking and never replays gameplay.
- * Unverifiable projection rows fail closed. Flag OFF hides new routes' data
- * without changing legacy leaderboard JSON.
+ * League is permanent. Unverifiable projections fail closed; the legacy
+ * leaderboard JSON remains version-compatible.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
@@ -14,7 +14,6 @@ import {
   settleLeagueSeason,
   type LeaguePlayerSnapshot,
 } from './adaptive-league-engine.mts';
-import { adaptiveLeagueEnabled } from './league-flag.mts';
 import { awardFinalizedLeagueBadges } from '../badges/league-badge-awards.mts';
 import {
   LEAGUE_RULE_VERSION,
@@ -72,7 +71,6 @@ export async function enqueueLeagueProjectionInTx(
   playerId: string,
   nowMs: number,
 ): Promise<void> {
-  if (!adaptiveLeagueEnabled()) return;
   if (!(await leagueSchemaReady(client))) return;
   await client.query('SAVEPOINT pzd71_league_projection');
   try {
@@ -447,7 +445,6 @@ export async function readPlayerLeagueMembership(
   db: Queryable,
   playerId: string,
 ): Promise<{ leagueId: string; division: number; tierIndex: number } | null> {
-  if (!adaptiveLeagueEnabled()) return null;
   if (!(await leagueSchemaReady(db))) return null;
   const row = await db.query(
     `SELECT m.league_id, m.division, m.tier_index
@@ -517,7 +514,6 @@ export async function drainLeagueProjectionOutbox(
   limit = 25,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
 ): Promise<number> {
-  if (!adaptiveLeagueEnabled()) return 0;
   if (!(await leagueSchemaReady(db))) return 0;
   const pending = (await relationReady(db, 'tournament_daily_claim'))
     ? await db.query(
@@ -653,7 +649,6 @@ export async function readLeagueStandings(
   db: Queryable,
   playerId: string,
 ): Promise<Record<string, unknown>> {
-  if (!adaptiveLeagueEnabled()) throw new LeagueReadError('LEAGUE_DISABLED');
   if (!(await leagueSchemaReady(db))) throw new LeagueReadError('SCHEMA_NOT_READY');
   const season = await db.query(
     `SELECT s.season_id, s.week_start::text AS week_start, s.state, s.policy_id,
@@ -780,7 +775,6 @@ export async function readLeagueToday(
   playerId: string,
   utcDate: string,
 ): Promise<Record<string, unknown>> {
-  if (!adaptiveLeagueEnabled()) throw new LeagueReadError('LEAGUE_DISABLED');
   if (!(await leagueSchemaReady(db))) throw new LeagueReadError('SCHEMA_NOT_READY');
   const weekStart = weekStartUtc(utcDate);
   const season = await db.query(
@@ -827,7 +821,6 @@ export async function settleLeagueAfterTrustedFinal(
   weekStart: string,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
 ): Promise<'settled' | 'already_final' | 'skipped'> {
-  if (!adaptiveLeagueEnabled()) return 'skipped';
   if (!(await leagueSchemaReady(pool))) return 'skipped';
   const season = await pool.query(
     `SELECT season_id, state FROM league_season WHERE week_start = $1::date`,
@@ -1203,7 +1196,6 @@ export async function readLeagueSummit(
   playerId: string,
   cursorToken: string | null,
 ): Promise<Record<string, unknown>> {
-  if (!adaptiveLeagueEnabled()) throw new LeagueReadError('LEAGUE_DISABLED');
   if (!(await leagueSchemaReady(db))) throw new LeagueReadError('SCHEMA_NOT_READY');
   if (!(await leagueSummitSchemaReady(db))) throw new LeagueReadError('SCHEMA_NOT_READY');
   const season = await db.query(
@@ -1356,7 +1348,6 @@ export async function readPublicLeagueCompetition(
   db: Queryable,
   playerId: string,
 ): Promise<PublicLeagueCompetition | null> {
-  if (!adaptiveLeagueEnabled()) return null;
   if (!(await leagueSchemaReady(db))) return null;
   const season = await db.query(
     `SELECT season_id, week_start::text AS week_start, state

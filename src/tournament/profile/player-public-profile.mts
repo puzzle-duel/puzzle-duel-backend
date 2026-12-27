@@ -31,8 +31,8 @@ import {
   readPlayerProgressionBatch,
 } from '../progression/progression-awards.mts';
 import type { ProfileFrameTier } from '../progression/progression-math.mts';
-import { adaptiveLeagueEnabled } from '../league/league-flag.mts';
 import {
+  leagueSchemaReady,
   readPlayerLeagueMembership,
   readPublicLeagueCompetition,
 } from '../league/league-store.mts';
@@ -685,7 +685,7 @@ export async function readOwnPublicSettings(
     progression = privateProgressionProjection(await readPlayerProgression(pool, playerId));
   }
   let league: { leagueId: string; division: number } | null | undefined;
-  if (adaptiveLeagueEnabled()) {
+  if (await leagueSchemaReady(pool)) {
     const membership = await readPlayerLeagueMembership(pool, playerId);
     league = membership
       ? { leagueId: membership.leagueId, division: membership.division }
@@ -924,7 +924,7 @@ export async function readPublicPlayer(
         summitRank: number | null;
       }
     | undefined;
-  if (adaptiveLeagueEnabled() && consented) {
+  if (consented && (await leagueSchemaReady(pool))) {
     const membership = await readPlayerLeagueMembership(pool, row.player_id);
     league = membership
       ? { leagueId: membership.leagueId, division: membership.division }

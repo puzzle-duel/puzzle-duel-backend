@@ -27,7 +27,7 @@ import { CertificateKeyPolicy, type CertificateKeyConfig } from './certificate-k
 import { timeAsync } from '../../diagnostics/request-performance.mts';
 import {
   DYNAMIC_FUN_RANKED_RULES,
-  CELESTIAL_FLOW_RANKED_RULES,
+  isCelestialRankedRules,
   isRankedRulesVersion,
   parseRankedInitial,
   parseRankedState,
@@ -549,7 +549,7 @@ async function loadProof(
     // Unlike legacy replay, Celestial must load the exact private supply from
     // the player's pinned manifest. Never infer it from the public seed.
     let celestialEngine: BoundCelestialRankedEngine | undefined;
-    if (rules === CELESTIAL_FLOW_RANKED_RULES) {
+    if (isCelestialRankedRules(rules)) {
       try {
         if (!celestialManifest) {
           celestialManifest = await findUtcDailyManifestByDigest(db as pg.PoolClient, manifestDigest.trim());
@@ -1230,7 +1230,7 @@ export class F2BPublicationService {
         score: game.score,
         achievedAtMs: proof.completedAtMs,
         // Score epoch isolation: Dynamic Fun records never compete with legacy records.
-        ...((game.rulesVersion === DYNAMIC_FUN_RANKED_RULES || game.rulesVersion === CELESTIAL_FLOW_RANKED_RULES)
+        ...((game.rulesVersion === DYNAMIC_FUN_RANKED_RULES || isCelestialRankedRules(game.rulesVersion))
           ? { rulesVersion: game.rulesVersion, generatorVersion: game.generatorVersion }
           : { rulesVersion: TOURNAMENT_RULES_VERSION, generatorVersion: TOURNAMENT_GENERATOR_VERSION }),
       });
@@ -1306,7 +1306,7 @@ export class F2BPublicationService {
     );
 
     if (certificateTransactionId !== null) {
-      if (!registerCertificateFinalizer || proof.subgames.some(game=>game.rulesVersion!==CELESTIAL_FLOW_RANKED_RULES)) throw new Error('CERTIFICATE_CELESTIAL_UOW_REQUIRED');
+      if (!registerCertificateFinalizer || proof.subgames.some(game=>!isCelestialRankedRules(game.rulesVersion))) throw new Error('CERTIFICATE_CELESTIAL_UOW_REQUIRED');
       const transactionId = certificateTransactionId;
       const verified = Object.freeze({
         authorized: true as const, seriesId: proof.seriesId, playerId: proof.playerId,

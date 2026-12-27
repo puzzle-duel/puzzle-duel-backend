@@ -1,0 +1,304 @@
+{
+  "sourceRun": 51968089529,
+  "rawShards": 30,
+  "sourceReportSha256": "359c0af456235e612054f8bc2f2bab72e99eb66c59bc31fb1cb04ef6fe87ed75",
+  "expectedPerGroup": 10000,
+  "missing": 0,
+  "unsafe": 0,
+  "dataIntegrity": "PASS",
+  "rankedAcceptance": "OWNER_REVIEW_REQUIRED",
+  "pairedSkill": {
+    "paired-seed-full-generator": {
+      "easy": {
+        "pairedCompleted": 10000,
+        "old": {
+          "wins": 9957,
+          "ties": 2,
+          "losses": 41,
+          "winRate": 0.9957,
+          "scoreMargin": {
+            "n": 10000,
+            "mean": 16420.93,
+            "median": 15300,
+            "p90": 25800,
+            "p95": 29900,
+            "variance": 56228532.93510584,
+            "min": -33300,
+            "max": 87400
+          }
+        },
+        "candidate": {
+          "wins": 9897,
+          "ties": 0,
+          "losses": 103,
+          "winRate": 0.9897,
+          "scoreMargin": {
+            "n": 10000,
+            "mean": 23948.83,
+            "median": 22200,
+            "p90": 39600,
+            "p95": 46100,
+            "variance": 156430418.6310965,
+            "min": -36600,
+            "max": 244400
+          }
+        },
+        "oldWinToCandidateLoss": 102,
+        "oldLossToCandidateWin": 40,
+        "oldWinToCandidateTie": 0,
+        "marginDelta": {
+          "n": 10000,
+          "mean": 7527.9,
+          "median": 6500,
+          "p90": 22500,
+          "p95": 28900,
+          "variance": 162898763.59002146,
+          "min": -65100,
+          "max": 224400
+        }
+      },
+      "medium": {
+        "pairedCompleted": 10000,
+        "old": {
+          "wins": 9919,
+          "ties": 7,
+          "losses": 74,
+          "winRate": 0.9919,
+          "scoreMargin": {
+            "n": 10000,
+            "mean": 7392.52,
+            "median": 7100,
+            "p90": 11500,
+            "p95": 13200,
+            "variance": 11124168.04960073,
+            "min": -5900,
+            "max": 33500
+          }
+        },
+        "candidate": {
+          "wins": 9889,
+          "ties": 7,
+          "losses": 104,
+          "winRate": 0.9889,
+          "scoreMargin": {
+            "n": 10000,
+            "mean": 8746.11,
+            "median": 8400,
+            "p90": 13900,
+            "p95": 16000,
+            "variance": 17708930.867897466,
+            "min": -15400,
+            "max": 38800
+          }
+        },
+        "oldWinToCandidateLoss": 101,
+        "oldLossToCandidateWin": 71,
+        "oldWinToCandidateTie": 7,
+        "marginDelta": {
+          "n": 10000,
+          "mean": 1353.59,
+          "median": 1200,
+          "p90": 7100,
+          "p95": 9100,
+          "variance": 22002169.11190518,
+          "min": -23300,
+          "max": 34700
+        }
+      },
+      "hard": {
+        "pairedCompleted": 10000,
+        "old": {
+          "wins": 9749,
+          "ties": 51,
+          "losses": 200,
+          "winRate": 0.9749,
+          "scoreMargin": {
+            "n": 10000,
+            "mean": 3192.92,
+            "median": 3100,
+            "p90": 5300,
+            "p95": 6000,
+            "variance": 2757959.8735999945,
+            "min": -3600,
+            "max": 14100
+          }
+        },
+        "candidate": {
+          "wins": 9712,
+          "ties": 36,
+          "losses": 252,
+          "winRate": 0.9712,
+          "scoreMargin": {
+            "n": 10000,
+            "mean": 3451.06,
+            "median": 3400,
+            "p90": 5700,
+            "p95": 6400,
+            "variance": 3309894.8764000055,
+            "min": -6600,
+            "max": 12400
+          }
+        },
+        "oldWinToCandidateLoss": 238,
+        "oldLossToCandidateWin": 186,
+        "oldWinToCandidateTie": 36,
+        "marginDelta": {
+          "n": 10000,
+          "mean": 258.14,
+          "median": 300,
+          "p90": 3000,
+          "p95": 3800,
+          "variance": 4917079.740401104,
+          "min": -13300,
+          "max": 9900
+        }
+      }
+    },
+    "paired-seed-common-start": {
+      "easy": {
+        "pairedCompleted": 8403,
+        "old": {
+          "wins": 8369,
+          "ties": 1,
+          "losses": 33,
+          "winRate": 0.9959538260145187,
+          "scoreMargin": {
+            "n": 8403,
+            "mean": 16422.301558967036,
+            "median": 15300,
+            "p90": 25700,
+            "p95": 29700,
+            "variance": 56120347.57679977,
+            "min": -33300,
+            "max": 87400
+          }
+        },
+        "candidate": {
+          "wins": 8317,
+          "ties": 1,
+          "losses": 85,
+          "winRate": 0.9897655599190766,
+          "scoreMargin": {
+            "n": 8403,
+            "mean": 23720.445079138404,
+            "median": 22000,
+            "p90": 38800,
+            "p95": 45500,
+            "variance": 155314950.31957686,
+            "min": -34800,
+            "max": 244400
+          }
+        },
+        "oldWinToCandidateLoss": 84,
+        "oldLossToCandidateWin": 32,
+        "oldWinToCandidateTie": 1,
+        "marginDelta": {
+          "n": 8403,
+          "mean": 7298.1435201713675,
+          "median": 6300,
+          "p90": 21700,
+          "p95": 27900,
+          "variance": 156510683.21300885,
+          "min": -59200,
+          "max": 224400
+        }
+      },
+      "medium": {
+        "pairedCompleted": 8849,
+        "old": {
+          "wins": 8769,
+          "ties": 7,
+          "losses": 73,
+          "winRate": 0.9909594304441179,
+          "scoreMargin": {
+            "n": 8849,
+            "mean": 7372.652277093457,
+            "median": 7100,
+            "p90": 11500,
+            "p95": 13200,
+            "variance": 11107108.356995972,
+            "min": -5900,
+            "max": 33500
+          }
+        },
+        "candidate": {
+          "wins": 8744,
+          "ties": 8,
+          "losses": 97,
+          "winRate": 0.9881342524579049,
+          "scoreMargin": {
+            "n": 8849,
+            "mean": 8731.947112668098,
+            "median": 8300,
+            "p90": 13900,
+            "p95": 16100,
+            "variance": 18161080.18434283,
+            "min": -15400,
+            "max": 38800
+          }
+        },
+        "oldWinToCandidateLoss": 93,
+        "oldLossToCandidateWin": 69,
+        "oldWinToCandidateTie": 8,
+        "marginDelta": {
+          "n": 8849,
+          "mean": 1359.2948355746412,
+          "median": 1200,
+          "p90": 7000,
+          "p95": 9100,
+          "variance": 21562524.353008747,
+          "min": -26500,
+          "max": 34700
+        }
+      },
+      "hard": {
+        "pairedCompleted": 9272,
+        "old": {
+          "wins": 9044,
+          "ties": 48,
+          "losses": 180,
+          "winRate": 0.9754098360655737,
+          "scoreMargin": {
+            "n": 9272,
+            "mean": 3197.433132010354,
+            "median": 3100,
+            "p90": 5300,
+            "p95": 6000,
+            "variance": 2767303.592379426,
+            "min": -3600,
+            "max": 14100
+          }
+        },
+        "candidate": {
+          "wins": 9004,
+          "ties": 24,
+          "losses": 244,
+          "winRate": 0.9710957722174288,
+          "scoreMargin": {
+            "n": 9272,
+            "mean": 3466.6415012942193,
+            "median": 3400,
+            "p90": 5700,
+            "p95": 6400,
+            "variance": 3251804.596241441,
+            "min": -5900,
+            "max": 12400
+          }
+        },
+        "oldWinToCandidateLoss": 228,
+        "oldLossToCandidateWin": 164,
+        "oldWinToCandidateTie": 24,
+        "marginDelta": {
+          "n": 9272,
+          "mean": 269.2083692838654,
+          "median": 300,
+          "p90": 2900,
+          "p95": 3700,
+          "variance": 4579406.707229297,
+          "min": -10500,
+          "max": 9900
+        }
+      }
+    }
+  }
+}

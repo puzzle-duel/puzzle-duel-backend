@@ -48,7 +48,6 @@ test('league group read uses projection, bounds 20 rows, fail-closed on tamper',
     await pool.end();
   });
 
-  process.env.PZD_ADAPTIVE_LEAGUE_ENABLED = 'true';
   await pool.query(isolatedSql(dbName));
   await pool.query(
     `INSERT INTO league_policy_version (

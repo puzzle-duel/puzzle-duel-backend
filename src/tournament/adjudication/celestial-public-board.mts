@@ -2,7 +2,7 @@
 import type pg from 'pg';
 import { PostgresTrustedChallengeStore, PostgresAuthoritativeSnapshotStore, PostgresAcceptedMoveLedger } from './postgres-stores.mts';
 import { loadBoundCelestialEngine } from './celestial-plan-binding.mts';
-import { CELESTIAL_FLOW_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
+import { isCelestialRankedRules } from '../ruleset/ranked-ruleset.mts';
 import { celestialRankedStateHash, type BoundCelestialRankedEngine } from '../../engine/dynamic-fun/celestial-ranked.mts';
 
 export async function loadCelestialPublicBoard(
@@ -12,7 +12,7 @@ export async function loadCelestialPublicBoard(
   const { seriesKey, playerId, ordinal, expectedRevision, expectedHash } = args;
   const binding = await new PostgresTrustedChallengeStore(db).get(seriesKey, playerId, ordinal);
   const snapshot = await new PostgresAuthoritativeSnapshotStore(db).get(seriesKey, playerId, ordinal);
-  if (!binding || binding.rulesVersion !== CELESTIAL_FLOW_RANKED_RULES ||
+  if (!binding || !isCelestialRankedRules(binding.rulesVersion) ||
       !snapshot || !snapshot.rankedStateJson || snapshot.challengeId !== binding.challengeId ||
       snapshot.boardRevision !== expectedRevision || snapshot.stateHash !== expectedHash) {
     throw new Error('CELESTIAL_PUBLIC_CHECKPOINT_MISMATCH');

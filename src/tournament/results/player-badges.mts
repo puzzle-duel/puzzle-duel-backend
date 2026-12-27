@@ -18,7 +18,7 @@ import {
   lastAwardedAt,
 } from '../badges/badge-awards.mts';
 import { awardFinalizedLeagueBadges } from '../badges/league-badge-awards.mts';
-import { adaptiveLeagueEnabled } from '../league/league-flag.mts';
+import { leagueSchemaReady } from '../league/league-store.mts';
 
 export const ON_TIME_BADGE_ID = 'on_time' as const;
 
@@ -49,7 +49,7 @@ export interface PlayerBadgeSummary {
 
 const LEAGUE_BADGES_BLOCKED: Partial<Record<BadgeId, string>> = {
   champion:
-    'Adaptive league settlement is not enabled; Champion is catalogued but not earnable.',
+    'League settlement schema is not ready; Champion is catalogued but not earnable.',
   rising_star:
     'Adaptive league settlement is not enabled; Rising Star is catalogued but not earnable.',
 };
@@ -205,6 +205,8 @@ export async function loadPlayerBadgeCollection(
     ledgerCounts = new Map();
   }
 
+  // Operational readiness is not a product toggle. A missing schema cannot grant a badge.
+  const leagueReady = await leagueSchemaReady(pool).catch(() => false);
   const badges: PlayerBadgeSummary[] = [];
   for (const badgeId of BADGE_IDS) {
     if (badgeId === 'on_time') {
@@ -221,7 +223,7 @@ export async function loadPlayerBadgeCollection(
       }
     }
     const prestige = resolvePrestige(thresholds[badgeId], earnedCount);
-    const blocked = adaptiveLeagueEnabled()
+    const blocked = leagueReady
       ? null
       : (LEAGUE_BADGES_BLOCKED[badgeId] ?? null);
     badges.push({

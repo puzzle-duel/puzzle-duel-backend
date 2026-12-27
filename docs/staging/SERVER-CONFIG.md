@@ -1,5 +1,17 @@
 # Puzzle Duel — Oracle staging server configuration (source of truth)
 
+
+## PZD-79 required migration-before-deploy gate — owner approved 2026-12-27
+
+- The release candidate must include the full stacked backend source (PR #123 ancestor plus final #126). **Do not merge the intermediate PR by itself into `version/0.0.10`**, because the old version-push CD could deploy partial source without the new gate. Retarget the final candidate directly to the release branch, check the full diff and CI on the release base, and preserve both head ancestries in the merge.
+- `staging-cd.yml` runs ordinary source verification on release pushes. Before the deploy job, the dedicated `pzd-staging-migrations` job reads `ops/staging/migrations/required-for-deploy.txt` in order, invokes the existing host migration runner in **verify** mode only, checks the applied history's exact source SQL checksum and exact verification PASS. Missing/unapplied/wrong-checksum/invalid-index/transport/error/skipped gate blocks the deploy job and its credentials. Required list currently contains 0019 then 0020; add future runtime-required migrations to the list with their reviewed SQL and verify twins. Do not rewrite applied source SQL. No product flag, automatic migration, backup during verification or direct operator SSH added.
+- After release integration, use the separate **manual** staging database migration workflow: plan each required migration; if not applied, explicitly authorize apply (the existing runner creates and validates the private backup, applies a transaction and records checksum), then verify. If already applied, verify the matching checksum and schema only; do not reapply. Stop on drift. A blocked first CD attempt is expected while a migration is absent. After both verify, start a **fresh** staging CD dispatch on the exact same release branch with confirmation `DEPLOY VERIFIED PZD STAGING`; no rerun can reuse old readiness. Deployment rechecks the release branch tip before accessing the host. Verify the actual deployed SHA, HTTPS health and authenticated route smoke tests. The separately authorized whole-week ranked preparation/activation follows; package release notes must cite real staging evidence.
+- Approval in this record covers the new release guard and requested sequencing; the live migration workflow still requires its exact apply confirmation and protected environment approval. No migration, schema mutation, deploy, activation or device package was executed while implementing the guard.
+
+## PZD-79 final game epoch — staging release preflight (2026-12-27)
+
+Source candidate is integrated; **not a live activation or deployment authorization**. No game-feature flag added. New Practice/Wombo use final identities without product opt-in; Tournament is server-authoritative. The existing staging-only exact version pin must be `PZD_RANKED_CELESTIAL_FLOW_RULES=core-001.v3.celestial-flow.geometric.v2` with `PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE` an operator-authorized UTC Monday. Preserve `PZD_RUNTIME_PROFILE=staging`, `PZD_STAGING_TOURNAMENT_ENABLED=true`, production deny and TLS/auth/observability protections. Prepare seven homogeneous unpinned days (42 private row plans) using the reviewed whole-week preparation tool **before** enabling the epoch; do not overwrite pinned days or strip existing obstacles from stored snapshots. If an active/pinned week prevents cutover, record blocker and request explicit owner decision; no unauthorized reset. Wombo v4 requires staging migrations **0019 (Wombo completion/append-only grants) then 0020 (v4 replay uniqueness)**, each applied and verified before deployment. Neither migration pair was present on the previous `version/0.0.10` tip; check the live migration ledger in plan mode, never assume or repeat an application. Verify actual client capability/board contract, zero obstacles, all three modes, exact proof/receipt and Log Gönder 201 + reportId / Inspector on both device packages, same source/configuration. Distribution/manual migration/deploy approvals are separate.
+
 **Updated:** 2026-11-22  
 **Environment:** staging only — not production  
 **Canonical file:** `puzzle-duel-backend/docs/staging/SERVER-CONFIG.md`  
@@ -190,15 +202,9 @@ PZD_STAGING_APPLE_AUDIENCES=app.puzzleduel.puzzleDuelMobile.staging
 
 `ops/staging/deploy-remote.sh` writes that exact key into private `staging.env` during authorized `version/**` CD, without printing other env values, then restarts only `pzd-staging.service`. Production Bundle ID `app.puzzleduel.puzzleDuelMobile` is rejected at staging startup and is never written. Google audiences, accounts, XP, records and tournament data are unchanged. Empty Apple audiences keep Apple fail-closed (`PROVIDER_CONFIG_MISSING` / HTTP 503 `AUTH_UNAVAILABLE`).
 
-## 8C. PZD-71 staging adaptive league flag (2026-12-22)
+## 8C. PZD-71 permanent league (owner 2026-12-27)
 
-Owner approved enabling the staging league runtime after healthy preflight/bootstrap/reconcile:
-
-```text
-PZD_ADAPTIVE_LEAGUE_ENABLED=true
-```
-
-Authorized `version/**` CD writes that exact key into private `staging.env` without printing other env values, restarts only `pzd-staging.service`, then probes unauthenticated `GET /v1/tournament/league/standings` and `/summit` for HTTP 401. Production is never written. Migration `0018` is not applied by CD.
+League has no runtime environment flag. The staged application always uses the league lifecycle after migration 0018 and the required policy/season are ready; missing schema/season and unauthorized requests fail closed. The legacy environment entry is ignored by the new runtime and left untouched for release rollback compatibility; do not add it to a new configuration. Existing migration/activation and verified-login guards remain. Do not rerun 0018 or change staging data solely to remove the flag.
 
 ## 8A. PZD-61 public profile / provider photo (2026-12-06 scope)
 

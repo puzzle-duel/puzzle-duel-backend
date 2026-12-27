@@ -3,8 +3,8 @@
  */
 import type pg from 'pg';
 import {
-  bindCelestialRankedEngine, celestialRankedStateHash,
-  CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR,
+  bindCelestialRankedEngine, bindFinalCelestialRankedEngine, celestialRankedStateHash,
+  FINAL_CELESTIAL_RANKED_RULES, isCelestialRankedRules, celestialGeneratorFor,
   type BoundCelestialRankedEngine, type CelestialDifficulty,
 } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { privateCelestialPlanDigest, type PrivateCelestialRowPlan } from '../../engine/dynamic-fun/celestial-row-plan.mts';
@@ -30,8 +30,8 @@ export async function loadBoundCelestialEngine(
 }
 
 function assertBindingShape(binding: TrustedChallengeBinding): void {
-  if (binding.rulesVersion !== CELESTIAL_RANKED_RULES ||
-      binding.generatorVersion !== CELESTIAL_RANKED_GENERATOR ||
+  if (!isCelestialRankedRules(binding.rulesVersion) ||
+      binding.generatorVersion !== celestialGeneratorFor(binding.rulesVersion) ||
       !Number.isInteger(binding.subgameOrdinal) || binding.subgameOrdinal < 1 ||
       binding.subgameOrdinal > 6 || !binding.rankedInitialJson) {
     throw new Error('CELESTIAL_CHALLENGE_INVALID');
@@ -70,7 +70,7 @@ export function bindCelestialEngineFromProofPlan(
   }
   const difficulty: CelestialDifficulty = binding.subgameOrdinal <= 3 ? 'easy' :
     binding.subgameOrdinal <= 5 ? 'medium' : 'hard';
-  const engine = bindCelestialRankedEngine(plan, expectedDigest, difficulty);
+  const engine = (binding.rulesVersion === FINAL_CELESTIAL_RANKED_RULES ? bindFinalCelestialRankedEngine : bindCelestialRankedEngine)(plan, expectedDigest, difficulty);
   return verifyCelestialProofEngine(binding, ownedClaimDigest, manifest, engine);
 }
 

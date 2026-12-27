@@ -1,0 +1,101 @@
+name: PZD-79 paired ranked fairness (offline)
+on:
+  pull_request:
+    branches:
+      - "version/**"
+    paths:
+      - 'tools/pzd79-ranked-*.mts'
+      - 'test/engine/pzd79-ranked-experiment.test.mts'
+      - 'src/engine/shared/**'
+      - 'src/engine/core001v3/**'
+      - 'src/engine/dynamic-fun/**'
+      - '.github/workflows/pzd79-ranked-fairness.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pzd79-ranked-fairness-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  preflight:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'feature/pzd-79-shared-pattern-resolver'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: node --experimental-strip-types --test test/engine/pzd79-ranked-experiment.test.mts test/engine/shared/geometric-match.test.mts
+      - name: Smoke both cohorts and verify completeness
+        run: |
+          set -euo pipefail
+          mkdir -p smoke
+          for difficulty in easy medium hard; do
+            node --experimental-strip-types tools/pzd79-ranked-fairness.mts --difficulty="$difficulty" --count=1 --cohort=both > "smoke/$difficulty.jsonl"
+          done
+          node --experimental-strip-types tools/pzd79-ranked-summary.mts smoke 1
+  shard:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        difficulty: [easy, medium, hard]
+        offset: [0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Run 1000 identical seed IDs with both policies and both cohorts
+        env:
+          DIFFICULTY: ${{ matrix.difficulty }}
+          OFFSET: ${{ matrix.offset }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          node --experimental-strip-types tools/pzd79-ranked-fairness.mts --difficulty="$DIFFICULTY" --offset="$OFFSET" --count=1000 --cohort=both > "evidence/$DIFFICULTY-$OFFSET.jsonl"
+          test "$(wc -l < "evidence/$DIFFICULTY-$OFFSET.jsonl")" -eq 4000
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pzd79-pairs-${{ matrix.difficulty }}-${{ matrix.offset }}
+          path: evidence/*.jsonl
+          if-no-files-found: error
+          retention-days: 14
+  report:
+    needs: shard
+    if: always() && !cancelled() && needs.shard.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pzd79-pairs-*
+          path: evidence
+      - name: Check seed coverage, safety, and produce paired distributions
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types tools/pzd79-ranked-summary.mts evidence 10000 > pzd79-ranked-summary.json
+      - name: Publish report (owner review still required)
+        if: always()
+        run: |
+          if [[ -f pzd79-ranked-summary.json ]]; then
+            node --input-type=module -e 'import fs from "node:fs";const r=JSON.parse(fs.readFileSync("pzd79-ranked-summary.json","utf8"));console.log("### PZD-79 fairness evidence (NOT activation approval)\n\n\x60\x60\x60json\n"+JSON.stringify({dataIntegrity:r.dataIntegrity,missing:r.missing,unsafe:r.unsafe,rankedAcceptance:r.rankedAcceptance,difficultyAndSkill:r.difficultyAndSkill},null,2)+"\n\x60\x60\x60")' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pzd79-ranked-summary
+          path: pzd79-ranked-summary.json
+          if-no-files-found: error
+          retention-days: 14

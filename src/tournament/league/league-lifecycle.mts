@@ -1,12 +1,11 @@
 /**
- * Flag-gated weekly league settlement. Uses the existing F2-C cutoff:
+ * Permanent weekly league settlement. Uses the existing F2-C cutoff:
  * Monday 01:00 UTC. Does not move the staging clock. Delayed FINAL of an
  * older OPEN season is retried after that week's own cutoff.
  */
 import type pg from 'pg';
 import { utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { weeklyFinalCutoffMs } from '../results/f2c-rankings.mts';
-import { adaptiveLeagueEnabled } from './league-flag.mts';
 import {
   drainLeagueProjectionOutboxUntilIdle,
   leagueSchemaReady,
@@ -34,7 +33,7 @@ export function startAdaptiveLeagueLifecycleLoop(
   let stopped = false;
   let running = false;
   const tick = async (): Promise<void> => {
-    if (stopped || running || !adaptiveLeagueEnabled()) return;
+    if (stopped || running) return;
     running = true;
     try {
       if (!(await leagueSchemaReady(pool))) return;

@@ -17,7 +17,7 @@ import type { Move } from '../../engine/core001v3/index.mts';
 import { prepareRankedMove } from './ranked-move-core.mts';
 import { buildCelestialPresentation } from './celestial-presentation.mts';
 import { loadBoundCelestialEngine } from './celestial-plan-binding.mts';
-import { CELESTIAL_FLOW_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
+import { isCelestialRankedRules } from '../ruleset/ranked-ruleset.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import type {
   F2BPublishInput,
@@ -271,7 +271,7 @@ export class PostgresTrustedUnitOfWork {
 
       if (pre.lastAppliedAdmissionId === input.admissionId) {
         // Never fabricate a lost Celestial receipt from a newer board.
-        if (challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES) throw new Error('CELESTIAL_RECEIPT_MISSING');
+        if (isCelestialRankedRules(challenge.rulesVersion)) throw new Error('CELESTIAL_RECEIPT_MISSING');
         // Already applied via fence but result missing — reconstruct from snapshot.
         const snap = await snapshots.get(
           input.seriesKey,
@@ -334,7 +334,7 @@ export class PostgresTrustedUnitOfWork {
       );
       // Resolve the shared plan only after authorization, writer/revision checks
       // and under the existing locked transaction. A failed load cannot consume rows.
-      const celestialEngine = challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES
+      const celestialEngine = isCelestialRankedRules(challenge.rulesVersion)
         ? await loadBoundCelestialEngine(client, challenge) : undefined;
       const prepared = timeSync('engine_replay', () => prepareRankedMove({
         challenge,

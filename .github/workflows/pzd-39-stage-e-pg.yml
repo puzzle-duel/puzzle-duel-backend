@@ -292,6 +292,16 @@ jobs:
         env:
           PZD_GENERATOR_FIXTURES: ${{ github.workspace }}/puzzle-duel-client/docs/contracts/generator/gen-001.v1/fixtures
         run: npm run test:core001v3
+      - name: PZD-79 Wombo shared replay request and celestial fixture
+        run: node --experimental-strip-types --test test/engine/wombo/wombo-replay.test.mts test/engine/wombo/pzd79-wombo-celestial.test.mts
+      - name: PZD-79 final V2 geometry, ranked receipt, Wombo v4 and Practice identity
+        run: >-
+          node --experimental-strip-types --test
+          test/engine/shared/geometric-match-v2.test.mts
+          test/engine/pzd79-final-geometry.test.mts
+          test/engine/pzd79-final-ranked-wire.test.mts
+          test/engine/wombo/pzd79-final-wombo-parity.test.mts
+          test/tournament/badges/pzd79-practice-identity.test.mts
       - name: Core-001.v4 engine + Dart↔TS parity + gen-001.v2 + fixture drift (fail closed)
         env:
           PZD_V4_FIXTURES: ${{ github.workspace }}/docs/contracts/gameplay/v4/fixtures
@@ -386,6 +396,7 @@ jobs:
             test/tournament/progression/progression-pzd64-compat-pg.test.mts \
             test/tournament/progression/progression-awards-pg.test.mts \
             test/tournament/progression/progression-read-paths-pg.test.mts \
+            test/tournament/progression/wombo-completion-pg.test.mts \
             | tee /tmp/pzd63-progression.log
           python3 - <<'PY'
           import pathlib, re, sys

@@ -20,7 +20,7 @@ Champion is awarded only from an authoritative FINAL league group result.
 - Any league tier can award Champion.
 - Evidence key remains `champion:week:{weekId}:group:{groupId}`.
 
-When `PZD_ADAPTIVE_LEAGUE_ENABLED` is not `true`, the badge read model still reports Champion and Rising Star as not earnable.
+League is permanent (owner 2026-12-27); Champion and Rising Star are earnable when the league schema is ready, but awards still require immutable finalized league evidence. A missing schema fails closed.
 
 ## Tournament Guru — earnable after official week schedule finalization
 
@@ -49,3 +49,7 @@ Window-boundary keys (`unstoppable:window:{start}:{end}`) are legacy and must no
 - Client-reported practice completions are **not cryptographically trustworthy**.
 - Supported practice pairs are legacy `core-001.v1|v2|v3` + `gen-001.v1`, and Celestial Practice `core-001.v2.celestial-flow.candidate.v3` + `gen-001.practice.celestial-flow.candidate.v3`.
 - Crossed rules/generator pairs are rejected.
+
+## PZD-79 final Practice identity boundary
+
+Final Celestial Practice records are local and partitioned by the exact `core-001.v2.celestial-flow.geometric.candidate.v2` / `gen-001.practice.celestial-flow.geometric.candidate.v2` identity; do not silently send them under historical Dynamic Fun record identities or claim a server-authoritative best. The existing account-scoped Practice badge evidence allowlist accepts this exact pair alongside historical pairs and rejects mixed identities. Wombo v4 verified completion is a separate XP proof, not a Practice record. Preserve account/guest isolation and historic records. This is distinct from the older sync contract described above.

@@ -1,5 +1,8 @@
 # Tournament V1 — Product / Architecture Blueprint Change Proposal
 
+> **PZD-79 — final owner-approved rules, 2026-12-27.** [Current canonical contract](../../docs/features/PZD-79-shared-geometric-resolver.md). All new Practice, Tournament and Wombo sessions use the V2 pattern-first geometric matcher: horizontal/vertical runs ≥3, square, L, T, S/Z, U, plus and monotone staircase (rotations/reflections). Valid subpatterns may clear inside irregular groups; arbitrary connected 4+ never qualifies by size alone. Every cell is playable: zero fixed obstacles in generators and authoritative state, not a visual mask. Match by Shape; unique simultaneous clear, existing directional shift, FIFO row entry and rescan. Preserve existing board sizes, initial stone counts, scoring and moves; Wombo alone has group-size and wave-based move bonuses. Fairness and public replay parity are verified for the integrated source; staging activation, device UAT and diagnostics are separate gates. No new product flag or legacy fallback for new sessions. Historical contracts, data and evidence below are version-specific, not current defaults.
+
+
 > **Implementation-ready architecture review (2026-11-16):** [TOURNAMENT-V1-IMPLEMENTATION-READY-ARCHITECTURE.md](../architecture/TOURNAMENT-V1-IMPLEMENTATION-READY-ARCHITECTURE.md) includes proposed DB/API/security/state machine/contracts and 22 acceptance tests. **R-01 OWNER-APPROVED (2026-11-16):** the ordinary 15-minute period is the post-midnight **completion deadline for an already-active previous-day series**, not finalization of that date's leaderboard or a ban on same-week retroactive starts. All daily leaderboards remain **PROVISIONAL throughout their enclosing UTC week**, accepting valid later backfill for unplayed days, and turn FINAL only after Monday 01:00 UTC weekly grace expires and accepted results settle. On-Time remains based on the player's own UTC date of verified E1 start, so retroactive completions still score but do **not** earn On-Time. Do not mark this ADR or overall Blueprint Accepted solely because this document exists. 
 
 
@@ -181,3 +184,7 @@ Owner explicitly approved resolving the daily cutoff/backfill contradiction: **1
 ## 7. Acceptance state
 
 Owner-confirmed behaviors in §1 are accepted as **product input** in this conversation. This *proposal document*, API fields, schema, ADRs, endpoint URLs, auth, tie-break, timeout recovery and rollout are **not Accepted**. Existing BLUEPRINT remains DRAFT and is unchanged. This branch is docs-only and must not be merged until decision review.
+
+## Current PZD-79 ranked contract (2026-12-27)
+
+Ranked final rules `core-001.v3.celestial-flow.geometric.v2`, generator `gen-001.tournament.celestial-flow.geometric.v2`, balance `tournament.celestial-flow.balance.geometric.v2`, presentation `celestial-flow.presentation.geometric.v2`. E1–E3 7×7/21, M1–M2 6×6/18, H1 5×5/15, 22/15/10 initial stones, zero static obstacles. Existing score and private rows remain. Server capability negotiation refuses incompatible clients before claims; prepare a homogeneous whole UTC week and preserve pinned historic epochs. Current owner fairness and replay/HTTP E2E evidence is approved/verified; staging deployment and owner UAT are not implied.

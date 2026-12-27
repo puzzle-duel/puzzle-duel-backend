@@ -1,5 +1,8 @@
 # PZD-64 — Score epoch & registry wiring (Phase F candidate)
 
+> **PZD-79 — final owner-approved rules, 2026-12-27.** [Current canonical contract](../../docs/features/PZD-79-shared-geometric-resolver.md). All new Practice, Tournament and Wombo sessions use the V2 pattern-first geometric matcher: horizontal/vertical runs ≥3, square, L, T, S/Z, U, plus and monotone staircase (rotations/reflections). Valid subpatterns may clear inside irregular groups; arbitrary connected 4+ never qualifies by size alone. Every cell is playable: zero fixed obstacles in generators and authoritative state, not a visual mask. Match by Shape; unique simultaneous clear, existing directional shift, FIFO row entry and rescan. Preserve existing board sizes, initial stone counts, scoring and moves; Wombo alone has group-size and wave-based move bonuses. Fairness and public replay parity are verified for the integrated source; staging activation, device UAT and diagnostics are separate gates. No new product flag or legacy fallback for new sessions. Historical contracts, data and evidence below are version-specific, not current defaults.
+
+
 **Status:** Design + code hooks only. **No** migration apply, flag ON, or ranked publish.
 
 ## Score epoch (OWNER GATE O1)
@@ -31,3 +34,7 @@ Before a client may start a v4 ranked claim:
 ## Migration
 
 Prefer reuse of existing manifest/ledger columns. Additive migration only after schema audit + owner apply plan. Staging next id after `0014_player_progression`.
+
+## Current PZD-79 ranked contract (2026-12-27)
+
+Ranked final rules `core-001.v3.celestial-flow.geometric.v2`, generator `gen-001.tournament.celestial-flow.geometric.v2`, balance `tournament.celestial-flow.balance.geometric.v2`, presentation `celestial-flow.presentation.geometric.v2`. E1–E3 7×7/21, M1–M2 6×6/18, H1 5×5/15, 22/15/10 initial stones, zero static obstacles. Existing score and private rows remain. Server capability negotiation refuses incompatible clients before claims; prepare a homogeneous whole UTC week and preserve pinned historic epochs. Current owner fairness and replay/HTTP E2E evidence is approved/verified; staging deployment and owner UAT are not implied.

@@ -2,7 +2,7 @@
 
 Jira: https://puzzle-duel-app.atlassian.net/browse/PZD-71  
 Release base: `version/0.0.9` (`1251e4f`).  
-Flag: `PZD_ADAPTIVE_LEAGUE_ENABLED` default OFF until authorized staging CD writes `true` into private `staging.env`.  
+Owner 2026-12-27: **permanent league; no environment feature switch.** The runtime ignores any historical setting. Authorized staging CD no longer rewrites that environment key.  
 Migration `0018_adaptive_league_engine` is applied on staging and must not be modified or re-run.
 
 ## Activation readiness
@@ -17,7 +17,7 @@ series. Past weeks are not settled and receive no retroactive promotion.
 
 Weekly settlement is wired after trusted F2-C FINAL. The staging loop uses the
 PostgreSQL clock, keeps Monday 00:00 UTC close plus one-hour grace, drains the
-projection outbox only while the flag is ON, and retries delayed OPEN weeks
+projection outbox whenever the league schema is ready, and retries delayed OPEN weeks
 after each week's own cutoff. League GET does not write or drain the outbox.
 
 League GET routes `/v1/tournament/league/standings`, `/today` and `/summit` are

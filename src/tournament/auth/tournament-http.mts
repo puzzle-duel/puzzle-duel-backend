@@ -21,7 +21,7 @@ import type { PostgresUnanchoredWriterReclaim } from './unanchored-writer-reclai
 import type { DeviceRecoveryProofInput } from './device-recovery-proof.mts';
 import type { AtomicDailyClaimBootstrap } from '../claims/atomic-claim-bootstrap.mts';
 import { loadCelestialPublicBoard } from '../adjudication/celestial-public-board.mts';
-import { CELESTIAL_FLOW_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
+import { isCelestialRankedRules } from '../ruleset/ranked-ruleset.mts';
 import { stagingCelestialWireEnabled } from '../ruleset/ranked-celestial-flag.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
 import type { PostgresSeriesWriterStore } from './series-writer-binding.mts';
@@ -160,7 +160,7 @@ function rankedStateRequiresCapability(
 ): boolean {
   if (stateJson === null || typeof stateJson !== 'object' || Array.isArray(stateJson)) return false;
   const contract = (stateJson as { contract?: unknown }).contract;
-  if (contract === CELESTIAL_FLOW_RANKED_RULES && !celestialWire) return true;
+  if (isCelestialRankedRules(contract) && !celestialWire) return true;
   if (contract === undefined) return false;
   return typeof contract !== 'string' || !declared.includes(contract);
 }
@@ -869,13 +869,13 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         // A client header cannot enable Celestial. An owned Celestial series
         // is rejected before command admission unless the test gate and
         // capability both hold. Non-owned series retain existing auth behavior.
-        const celestialClaim = await deps.pool.query(
-          `SELECT 1 FROM trusted_challenge_binding
-           WHERE series_key=$1 AND player_id=$2 AND rules_version=$3 LIMIT 1`,
-          [seriesId, session.playerId, CELESTIAL_FLOW_RANKED_RULES],
+        const celestialClaim = await deps.pool.query<{ rules_version: string }>(
+          `SELECT DISTINCT rules_version FROM trusted_challenge_binding
+           WHERE series_key=$1 AND player_id=$2`,
+          [seriesId, session.playerId],
         );
-        if (celestialClaim.rowCount &&
-            (!celestialWireEnabled(deps) || !declaredRankedRules(req).includes(CELESTIAL_FLOW_RANKED_RULES))) {
+        if (celestialClaim.rows.some(row => isCelestialRankedRules(row.rules_version) &&
+            (!celestialWireEnabled(deps) || !declaredRankedRules(req).includes(row.rules_version)))) {
           send(res, 426, { error: 'CLIENT_UPGRADE_REQUIRED' });
           return;
         }
@@ -1076,7 +1076,7 @@ async function loadOwnedBoard(
     return { status: 426, body: { error: 'CLIENT_UPGRADE_REQUIRED' } };
   }
   let publicState: unknown = row.state_json;
-  if (row.state_json?.contract === CELESTIAL_FLOW_RANKED_RULES) {
+  if (isCelestialRankedRules(row.state_json?.contract)) {
     // Fence and checkpoint must be from the same revision; never fall back to
     // a raw private state when a concurrent write or integrity check fails.
     if (Number(row.board_revision) !== fence.boardRevision) {
@@ -1406,7 +1406,7 @@ async function sendLeagueStandings(
     send(res, 200, payload);
   } catch (error) {
     if (error instanceof LeagueReadError) {
-      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
+      const status = error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
       send(res, status, { error: error.code });
       return;
     }
@@ -1462,7 +1462,7 @@ async function sendLeagueSummit(
     send(res, 200, payload);
   } catch (error) {
     if (error instanceof LeagueReadError) {
-      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY'
+      const status = error.code === 'SCHEMA_NOT_READY'
         ? 404
         : error.code === 'MALFORMED_REQUEST'
           ? 400
@@ -1504,7 +1504,7 @@ async function sendLeagueToday(
     send(res, 200, payload);
   } catch (error) {
     if (error instanceof LeagueReadError) {
-      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
+      const status = error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
       send(res, status, { error: error.code });
       return;
     }

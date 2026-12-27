@@ -14,7 +14,7 @@ import {
 import {
   applyRankedMove,
   LEGACY_RANKED_RULES,
-  CELESTIAL_FLOW_RANKED_RULES,
+  isCelestialRankedRules,
   rankedHash,
   rankedToJson,
   resumeRankedFromSnapshot,
@@ -50,7 +50,7 @@ export function prepareRankedMove(args: {
   celestialEngine?: BoundCelestialRankedEngine;
 }): PreparedRankedMove {
   const { challenge, history, snapshot, move, celestialEngine } = args;
-  if (challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES && !celestialEngine) {
+  if (isCelestialRankedRules(challenge.rulesVersion) && !celestialEngine) {
     return { ok: false, reason: 'REPLAY_MISMATCH' };
   }
   let current: RankedRuntime;
@@ -85,7 +85,7 @@ export function prepareRankedMove(args: {
       expectedHash,
     });
     if (resumed === null) return { ok: false, reason: 'REPLAY_MISMATCH' };
-    if (challenge.rulesVersion === CELESTIAL_FLOW_RANKED_RULES) {
+    if (isCelestialRankedRules(challenge.rulesVersion)) {
       // All rows must belong to this exact game; the cumulative score column
       // is a series score, while the inner board score is subgame-local.
       if (!celestialEngine || !challenge.rankedInitialJson ||
@@ -120,9 +120,9 @@ export function prepareRankedMove(args: {
       try {
         const initial = celestialEngine.restore(challenge.rankedInitialJson, true);
         const restored = celestialEngine.restore(snapshot.rankedStateJson);
-        if (rankedHash({ rulesVersion: CELESTIAL_FLOW_RANKED_RULES, board: initial.board,
+        if (rankedHash({ rulesVersion: challenge.rulesVersion, board: initial.board,
               dynamicFun: null, celestial: initial }) !== challenge.initialStateDigest ||
-            rankedHash({ rulesVersion: CELESTIAL_FLOW_RANKED_RULES, board: restored.board,
+            rankedHash({ rulesVersion: challenge.rulesVersion, board: restored.board,
               dynamicFun: null, celestial: restored }) !== expectedHash) {
           return { ok: false, reason: 'REPLAY_MISMATCH' };
         }

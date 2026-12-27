@@ -5,6 +5,7 @@ import { constants, openSync, fstatSync, readFileSync, closeSync } from 'node:fs
 import pg from 'pg';
 import { isNodeEnvProductionHardDeny } from '../src/tournament/auth/ranked-feature-gate.mts';
 import { assertMigrationStartupReady } from '../src/tournament/migrations/f2-migrator.mts';
+import { FINAL_CELESTIAL_RANKED_RULES } from '../src/engine/dynamic-fun/celestial-ranked.mts';
 import { celestialWeekDates, prepareCelestialWeek } from '../src/tournament/uat/celestial-week-preparation.mts';
 
 async function main(){
@@ -36,7 +37,7 @@ async function main(){
     await assertMigrationStartupReady(pool);
     const identity=await pool.query("SELECT current_database() AS db, pg_is_in_recovery() AS recovery");
     if(identity.rows[0]?.db!=='pzd_staging'||identity.rows[0]?.recovery!==false) throw new Error('STAGING_PRIMARY_REQUIRED');
-    const prepared=await prepareCelestialWeek(pool,monday,secret);
+    const prepared=await prepareCelestialWeek(pool,monday,secret,FINAL_CELESTIAL_RANKED_RULES);
     // Only dates and public manifest digests; no secrets/row payloads.
     console.log(JSON.stringify({status:'PREPARED',weekStart:monday,days:prepared,plans:42}));
   }finally{secret.fill(0);await pool.end();}

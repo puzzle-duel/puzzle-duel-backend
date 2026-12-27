@@ -103,3 +103,10 @@ Do not mark this passed until you have played it.
 - Quitting and relaunching the same player returns to that series.
 - Turning the network off during a move shows an unknown outcome. The next action retries that same move and does not submit a different one.
 - A second launch of the same player while the first session is the writer is rejected and does not change the board.
+
+## Current PZD-79 integrated UAT addendum
+
+- [ ] Verify exact final rules/generator and compatible server manifest; zero fixed obstacles in all three modes (not merely hidden).
+- [ ] 7×7/6×6/5×5 Practice and Tournament, 8×8 Wombo, correct moves/score/FIFO; no arbitrary connected clear, valid staircase and subpattern, directional collisions, no pregame clear.
+- [ ] Tutorial same 1/2/5 guided waves with current seed; Wombo v4 +20 XP pending vs confirmed, duplicate/reconnect/account separation; historical replay unchanged.
+- [ ] Final CI, staging epoch and migration verification, matched signed iOS/Android packages, explicit distribution approval. Physical Log Gönder HTTP 201 + reportId and Inspector correlation are mandatory; mark untested as NOT_RUN.

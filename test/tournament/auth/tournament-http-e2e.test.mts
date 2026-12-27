@@ -34,7 +34,7 @@ import { applyMigrations, loadMigrationFiles, assertMigrationStartupReady, asser
 import { publishCelestialManifest } from '../../../src/tournament/uat/celestial-manifest-store.mts';
 import { loadBoundCelestialEngine } from '../../../src/tournament/adjudication/celestial-plan-binding.mts';
 import { replayRanked, applyRankedMove, parseRankedInitial, rankedHash } from '../../../src/tournament/ruleset/ranked-ruleset.mts';
-import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR } from '../../../src/engine/dynamic-fun/celestial-ranked.mts';
+import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR, FINAL_CELESTIAL_RANKED_RULES, FINAL_CELESTIAL_RANKED_GENERATOR } from '../../../src/engine/dynamic-fun/celestial-ranked.mts';
 import { F2CRankingService, formatUtcDate } from '../../../src/tournament/results/f2c-rankings.mts';
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
 import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
@@ -77,7 +77,7 @@ function buildManifest() {
   );
 }
 
-async function boot(celestial = false) {
+async function boot(celestial = false, finalEpoch = false) {
   // A real migrated DB for Celestial; do not drop the shared HTTP test schema
   // or mutate an existing pinned day.
   const dbName = celestial ? 'pzd_celestial_http_' + randomUUID().replaceAll('-', '') : null;
@@ -157,7 +157,8 @@ async function boot(celestial = false) {
   await sessions.migrate();
   const manifests = buildManifest();
   const today = new Date().toISOString().slice(0, 10);
-  if (celestial) await publishCelestialManifest(pool, today, Buffer.alloc(32, 19));
+  if (celestial) await publishCelestialManifest(pool, today, Buffer.alloc(32, 19),
+    finalEpoch ? FINAL_CELESTIAL_RANKED_RULES : CELESTIAL_RANKED_RULES);
   const claims = new AtomicDailyClaimBootstrap(pool, manifests, celestial ? {
     enableUtcDailyManifests: true, celestialTestEnabled: true,
   } : {});
@@ -290,6 +291,113 @@ async function boot(celestial = false) {
 }
 
 describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
+  it('PZD-79 final obstacle-free epoch: six real HTTP games, strict replay publication and exact legacy-client denial', async () => {
+    const env=await boot(true,true);
+    try {
+      const authorization=env.bearer('pzd79-final-http');
+      const opened=await fetch(env.base+'/v1/tournament/session',{method:'POST',headers:{authorization}});
+      assert.equal(opened.status,201,await opened.clone().text());
+      const session=await opened.json() as {playerId:string;sessionSecret:string};
+      const headers={authorization,'x-pzd-session-secret':session.sessionSecret,
+        'content-type':'application/json','x-pzd-ranked-rules':FINAL_CELESTIAL_RANKED_RULES};
+      const claimUrl=env.base+'/v1/tournament/claims/daily';
+      const body=JSON.stringify({originalUtcDate:env.today});
+      const denied=await fetch(claimUrl,{method:'POST',headers:{...headers,'x-pzd-ranked-rules':CELESTIAL_RANKED_RULES},body});
+      assert.equal(denied.status,426);
+      assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_claim')).rows[0].n,0);
+      const claim=await fetch(claimUrl,{method:'POST',headers,body});
+      assert.equal(claim.status,201,await claim.clone().text());
+      const {seriesId}=await claim.json() as {seriesId:string};
+      const path=env.base+'/v1/tournament/series/'+seriesId;
+      type PublicState=ReturnType<Awaited<ReturnType<typeof loadBoundCelestialEngine>>['publicSnapshot']>;
+      type Board={ordinal:number;boardRevision:number;writerGeneration:number;stateHash:string;state:PublicState;awaitAdvance:boolean;resultsPublished:boolean};
+      type Receipt={decision:string;stateHash:string;scoreDelta:number;duplicateReplay:boolean;
+        admissionResult:{celestialPresentation:{version:string;snapshot:PublicState;comboCount:number}}};
+      function assertPublic(value:unknown){
+        const json=JSON.stringify(value);
+        for(const field of ['"supply"','"remainingPool"','"sessionSeed"','"futurePieces"','"row_payload"','"rows"']){
+          assert.ok(!json.includes(field),'private field leaked: '+field);
+        }
+      }
+      async function read():Promise<Board>{
+        const res=await fetch(path+'/board',{headers});
+        assert.equal(res.status,200,await res.clone().text());
+        const value=await res.json() as Board;
+        assertPublic(value);assert.equal(value.state.contract,FINAL_CELESTIAL_RANKED_RULES);
+        assert.equal(value.state.generatorVersion,FINAL_CELESTIAL_RANKED_GENERATOR);
+        assert.deepEqual(value.state.board.blocked,[]);
+        return value;
+      }
+      async function command(body:unknown):Promise<Receipt>{
+        const res=await fetch(path+'/commands',{method:'POST',headers,body:JSON.stringify(body)});
+        assert.equal(res.status,200,await res.clone().text());
+        const value=await res.json() as Receipt;
+        assertPublic(value);assert.equal(value.decision,'apply');return value;
+      }
+      const store=new PostgresTrustedChallengeStore(env.pool);
+      const ledger=new PostgresAcceptedMoveLedger(env.pool);
+      const scores:number[]=[];
+      let accepted=0,rows=0;
+      for(let ordinal=1;ordinal<=6;ordinal++){
+        const binding=await store.get(seriesId,session.playerId,ordinal);
+        assert.ok(binding?.rankedInitialJson);
+        assert.equal(binding.rulesVersion,FINAL_CELESTIAL_RANKED_RULES);
+        assert.equal(binding.generatorVersion,FINAL_CELESTIAL_RANKED_GENERATOR);
+        const engine=await loadBoundCelestialEngine(env.pool,binding);
+        let state=engine.restore(binding.rankedInitialJson,true);
+        let view=await read();
+        assert.equal(view.ordinal,ordinal);
+        assert.deepEqual(view.state,engine.publicSnapshot(state));
+        assert.equal(state.board.boardSize,ordinal<=3?7:ordinal<=5?6:5);
+        while(state.board.status==='in_progress'){
+          let chosen: {offerIndex:0|1|2;tap:{row:number;column:number}}|undefined;
+          let best:ReturnType<typeof engine.apply>|undefined;
+          for(const offerIndex of [0,1,2] as const)
+            for(let row=0;row<state.board.boardSize;row++)
+              for(let column=0;column<state.board.boardSize;column++){
+                const move={offerIndex,tap:{row,column}};
+                const attempt=engine.apply(state,move);
+                if(attempt.result.kind==='applied'&&(!best||attempt.comboCount>best.comboCount)){chosen=move;best=attempt;}
+              }
+          assert.ok(chosen&&best&&best.result.kind==='applied');
+          const commandBody={commandType:'move',idempotencyKey:'pzd79-'+ordinal+'-'+state.board.turnsUsed,
+            move:{offerIndex:chosen.offerIndex,tap:[chosen.tap.row,chosen.tap.column],expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}};
+          const receipt=await command(commandBody);
+          const presentation=receipt.admissionResult.celestialPresentation;
+          assert.equal(presentation.version,'celestial-flow.presentation.geometric.v2');
+          assert.equal(receipt.scoreDelta,best.result.scoreDelta);
+          assert.equal(presentation.comboCount,best.comboCount);
+          assert.deepEqual(presentation.snapshot,engine.publicSnapshot(best.state));
+          rows+=best.comboCount;accepted++;state=best.state;view=await read();
+          assert.deepEqual(view.state,presentation.snapshot);assert.equal(view.stateHash,receipt.stateHash);
+          if(accepted===1||(ordinal===6&&state.board.status==='ended')){
+            const duplicate=await command(commandBody);
+            assert.equal(duplicate.duplicateReplay,true);
+            assert.deepEqual(duplicate.admissionResult,receipt.admissionResult);
+          }
+          assert.ok(accepted<=114);
+        }
+        scores.push(state.board.score);
+        const moves=await ledger.list(seriesId,session.playerId,ordinal);
+        const replay=engine.replayPinned(binding.rankedInitialJson,moves.map(entry=>entry.move));
+        assert.equal(replay.stateHash,view.stateHash);
+        assert.deepEqual(replay.state,state);
+        if(ordinal<6){assert.equal(view.awaitAdvance,true);await command({commandType:'advance',idempotencyKey:'pzd79-advance-'+ordinal});}
+        else assert.equal(view.resultsPublished,true);
+      }
+      assert.ok(rows>0&&accepted>0);
+      const response=await fetch(path+'/results',{headers});
+      assert.equal(response.status,200,await response.clone().text());
+      const results=await response.json() as {games:{score:number}[];all:number};
+      assert.deepEqual(results.games.map(game=>game.score),scores);
+      assert.equal(results.all,scores.reduce((a,b)=>a+b,0));
+      const strict=new F2CRankingService(env.pool,{provenanceKey:'test-only-celestial-http-publication-key'});
+      const weekStart=formatUtcDate(utcWeekMondayMs(Date.parse(env.today+'T00:00:00Z')));
+      const rank=await strict.readWeekly({weekStart,category:'ALL',pageSize:10});
+      assert.ok(rank.ok);assert.equal(rank.rows.length,1);
+      assert.equal(rank.rows[0]!.playerId,session.playerId);assert.equal(rank.rows[0]!.score,results.all);
+    }finally{await env.close();}
+  });
   for (const scenario of ['historical','concurrent','forced'] as const) it(scenario==='forced'
     ? 'PZD-66 Celestial: forced RR conflict and post-commit response loss recover the exact H1 command'
     : scenario==='concurrent'
@@ -1388,7 +1496,28 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             walk(root.Plan);
             console.log('PZD66_DIGEST_EXPLAIN '+JSON.stringify({players:target,executionMs:root['Execution Time'],planningMs:root['Planning Time'],tempReadBlocks:root.Plan['Temp Read Blocks'],tempWrittenBlocks:root.Plan['Temp Written Blocks'],nodes}));
           }finally{try{await diagnostic.query('ROLLBACK');}finally{diagnostic.release();}}
+          // A long real-HTTP ladder can cross UTC midnight. Every completion
+          // must count in the weekly board, but retrospective claims are
+          // intentionally excluded from the daily board. Derive the daily
+          // oracle independently from immutable claim timestamps, not from
+          // the ranked service or its publication badge.
+          const dayStart=Date.parse(env.today+'T00:00:00.000Z');
+          const claimTimes=await env.pool.query<{player_id:string;started_at_ms:string}>(
+            "SELECT player_id, started_at_ms FROM tournament_daily_claim WHERE original_utc_date=$1::date AND status='COMPLETED'",
+            [env.today],
+          );
+          const allExpectedIds=new Set(loadPlayers.map(p=>p.playerId));
+          assert.equal(claimTimes.rows.length,target);
+          assert.deepEqual(new Set(claimTimes.rows.map(row=>row.player_id)),allExpectedIds);
+          const dailyExpectedIds=new Set(claimTimes.rows.filter(row=>{
+            const started=Number(row.started_at_ms);
+            assert.ok(Number.isSafeInteger(started));
+            return started>=dayStart&&started<dayStart+86_400_000;
+          }).map(row=>row.player_id));
+          assert.ok(dailyExpectedIds.size>0);
+          console.log('PZD66_LOAD_CLAIM_EPOCH '+JSON.stringify({players:target,onTime:dailyExpectedIds.size,retrospective:target-dailyExpectedIds.size}));
           for(const board of ['daily','weekly'] as const){
+            const expectedIds=board==='daily'?dailyExpectedIds:allExpectedIds;
             const readPage=(service:F2CRankingService,cursor?:string)=>board==='daily'
               ?service.readDaily({date:env.today,category:'ALL',pageSize:50,cursor})
               :service.readWeekly({weekStart,category:'ALL',pageSize:50,cursor});
@@ -1397,7 +1526,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             const fullOracle=target>=500?await (board==='daily'
               ?strictRanks.readDaily({date:env.today,category:'ALL',pageSize:1000})
               :strictRanks.readWeekly({weekStart,category:'ALL',pageSize:1000})):undefined;
-            if(fullOracle){assert.ok(fullOracle.ok);assert.equal(fullOracle.rows.length,target);assert.ok(!fullOracle.nextCursor);}
+            if(fullOracle){assert.ok(fullOracle.ok);assert.equal(fullOracle.rows.length,expectedIds.size);assert.deepEqual(new Set(fullOracle.rows.map(row=>row.playerId)),expectedIds);assert.ok(!fullOracle.nextCursor);}
             const expectedPages:Awaited<ReturnType<typeof readPage>>[]=[];
             const ids=new Set<string>();
             let cursor:string|undefined;
@@ -1415,7 +1544,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               if(!fullOracle)assert.deepEqual(await readPage(loadRanks,cursor),page);
               cursor=page.nextCursor??undefined;
             }while(cursor);
-            assert.deepEqual(ids,new Set(loadPlayers.map(p=>p.playerId)));
+            assert.deepEqual(ids,expectedIds);
             const samples:number[]=[];
             const cpuStart=process.cpuUsage();
             const rssStart=process.memoryUsage().rss;
@@ -1432,7 +1561,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             }));
             const elapsedMs=performance.now()-started;
             const cpu=process.cpuUsage(cpuStart);
-            console.log('PZD66_SUSTAINED_LOAD '+JSON.stringify({players:target,board,concurrency,
+            console.log('PZD66_SUSTAINED_LOAD '+JSON.stringify({players:target,eligiblePlayers:expectedIds.size,board,concurrency,
               elapsedMs:Math.round(elapsedMs),requests:samples.length,requestsPerSecond:samples.length*1000/elapsedMs,
               latency:summarize(samples),errors:0,parity:'exact',pages:expectedPages.length,
               cpuUserMicros:cpu.user,cpuSystemMicros:cpu.system,rssStart,rssPeak,

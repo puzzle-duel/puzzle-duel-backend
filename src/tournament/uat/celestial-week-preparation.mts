@@ -7,6 +7,8 @@ import { parseUtcDateMs, utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { lockWeeklySettlement } from '../ingress/series-fence.mts';
 import { lockUtcManifestPublication } from '../claims/manifest-publication-lock.mts';
 import { readPinnedCelestialDay, insertCelestialDayInTransaction } from './celestial-manifest-store.mts';
+import { CELESTIAL_RANKED_RULES, FINAL_CELESTIAL_RANKED_RULES } from '../../engine/dynamic-fun/celestial-ranked.mts';
+import { rulesOfManifestState } from '../ruleset/ranked-ruleset.mts';
 import type { PinnedDailyManifest } from '../claims/pinned-manifest-registry.mts';
 
 const DAY = 86400000;
@@ -28,12 +30,18 @@ export function celestialWeekStart(date: string): string {
  */
 export async function assertPreparedCelestialWeek(
   client: pg.PoolClient, monday: string, verifyAllPlans = true,
+  expectedRules?: typeof CELESTIAL_RANKED_RULES | typeof FINAL_CELESTIAL_RANKED_RULES,
 ): Promise<ReadonlyMap<string, PinnedDailyManifest>> {
   const dates = celestialWeekDates(monday);
   const manifests = new Map<string, PinnedDailyManifest>();
   for (const date of dates) {
     const day = await readPinnedCelestialDay(client, date, verifyAllPlans);
     if (!day) throw new Error('CELESTIAL_WEEK_NOT_PREPARED');
+    const rules = rulesOfManifestState(day.subgames[0]!.initialState);
+    if ((expectedRules !== undefined && rules !== expectedRules) ||
+        [...manifests.values()].some(pinned => rulesOfManifestState(pinned.subgames[0]!.initialState) !== rules)) {
+      throw new Error('CELESTIAL_WEEK_EPOCH_CONFLICT');
+    }
     manifests.set(date, day);
   }
   // Even the cheaper claim-time path checks existence and digest of every
@@ -72,6 +80,7 @@ export async function assertPreparedCelestialWeek(
  */
 export async function prepareCelestialWeek(
   pool: pg.Pool, monday: string, secret: Uint8Array,
+  rules: typeof CELESTIAL_RANKED_RULES | typeof FINAL_CELESTIAL_RANKED_RULES = CELESTIAL_RANKED_RULES,
 ): Promise<ReadonlyArray<{date:string;digest:string}>> {
   const dates = celestialWeekDates(monday);
   if (secret.byteLength < 32) throw new Error('CELESTIAL_KEY_TOO_SHORT');
@@ -94,8 +103,8 @@ export async function prepareCelestialWeek(
     if (closed.rowCount) throw new Error('CELESTIAL_WEEK_ALREADY_SETTLED');
     // Preflight every existing day before generating any new data.
     for (const date of dates) await readPinnedCelestialDay(client, date);
-    for (const date of dates) await insertCelestialDayInTransaction(client, date, secret);
-    const verified = await assertPreparedCelestialWeek(client, monday);
+    for (const date of dates) await insertCelestialDayInTransaction(client, date, secret, rules);
+    const verified = await assertPreparedCelestialWeek(client, monday, true, rules);
     await client.query('COMMIT');
     return Object.freeze(dates.map(date=>Object.freeze({date,digest:verified.get(date)!.digest})));
   } catch (error) {

@@ -1,4 +1,9 @@
 # Puzzle Duel — Product Blueprint v1.0 (DRAFT)
+
+> **PZD-71 owner decision (2026-12-27):** League is the permanent competition presentation and lifecycle. No build-time, runtime or test override can disable it. New client navigation uses League standings and Summit only. Historical global leaderboard APIs/replay remain version-compatible, not alternative product screens. Keep verified-account, schema, staging/production and per-package distribution safety gates; do not conflate them with a product switch.
+
+> **PZD-79 — final owner-approved rules, 2026-12-27.** [Current canonical contract](docs/features/PZD-79-shared-geometric-resolver.md). All new Practice, Tournament and Wombo sessions use the V2 pattern-first geometric matcher: horizontal/vertical runs ≥3, square, L, T, S/Z, U, plus and monotone staircase (rotations/reflections). Valid subpatterns may clear inside irregular groups; arbitrary connected 4+ never qualifies by size alone. Every cell is playable: zero fixed obstacles in generators and authoritative state, not a visual mask. Match by Shape; unique simultaneous clear, existing directional shift, FIFO row entry and rescan. Preserve existing board sizes, initial stone counts, scoring and moves; Wombo alone has group-size and wave-based move bonuses. Fairness and public replay parity are verified for the integrated source; staging activation, device UAT and diagnostics are separate gates. No new product flag or legacy fallback for new sessions. Historical contracts, data and evidence below are version-specific, not current defaults.
+
 Status: **DRAFT — technical reconciliation complete; final owner Blueprint acceptance pending** · Scope: Client + Backend · Rulesets: historical **`core-001.v1`** and terminal-offer extension **`core-001.v2`**. This product Blueprint is not yet formally Accepted.
 
 **Decision basis:** PZD-10 PD-01...PD-13 and the subsequent owner approval of PD-07 terminal representation A, recorded in Jira PZD-10 and `docs/product/PZD-10-DECISION-GATE.md`. PZD-10 PR #5 (product decisions) and PR #6 (versioned fixtures/checkers) are merged in both repositories; the Blueprint itself still requires explicit owner acceptance. PD-05 ad counter persistence is approved but consent/cadence/rollout remain pending.
@@ -8,7 +13,20 @@ A 2D, one-finger, accessible strategy puzzle for broad ages. Three motivations: 
 Do not claim commercial viability is proven; V4.0 is a liked interaction prototype, not validated retention or revenue.
 Non-goals for MVP: realtime PvP, friend matchmaking, tournament engine, paid competitive boosts, season pass, subscriptions, AI, traffic/vehicle theme, 3x bonus, auto move hints.
 
-## Gameplay invariant CORE-001
+## PZD-79 current game rules (approved; executable integration, not release approval)
+
+The [canonical final contract](docs/features/PZD-79-shared-geometric-resolver.md) is authoritative for all new games. **All cells playable; no fixed obstacles.** Pattern-first V2, including valid geometry within irregular components and monotone staircases, replaces straight-only and whole-component-only matching for new sessions. The older CORE-001/CORE-LEVEL-001 decisions below describe immutable historical versions.
+
+| Mode / displayed difficulty | Board | Initial moves | Initial pieces | Static obstacles |
+| --- | ---: | ---: | ---: | ---: |
+| Practice / Tournament Easy | 7×7 | 21 | 22 | 0 |
+| Practice / Tournament Medium | 6×6 | 18 | 15 | 0 |
+| Practice / Tournament Hard | 5×5 | 15 | 10 | 0 |
+| Wombo Combo (not Monster Tournament) | 8×8 | 18 | 42 | 0 |
+
+Placement, simultaneous one-cell arrow motion, shared four-row FIFO and cascading score unchanged. Practice and Tournament use 100×unique cleared×wave; Wombo alone uses the existing group-size and wave-based move bonuses. Each epoch has an exact rules/generator identity; no legacy fallback or mixed ranking epochs. Owner fairness approval does not authorize staging/production deploy or physical UAT acceptance.
+
+## Historical gameplay invariant CORE-001
 - A square NxN grid contains three distinct shapes (circle, diamond, triangle), each with a direction (up, right, down, left), and optional static blocked cells.
 - Each move: select one of three offered pieces, tap an empty grid cell. If the immediately adjacent cell in the piece's arrow direction is in bounds and empty/unblocked, **land there**, otherwise land on tapped cell. One placement consumes one move.
 - Detect horizontal and vertical runs of >=3 of the same shape; union overlapping runs, clear each cell once.
@@ -23,7 +41,7 @@ Non-goals for MVP: realtime PvP, friend matchmaking, tournament engine, paid com
 - **Cascade completion/game end (PD-09, PD-12):** resolve all valid match/clear/move cascade waves and score before checking termination against remaining move budget and final available unblocked empty cells. A last-cell placement that opens space through cascade is not game over if turns remain. Never cut off legitimate cascades after an arbitrary wave count. Detect malformed non-progress/non-terminating states separately and fail safely/deterministically; the PZD-11 checker 20-wave guard is not a gameplay limit.
 - **Ended state input (PD-10):** when a game is already ended, an in-bounds tap on blocked or occupied space returns `game_ended` before those cell errors; the game state does not change. Malformed/out-of-bounds input precedence still requires a separately approved contract.
 
-## Difficulty profiles CORE-LEVEL-001
+## Historical difficulty profiles CORE-LEVEL-001
 All numbers below are **owner-approved, versioned, tunable MVP starting settings (PD-06), not validated difficulty**:
 | Profile | Board | Turns | Static obstacles | Release |
 | --- | --- | --- | --- | --- |

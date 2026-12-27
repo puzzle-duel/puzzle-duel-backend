@@ -18,7 +18,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { timeAsync, timeSync } from '../../diagnostics/request-performance.mts';
-import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR } from '../../engine/dynamic-fun/celestial-ranked.mts';
+import { CELESTIAL_RANKED_RULES, isCelestialRankedRules, celestialGeneratorFor } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { LEGACY_RANKED_RULES, DYNAMIC_FUN_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
 import { parseUtcDateMs, utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
@@ -865,11 +865,14 @@ export class F2CRankingService {
     );
     const bySeries = new Map(claims.map(claim => [claim.seriesId, claim.playerId]));
     const owned = result.rows.filter(row => bySeries.get(String(row.series_key)) === String(row.player_id));
-    if (!owned.some(row => row.rules_version === CELESTIAL_RANKED_RULES)) return;
+    const celestial = owned.find(row => isCelestialRankedRules(row.rules_version));
+    if (!celestial) return;
+    const rules = celestial.rules_version;
+    const generator = celestialGeneratorFor(rules);
     const first = new Set<string>();
     for (const row of owned) {
-      if (row.rules_version !== CELESTIAL_RANKED_RULES ||
-          row.generator_version !== CELESTIAL_RANKED_GENERATOR) {
+      if (row.rules_version !== rules ||
+          row.generator_version !== generator) {
         throw new SettlementClosed('AUTHORIZATION_FAILED');
       }
       if (Number(row.subgame_ordinal) === 1) first.add(String(row.series_key));
@@ -915,8 +918,8 @@ export class F2CRankingService {
         throw new SettlementClosed('AUTHORIZATION_FAILED');
       const rules=bindings[0]!.rules_version;
       if(bindings.some(b=>b.rules_version!==rules) ||
-          (rules!==LEGACY_RANKED_RULES && rules!==DYNAMIC_FUN_RANKED_RULES && rules!==CELESTIAL_RANKED_RULES) ||
-          (rules===CELESTIAL_RANKED_RULES && bindings.some(b=>b.generator_version!==CELESTIAL_RANKED_GENERATOR)))
+          (rules!==LEGACY_RANKED_RULES && rules!==DYNAMIC_FUN_RANKED_RULES && !isCelestialRankedRules(rules)) ||
+          (isCelestialRankedRules(rules) && bindings.some(b=>b.generator_version!==celestialGeneratorFor(rules))))
         throw new SettlementClosed('AUTHORIZATION_FAILED');
       epochs.add(rules);
     }
