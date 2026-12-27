@@ -24,6 +24,7 @@ import {
   LEGACY_RANKED_RULES,
   DYNAMIC_FUN_RANKED_RULES,
   CELESTIAL_FLOW_RANKED_RULES,
+  FINAL_CELESTIAL_FLOW_RANKED_RULES,
   parseRankedInitial,
   rankedToJson,
   requireRankedRulesVersion,
@@ -228,7 +229,7 @@ export class PostgresAcceptedMoveLedger implements AcceptedMoveLedger {
                 score_after, admission_seq, admission_id
          FROM history ORDER BY board_revision_after DESC LIMIT 1
        ) last ON true`,
-      [seriesKey, playerId, subgameOrdinal, [LEGACY_RANKED_RULES, DYNAMIC_FUN_RANKED_RULES, CELESTIAL_FLOW_RANKED_RULES]],
+      [seriesKey, playerId, subgameOrdinal, [LEGACY_RANKED_RULES, DYNAMIC_FUN_RANKED_RULES, CELESTIAL_FLOW_RANKED_RULES, FINAL_CELESTIAL_FLOW_RANKED_RULES]],
     );
     const row = res.rows[0];
     if (res.rowCount !== 1 || !row || row.structurally_valid !== true ||

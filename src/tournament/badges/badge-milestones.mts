@@ -23,16 +23,22 @@ export const SHARED_PRACTICE_RULES = 'core-001.v2.celestial-flow.geometric.candi
 export const SHARED_PRACTICE_GENERATOR =
   'gen-001.practice.celestial-flow.geometric.candidate.v1';
 
+export const FINAL_PRACTICE_RULES = 'core-001.v2.celestial-flow.geometric.candidate.v2';
+export const FINAL_PRACTICE_GENERATOR =
+  'gen-001.practice.celestial-flow.geometric.candidate.v2';
+
 /** Practice rules/generator versions accepted for client-reported evidence. */
 export const SUPPORTED_PRACTICE_RULES = new Set([
   ...LEGACY_PRACTICE_RULES,
   CELESTIAL_PRACTICE_RULES,
   SHARED_PRACTICE_RULES,
+  FINAL_PRACTICE_RULES,
 ]);
 export const SUPPORTED_PRACTICE_GENERATORS = new Set([
   LEGACY_PRACTICE_GENERATOR,
   CELESTIAL_PRACTICE_GENERATOR,
   SHARED_PRACTICE_GENERATOR,
+  FINAL_PRACTICE_GENERATOR,
 ]);
 
 /** Accept only canonical rules/generator pairs. Cross-epoch pairs are rejected. */
@@ -50,7 +56,9 @@ export function isSupportedPracticePair(
     (rulesVersion === CELESTIAL_PRACTICE_RULES &&
       generatorVersion === CELESTIAL_PRACTICE_GENERATOR) ||
     (rulesVersion === SHARED_PRACTICE_RULES &&
-      generatorVersion === SHARED_PRACTICE_GENERATOR)
+      generatorVersion === SHARED_PRACTICE_GENERATOR) ||
+    (rulesVersion === FINAL_PRACTICE_RULES &&
+      generatorVersion === FINAL_PRACTICE_GENERATOR)
   );
 }
 

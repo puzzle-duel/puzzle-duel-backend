@@ -39,7 +39,26 @@ export const GEOMETRIC_RANKED_EXPERIMENT = 'core-001.v3.celestial-flow.geometric
 
 /** Final candidate is intentionally not a legacy wire contract. */
 export const FINAL_GEOMETRIC_RANKED_EXPERIMENT = 'core-001.v3.celestial-flow.geometric.candidate.v2' as const;
-type RankedExperiment = typeof GEOMETRIC_RANKED_EXPERIMENT | typeof FINAL_GEOMETRIC_RANKED_EXPERIMENT;
+// Promoted identity uses the exact simulated resolver, but a distinct durable
+// contract; offline experimental snapshots can never enter this wire epoch.
+export const FINAL_CELESTIAL_RANKED_RULES = 'core-001.v3.celestial-flow.geometric.v2' as const;
+export const FINAL_CELESTIAL_RANKED_GENERATOR = 'gen-001.tournament.celestial-flow.geometric.v2' as const;
+export const FINAL_CELESTIAL_RANKED_BALANCE = 'tournament.celestial-flow.balance.geometric.v2' as const;
+type RankedExperiment = typeof GEOMETRIC_RANKED_EXPERIMENT | typeof FINAL_GEOMETRIC_RANKED_EXPERIMENT | typeof FINAL_CELESTIAL_RANKED_RULES;
+
+export function isCelestialRankedRules(value: unknown): value is typeof CELESTIAL_RANKED_RULES | typeof FINAL_CELESTIAL_RANKED_RULES {
+  return value === CELESTIAL_RANKED_RULES || value === FINAL_CELESTIAL_RANKED_RULES;
+}
+export function celestialGeneratorFor(rules: unknown): typeof CELESTIAL_RANKED_GENERATOR | typeof FINAL_CELESTIAL_RANKED_GENERATOR {
+  if (rules === FINAL_CELESTIAL_RANKED_RULES) return FINAL_CELESTIAL_RANKED_GENERATOR;
+  if (rules === CELESTIAL_RANKED_RULES) return CELESTIAL_RANKED_GENERATOR;
+  throw new Error('CELESTIAL_RULES_UNSUPPORTED');
+}
+export function celestialRulesOf(state: CelestialRankedState) {
+  if (state.experiment === FINAL_CELESTIAL_RANKED_RULES) return FINAL_CELESTIAL_RANKED_RULES;
+  if (state.experiment !== undefined) throw new Error('geometric_experiment_not_wire_eligible');
+  return CELESTIAL_RANKED_RULES;
+}
 
 export type CelestialRankedState = Readonly<{
   /** Only present for offline candidate; never serialized by the legacy contract. */
@@ -72,11 +91,11 @@ function freezeSupply(supply: DfdSupply): DfdSupply {
 }
 
 export function celestialRankedStateToJson(state: CelestialRankedState): Record<string, unknown> {
-  if (state.experiment !== undefined) throw new Error('geometric_experiment_not_wire_eligible');
+  const contract = celestialRulesOf(state);
   return {
-    contract: CELESTIAL_RANKED_RULES,
-    generatorVersion: CELESTIAL_RANKED_GENERATOR,
-    balanceVersion: CELESTIAL_RANKED_BALANCE_VERSION,
+    contract,
+    generatorVersion: celestialGeneratorFor(contract),
+    balanceVersion: contract === FINAL_CELESTIAL_RANKED_RULES ? FINAL_CELESTIAL_RANKED_BALANCE : CELESTIAL_RANKED_BALANCE_VERSION,
     rowPlanVersion: CELESTIAL_PRIVATE_ROW_PLAN_VERSION,
     rowPlanDigest: state.planDigest,
     cursor: state.cursor,
@@ -105,19 +124,21 @@ export function parseCelestialRankedState(raw: unknown, initial = false): Celest
   };
   const env = object(raw, ['contract', 'generatorVersion', 'balanceVersion', 'rowPlanVersion',
     'rowPlanDigest', 'cursor', 'board', 'supply']);
-  if (env.contract !== CELESTIAL_RANKED_RULES ||
-      env.generatorVersion !== CELESTIAL_RANKED_GENERATOR ||
-      env.balanceVersion !== CELESTIAL_RANKED_BALANCE_VERSION ||
+  if (!isCelestialRankedRules(env.contract) ||
+      env.generatorVersion !== celestialGeneratorFor(env.contract) ||
+      env.balanceVersion !== (env.contract === FINAL_CELESTIAL_RANKED_RULES ? FINAL_CELESTIAL_RANKED_BALANCE : CELESTIAL_RANKED_BALANCE_VERSION) ||
       env.rowPlanVersion !== CELESTIAL_PRIVATE_ROW_PLAN_VERSION ||
       typeof env.rowPlanDigest !== 'string' || !/^[a-f0-9]{64}$/.test(env.rowPlanDigest)) throw new Error('CELESTIAL_SNAPSHOT_CONTRACT');
   const board = initial ? parseInitialGameState(env.board) : parseGameState(env.board);
   const balance = Object.values(CELESTIAL_RANKED_BALANCE).find(b => b.boardSize === board.boardSize);
   if (!balance) throw new Error('CELESTIAL_SNAPSHOT_BALANCE');
+  const final = env.contract === FINAL_CELESTIAL_RANKED_RULES;
+  const obstacles = final ? 0 : balance.obstacleCount;
   const digest = env.rowPlanDigest as string;
   const cursor = integer(env.cursor, 0, board.turnsUsed * CELESTIAL_MAX_ROWS_PER_TURN);
   if (board.boardSize !== balance.boardSize || board.moveLimit !== balance.moveLimit ||
-      hasOrthogonalRun(board.cells) || board.blocked.length > balance.obstacleCount ||
-      (initial && (cursor !== 0 || board.blocked.length !== balance.obstacleCount ||
+      (final ? hasGeometricMatchV2(board.cells) : hasOrthogonalRun(board.cells)) || board.blocked.length > obstacles ||
+      (initial && (cursor !== 0 || board.blocked.length !== obstacles ||
         occupiedCount(board.cells) !== balance.occupiedCount))) throw new Error('CELESTIAL_SNAPSHOT_BOARD');
   const expectedFuture = placeholderSupply(board.moveLimit).slice(Math.min(board.turnsUsed, board.moveLimit - 1));
   if (board.futurePieces.length !== expectedFuture.length ||
@@ -152,6 +173,7 @@ export function parseCelestialRankedState(raw: unknown, initial = false): Celest
       recentShapes.length !== Math.min(generatedCount, FATIGUE_HISTORY)) throw new Error('CELESTIAL_SNAPSHOT_ACCOUNTING');
   const state = Object.freeze({
     board, cursor, planDigest: digest,
+    ...(final ? { experiment: FINAL_CELESTIAL_RANKED_RULES } as const : {}),
     supply: freezeSupply({ sessionSeed, cycleIndex, remainingPool, recentShapes, generatedCount }),
   });
   if (generatedCount !== 3 + Math.min(board.turnsUsed, balance.moveLimit - 1)) throw new Error('CELESTIAL_SNAPSHOT_GENERATED');
@@ -192,6 +214,10 @@ const finalGeometry: RankedGeometry = {
 export function bindFinalGeometricRankedExperiment(plan: PrivateCelestialRowPlan, expectedDigest: string, difficulty: CelestialDifficulty) {
   const engine = bindWithGeometry(plan, expectedDigest, difficulty, finalGeometry);
   return Object.freeze({ start: engine.start, apply: engine.apply });
+}
+
+export function bindFinalCelestialRankedEngine(plan: PrivateCelestialRowPlan, expectedDigest: string, difficulty: CelestialDifficulty) {
+  return bindWithGeometry(plan, expectedDigest, difficulty, { ...finalGeometry, experiment: FINAL_CELESTIAL_RANKED_RULES });
 }
 
 export function bindCelestialRankedEngine(
@@ -243,7 +269,7 @@ function bindWithGeometry(plan: PrivateCelestialRowPlan, expectedDigest: string,
 
   function requireBound(state: CelestialRankedState): void {
     if (state.experiment !== geometry.experiment ||
-        (geometry.experiment === FINAL_GEOMETRIC_RANKED_EXPERIMENT && state.board.blocked.length !== 0) || state.planDigest !== digest || state.board.boardSize !== balance.boardSize ||
+        ((geometry.experiment === FINAL_GEOMETRIC_RANKED_EXPERIMENT || geometry.experiment === FINAL_CELESTIAL_RANKED_RULES) && state.board.blocked.length !== 0) || state.planDigest !== digest || state.board.boardSize !== balance.boardSize ||
         state.board.moveLimit !== balance.moveLimit || !Number.isSafeInteger(state.cursor) ||
         state.cursor < 0 || state.cursor > state.board.turnsUsed * CELESTIAL_MAX_ROWS_PER_TURN ||
         state.supply.generatedCount !== 3 + Math.min(state.board.turnsUsed, balance.moveLimit - 1)) {
@@ -264,10 +290,11 @@ function bindWithGeometry(plan: PrivateCelestialRowPlan, expectedDigest: string,
   function publicSnapshot(state: CelestialRankedState) {
     requireBound(state);
     const { futurePieces: _future, ...visibleBoard } = stateToJson(state.board);
+    const contract = celestialRulesOf(state);
     return {
-      contract: CELESTIAL_RANKED_RULES,
-      generatorVersion: CELESTIAL_RANKED_GENERATOR,
-      balanceVersion: CELESTIAL_RANKED_BALANCE_VERSION,
+      contract,
+      generatorVersion: celestialGeneratorFor(contract),
+      balanceVersion: contract === FINAL_CELESTIAL_RANKED_RULES ? FINAL_CELESTIAL_RANKED_BALANCE : CELESTIAL_RANKED_BALANCE_VERSION,
       rowPlanDigest: digest,
       cursor: state.cursor,
       preview: privateCelestialPreviewAt(pinned, state.cursor),

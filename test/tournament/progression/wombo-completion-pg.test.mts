@@ -12,7 +12,7 @@ if (!databaseUrl && (process.env.CI === 'true' || process.env.GITHUB_ACTIONS ===
   throw new Error('PZD_TEST_DATABASE_URL must be configured in CI');
 }
 
-test('shared Wombo durable completion + XP receipt is exactly once under concurrent retries', { skip: !databaseUrl }, async () => {
+for (const epoch of [3, 4] as const) test(`Wombo v${epoch} durable completion + XP exactly once under concurrent retries`, { skip: !databaseUrl }, async () => {
   const { admin, pool, dbName } = await createDisposableProgressionDatabase(databaseUrl!, 'pzd_wombo_completion_test');
   const previousFlag = process.env.PZD_PLAYER_PROGRESSION_ENABLED;
   try {
@@ -21,12 +21,17 @@ test('shared Wombo durable completion + XP receipt is exactly once under concurr
       .replace("current_database() <> 'pzd_staging'", "current_database() <> '" + dbName + "'")
       .replace(/\nREVOKE ALL[\s\S]*$/m, '\n');
     await pool.query(sql);
+    if (epoch === 4) {
+      const finalFence = readFileSync(new URL('../../../migrations/staging/0020_wombo_final_replay_fence.sql', import.meta.url), 'utf8')
+        .replace("current_database() <> 'pzd_staging'", "current_database() <> '" + dbName + "'");
+      await pool.query(finalFence);
+    }
     resetProgressionSchemaProbe();
     process.env.PZD_PLAYER_PROGRESSION_ENABLED = 'true';
-    const fixture = JSON.parse(readFileSync(new URL('../../engine/wombo/pzd79-wombo-celestial.json', import.meta.url), 'utf8')).cases[0];
+    const fixture = JSON.parse(readFileSync(new URL(epoch === 4 ? '../../engine/wombo/pzd79-final-wombo-celestial.json' : '../../engine/wombo/pzd79-wombo-celestial.json', import.meta.url), 'utf8')).cases[0];
     const proof = {
       completionId: 'wombo-pg-golden-7', seed: fixture.seed, profileId: fixture.profile,
-      rulesetId: 'core-001.wombo.v3', rulesetVersion: 3, generatorId: 'gen-001.wombo.v3',
+      rulesetId: `core-001.wombo.v${epoch}`, rulesetVersion: epoch, generatorId: `gen-001.wombo.v${epoch}`,
       moves: fixture.moves.map((entry: { move: unknown }) => entry.move),
       claimedScore: fixture.finalScore, claimedBonusMoves: fixture.totalBonus,
     };

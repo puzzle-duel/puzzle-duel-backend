@@ -23,3 +23,20 @@ test('final Wombo generates and replays pinned fixture, with bonus and row waves
     if (c.status === 'ended') assert.equal(replayFinalWomboCelestial(c.seed, [...moves, moves[0]!]).ok, false);
   }
 });
+
+test('final Wombo HTTP proof must use exact v4 identity and terminal result', async () => {
+  const { parseWomboReplayRequest, verifyWomboReplay } = await import('../../../src/wombo/wombo-replay.mts');
+  const c = fixture.cases[0]!;
+  const body = {
+    completionId: 'pzd79-final-replay-7', seed: c.seed, profileId: c.profile,
+    rulesetId: WOMBO_FINAL_RULESET_ID, rulesetVersion: 4, generatorId: 'gen-001.wombo.v4',
+    moves: c.moves.map(m => m.move), claimedScore: c.finalScore, claimedBonusMoves: c.totalBonus,
+  };
+  const request = parseWomboReplayRequest(body);
+  assert.ok(request);
+  assert.ok(verifyWomboReplay(request).ok);
+  assert.equal(parseWomboReplayRequest({ ...body, profileId: 'chain-4-42' }), null);
+  assert.equal(parseWomboReplayRequest({ ...body, generatorId: 'gen-001.wombo.v3' }), null);
+  assert.equal(verifyWomboReplay({ ...request, claimedScore: request.claimedScore + 1 }).ok, false);
+  assert.equal(verifyWomboReplay({ ...request, moves: request.moves.slice(0, -1) }).ok, false);
+});

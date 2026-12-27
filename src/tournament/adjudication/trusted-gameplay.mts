@@ -13,6 +13,7 @@ import {
   stateToJson,
   type Move,
 } from '../../engine/core001v3/index.mts';
+import { isCelestialRankedRules } from '../ruleset/ranked-ruleset.mts';
 import { prepareRankedMove } from './ranked-move-core.mts';
 import type { IngressClock } from '../ingress/clock.mts';
 import type { AdmissionJournal } from '../ingress/journal.mts';
@@ -1167,7 +1168,7 @@ export class TrustedGameplayService {
                 next.writerGeneration,
                 // Celestial public checkpoint revisions track the series fence
                 // across ordinal transitions; legacy retains its stored zero.
-                row.rules_version === 'core-001.v3.celestial-flow.v1' ? next.boardRevision : 0,
+                isCelestialRankedRules(row.rules_version) ? next.boardRevision : 0,
               ],
             );
           },

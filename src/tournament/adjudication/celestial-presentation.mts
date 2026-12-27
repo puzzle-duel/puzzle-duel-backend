@@ -2,12 +2,13 @@
  * Never serialize rankedStateJson, engine, plan bytes or adaptive supply.
  */
 import { type Move } from '../../engine/core001v3/index.mts';
-import type { BoundCelestialRankedEngine, CelestialRankedEvent } from '../../engine/dynamic-fun/celestial-ranked.mts';
+import { FINAL_CELESTIAL_RANKED_RULES, type BoundCelestialRankedEngine, type CelestialRankedEvent } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import type { PreparedRankedMove } from './ranked-move-core.mts';
 
 export const CELESTIAL_PRESENTATION_VERSION = 'celestial-flow.presentation.v1' as const;
+export const FINAL_CELESTIAL_PRESENTATION_VERSION = 'celestial-flow.presentation.geometric.v2' as const;
 export type CelestialPresentation = Readonly<{
-  version: typeof CELESTIAL_PRESENTATION_VERSION;
+  version: typeof CELESTIAL_PRESENTATION_VERSION | typeof FINAL_CELESTIAL_PRESENTATION_VERSION;
   beforeHash: string;
   afterHash: string;
   placement: Readonly<{
@@ -35,7 +36,7 @@ export function buildCelestialPresentation(
   // All events are produced by the bound engine; row preview exposes at most
   // the four entries legitimately visible after that accepted row.
   return Object.freeze({
-    version: CELESTIAL_PRESENTATION_VERSION,
+    version: snapshot.contract === FINAL_CELESTIAL_RANKED_RULES ? FINAL_CELESTIAL_PRESENTATION_VERSION : CELESTIAL_PRESENTATION_VERSION,
     beforeHash: prepared.beforeHash,
     afterHash: prepared.afterHash,
     placement: Object.freeze({

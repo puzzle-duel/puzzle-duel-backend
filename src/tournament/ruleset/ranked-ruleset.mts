@@ -28,18 +28,21 @@ import {
 } from '../../engine/dynamic-fun/ranked.mts';
 
 import {
-  CELESTIAL_RANKED_RULES, parseCelestialRankedState, celestialRankedStateHash,
+  CELESTIAL_RANKED_RULES, FINAL_CELESTIAL_RANKED_RULES, celestialRulesOf, isCelestialRankedRules,
+  parseCelestialRankedState, celestialRankedStateHash,
   celestialRankedStateToJson, type CelestialRankedState,
   type BoundCelestialRankedEngine, type CelestialRankedEvent,
 } from '../../engine/dynamic-fun/celestial-ranked.mts';
 
 export const CELESTIAL_FLOW_RANKED_RULES = CELESTIAL_RANKED_RULES;
+export const FINAL_CELESTIAL_FLOW_RANKED_RULES = FINAL_CELESTIAL_RANKED_RULES;
+export { isCelestialRankedRules };
 export const LEGACY_RANKED_RULES = 'core-001.v3' as const;
 export const DYNAMIC_FUN_RANKED_RULES = DYNAMIC_FUN_RULES_V1;
-export type RankedRulesVersion = typeof LEGACY_RANKED_RULES | typeof DYNAMIC_FUN_RANKED_RULES | typeof CELESTIAL_FLOW_RANKED_RULES;
+export type RankedRulesVersion = typeof LEGACY_RANKED_RULES | typeof DYNAMIC_FUN_RANKED_RULES | typeof CELESTIAL_FLOW_RANKED_RULES | typeof FINAL_CELESTIAL_FLOW_RANKED_RULES;
 
 export function isRankedRulesVersion(value: unknown): value is RankedRulesVersion {
-  return value === LEGACY_RANKED_RULES || value === DYNAMIC_FUN_RANKED_RULES || value === CELESTIAL_FLOW_RANKED_RULES;
+  return value === LEGACY_RANKED_RULES || value === DYNAMIC_FUN_RANKED_RULES || isCelestialRankedRules(value);
 }
 
 /** Explicit rules column value, never inferred from client input. */
@@ -54,9 +57,8 @@ export function rulesOfManifestState(raw: unknown): RankedRulesVersion {
     if ((raw as { contract?: unknown }).contract === DYNAMIC_FUN_RANKED_RULES) {
       return DYNAMIC_FUN_RANKED_RULES;
     }
-    if ((raw as { contract?: unknown }).contract === CELESTIAL_FLOW_RANKED_RULES) {
-      return CELESTIAL_FLOW_RANKED_RULES;
-    }
+    const contract = (raw as { contract?: unknown }).contract;
+    if (isCelestialRankedRules(contract)) return contract;
     throw new Error('RULES_VERSION_UNSUPPORTED');
   }
   return LEGACY_RANKED_RULES;
@@ -80,18 +82,26 @@ function dynamic(state: DynamicFunState): RankedRuntime {
 }
 
 function celestial(state: CelestialRankedState): RankedRuntime {
-  return Object.freeze({ rulesVersion: CELESTIAL_FLOW_RANKED_RULES, board: state.board, dynamicFun: null, celestial: state });
+  return Object.freeze({ rulesVersion: celestialRulesOf(state), board: state.board, dynamicFun: null, celestial: state });
 }
 
 export function parseRankedInitial(rules: RankedRulesVersion, raw: unknown): RankedRuntime {
   if (rules === LEGACY_RANKED_RULES) return legacy(parseInitialGameState(raw));
-  if (rules === CELESTIAL_FLOW_RANKED_RULES) return celestial(parseCelestialRankedState(raw, true));
+  if (isCelestialRankedRules(rules)) {
+    const result = celestial(parseCelestialRankedState(raw, true));
+    if (result.rulesVersion !== rules) throw new Error('RULES_VERSION_UNSUPPORTED');
+    return result;
+  }
   return dynamic(parseDynamicFunState(raw, { initial: true }));
 }
 
 export function parseRankedState(rules: RankedRulesVersion, raw: unknown): RankedRuntime {
   if (rules === LEGACY_RANKED_RULES) return legacy(parseGameState(raw));
-  if (rules === CELESTIAL_FLOW_RANKED_RULES) return celestial(parseCelestialRankedState(raw));
+  if (isCelestialRankedRules(rules)) {
+    const result = celestial(parseCelestialRankedState(raw));
+    if (result.rulesVersion !== rules) throw new Error('RULES_VERSION_UNSUPPORTED');
+    return result;
+  }
   return dynamic(parseDynamicFunState(raw));
 }
 
@@ -119,8 +129,8 @@ export type RankedApply =
   | Readonly<{ kind: 'rejected' | 'unsafe' }>;
 
 export function applyRankedMove(state: RankedRuntime, move: Move, engine?: BoundCelestialRankedEngine): RankedApply {
-  if (state.rulesVersion === CELESTIAL_FLOW_RANKED_RULES) {
-    if (!engine || !state.celestial) return { kind: 'unsafe' };
+  if (isCelestialRankedRules(state.rulesVersion)) {
+    if (!engine || !state.celestial || celestialRulesOf(state.celestial) !== state.rulesVersion) return { kind: 'unsafe' };
     try {
       const outcome = engine.apply(engine.restore(celestialRankedStateToJson(state.celestial)), move);
       if (outcome.result.kind !== 'applied') return { kind: outcome.result.kind };
@@ -160,7 +170,7 @@ export function replayRanked(
   moves: readonly Move[],
   engine?: BoundCelestialRankedEngine,
 ): RankedReplay {
-  if (rules === CELESTIAL_FLOW_RANKED_RULES && !engine) return { ok: false };
+  if (isCelestialRankedRules(rules) && !engine) return { ok: false };
   if (rules === LEGACY_RANKED_RULES) {
     const r = replayCore001V3({
       initialState: initialRaw,
@@ -178,8 +188,9 @@ export function replayRanked(
   }
   let state: RankedRuntime;
   try {
-    state = rules === CELESTIAL_FLOW_RANKED_RULES && engine
+    state = isCelestialRankedRules(rules) && engine
       ? celestial(engine.restore(initialRaw, true)) : parseRankedInitial(rules, initialRaw);
+    if (state.rulesVersion !== rules) return { ok: false };
   } catch {
     return { ok: false };
   }
@@ -193,7 +204,7 @@ export function replayRanked(
     // its final board and binding). Do not serialize and parse that trusted
     // in-memory state again. External/persisted per-move inputs still use
     // applyRankedMove and its strict restore path.
-    if (rules === CELESTIAL_FLOW_RANKED_RULES && engine && state.celestial) {
+    if (isCelestialRankedRules(rules) && engine && state.celestial) {
       try {
         const outcome = engine.apply(state.celestial, move);
         if (outcome.result.kind !== 'applied') return { ok: false };

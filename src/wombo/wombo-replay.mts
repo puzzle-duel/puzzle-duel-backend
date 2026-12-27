@@ -5,6 +5,10 @@ import type pg from 'pg';
 import {
   WOMBO_GENERATOR_ID,
   WOMBO_SHARED_GENERATOR_ID,
+  WOMBO_FINAL_GENERATOR_ID,
+  WOMBO_FINAL_RULESET_ID,
+  WOMBO_FINAL_RULESET_VERSION,
+  WOMBO_FINAL_PROFILE,
   WOMBO_SHARED_RULESET_ID,
   WOMBO_SHARED_RULESET_VERSION,
   WOMBO_FUTURE_PIECE_COUNT,
@@ -14,6 +18,7 @@ import {
   profileById,
   replayWomboMoves,
   replaySharedWomboCelestial,
+  replayFinalWomboCelestial,
   stateWire,
   type WomboState,
 } from '../engine/wombo/wombo-engine.mts';
@@ -33,9 +38,10 @@ import {
 
 const COMPLETION_ID = /^[A-Za-z0-9._:-]{8,128}$/;
 const MAX_STORED_INT = 2147483647;
-function supportedEpoch(value: { rulesetId?: unknown; rulesetVersion?: unknown; generatorId?: unknown }): 'legacy' | 'shared' | null {
+function supportedEpoch(value: { rulesetId?: unknown; rulesetVersion?: unknown; generatorId?: unknown }): 'legacy' | 'shared' | 'final' | null {
   if (value.rulesetId === WOMBO_RULESET_ID && value.rulesetVersion === WOMBO_RULESET_VERSION && value.generatorId === WOMBO_GENERATOR_ID) return 'legacy';
   if (value.rulesetId === WOMBO_SHARED_RULESET_ID && value.rulesetVersion === WOMBO_SHARED_RULESET_VERSION && value.generatorId === WOMBO_SHARED_GENERATOR_ID) return 'shared';
+  if (value.rulesetId === WOMBO_FINAL_RULESET_ID && value.rulesetVersion === WOMBO_FINAL_RULESET_VERSION && value.generatorId === WOMBO_FINAL_GENERATOR_ID) return 'final';
   return null;
 }
 function validCoordinate(value: unknown): value is number {
@@ -77,9 +83,9 @@ export function parseWomboReplayRequest(body: unknown): WomboReplayRequest | nul
   }
   const epoch = supportedEpoch({ rulesetId: value.rulesetId, rulesetVersion: value.rulesetVersion, generatorId: value.generatorId });
   if (epoch == null) return null;
-  if (typeof value.profileId !== 'string' || profileById(value.profileId) == null) return null;
+  if (typeof value.profileId !== 'string' || (epoch === 'final' ? value.profileId !== WOMBO_FINAL_PROFILE.id : profileById(value.profileId) == null)) return null;
   // Shared flow has 3 initial offers plus a finite 96-piece refill stream.
-  const maxMoves = epoch === 'shared' ? WOMBO_FUTURE_PIECE_COUNT + 3 : 80;
+  const maxMoves = epoch !== 'legacy' ? WOMBO_FUTURE_PIECE_COUNT + 3 : 80;
   if (!Array.isArray(value.moves) || value.moves.length === 0 || value.moves.length > maxMoves) return null;
   const moves: Move[] = [];
   for (const item of value.moves) {
@@ -114,14 +120,17 @@ export function parseWomboReplayRequest(body: unknown): WomboReplayRequest | nul
 }
 
 export function verifyWomboReplay(request: WomboReplayRequest): WomboReplayVerdict {
-  const profile = profileById(request.profileId);
-  if (profile == null) return { ok: false, error: 'WOMBO_PROFILE_UNKNOWN' };
   const epoch = supportedEpoch(request);
   if (epoch == null) return { ok: false, error: 'WOMBO_VERSION_MISMATCH' };
+  const profile = epoch === 'final'
+    ? (request.profileId === WOMBO_FINAL_PROFILE.id ? WOMBO_FINAL_PROFILE : null)
+    : profileById(request.profileId);
+  if (profile == null) return { ok: false, error: 'WOMBO_PROFILE_UNKNOWN' };
   let state: WomboState;
   try {
-    if (epoch === 'shared') {
-      const replay = replaySharedWomboCelestial(request.seed, request.moves, profile);
+    if (epoch !== 'legacy') {
+      const replay = epoch === 'final' ? replayFinalWomboCelestial(request.seed, request.moves)
+        : replaySharedWomboCelestial(request.seed, request.moves, profile);
       if (!replay.ok) return { ok: false, error: 'WOMBO_REPLAY_REJECTED' };
       state = replay.state.board;
     } else {
@@ -328,7 +337,7 @@ export function createWomboReplayHandler(args: {
       return;
     }
     const payload = JSON.stringify({
-      ...(request.rulesetId === WOMBO_SHARED_RULESET_ID ? {
+      ...(request.rulesetId !== WOMBO_RULESET_ID ? {
         rulesetId: request.rulesetId, rulesetVersion: request.rulesetVersion, generatorId: request.generatorId,
       } : {}),
       seed: request.seed,
@@ -339,6 +348,19 @@ export function createWomboReplayHandler(args: {
     });
     let stored: 'inserted' | 'duplicate' | 'conflict';
     try {
+      if (request.rulesetId === WOMBO_FINAL_RULESET_ID) {
+        // Fail closed before accepting v4 if its duplicate-replay fence has
+        // not been installed. Migration verification checks the exact index.
+        const fence = await args.pool.query<{ ready: boolean }>(
+          `SELECT EXISTS (
+            SELECT 1 FROM pg_index
+            WHERE indexrelid = to_regclass('public.wombo_completion_final_player_payload_uq')
+              AND indrelid = to_regclass('public.wombo_completion')
+              AND indisunique AND indisvalid AND indisready
+          ) AS ready`,
+        );
+        if (fence.rows[0]?.ready !== true) throw new Error('WOMBO_FINAL_SCHEMA_NOT_READY');
+      }
       const digest = createHash('sha256').update(payload).digest('hex');
       const inserted = await args.pool.query(
         `INSERT INTO wombo_completion

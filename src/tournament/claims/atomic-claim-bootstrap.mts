@@ -14,6 +14,7 @@ import {
 import {
   LEGACY_RANKED_RULES,
   rulesOfManifestState,
+  isCelestialRankedRules,
   type RankedRulesVersion,
 } from '../ruleset/ranked-ruleset.mts';
 import {
@@ -91,7 +92,7 @@ export function clientSupportsRankedRules(
   rules: RankedRulesVersion,
   celestialTestAllowed = false,
 ): boolean {
-  if (rules === 'core-001.v3.celestial-flow.v1' && !celestialTestAllowed) return false;
+  if (isCelestialRankedRules(rules) && !celestialTestAllowed) return false;
   if (rules === LEGACY_RANKED_RULES) return true;
   return (declared ?? []).includes(rules);
 }
@@ -231,7 +232,7 @@ export class AtomicDailyClaimBootstrap {
           // Never fall back to legacy for a configured Celestial week. The
           // operator must have prepared all seven days atomically first.
           try {
-            const prepared = await assertPreparedCelestialWeek(client, celestialWeekStart(args.originalUtcDate), false);
+            const prepared = await assertPreparedCelestialWeek(client, celestialWeekStart(args.originalUtcDate), false, stagingActivation.enabled ? stagingActivation.rulesVersion : undefined);
             manifest = prepared.get(args.originalUtcDate)!;
             if (previousDigest !== null && previousDigest !== manifest.digest) throw new Error('DAILY_MANIFEST_CUTOVER_CONFLICT');
           } catch {
@@ -273,7 +274,7 @@ export class AtomicDailyClaimBootstrap {
 
       // Only already persisted, fully verified plans may be claimed; neither
       // staging nor the test path can generate Celestial days implicitly.
-      if (manifestRules === 'core-001.v3.celestial-flow.v1') {
+      if (isCelestialRankedRules(manifestRules)) {
         for (let ordinal = 1; ordinal <= 6; ordinal++) await loadCelestialPlan(client, manifest, ordinal);
       }
 

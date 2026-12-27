@@ -10,7 +10,8 @@ import {
   digestManifestPayload, type PinnedDailyManifest, type PinnedSubgameChallenge,
 } from '../claims/pinned-manifest-registry.mts';
 import {
-  bindCelestialRankedEngine, celestialRankedStateToJson,
+  bindCelestialRankedEngine, bindFinalCelestialRankedEngine, celestialRankedStateToJson,
+  FINAL_CELESTIAL_RANKED_RULES, celestialGeneratorFor,
   CELESTIAL_RANKED_BALANCE, CELESTIAL_RANKED_GENERATOR,
   CELESTIAL_RANKED_RULES, type CelestialDifficulty, type BoundCelestialRankedEngine,
 } from '../../engine/dynamic-fun/celestial-ranked.mts';
@@ -24,6 +25,14 @@ import { canonicalJsonV3, type Piece, type Shape, type Direction } from '../../e
 const SHAPES: readonly Shape[] = ['circle', 'diamond', 'triangle'];
 const DIRECTIONS: readonly Direction[] = ['up', 'right', 'down', 'left'];
 const VERSION = 'pzd-daily-celestial-v1';
+const FINAL_VERSION = 'pzd-daily-celestial-geometric-v2';
+type CelestialEpoch = typeof CELESTIAL_RANKED_RULES | typeof FINAL_CELESTIAL_RANKED_RULES;
+function versionFor(rules: CelestialEpoch) { return rules === FINAL_CELESTIAL_RANKED_RULES ? FINAL_VERSION : VERSION; }
+function manifestEpoch(contentVersion: string): CelestialEpoch {
+  if (contentVersion.startsWith(FINAL_VERSION + ':')) return FINAL_CELESTIAL_RANKED_RULES;
+  if (contentVersion.startsWith(VERSION + ':')) return CELESTIAL_RANKED_RULES;
+  throw new Error('CELESTIAL_MANIFEST_INVALID');
+}
 const HEX = /^[a-f0-9]{64}$/;
 const DIFFICULTIES = ['easy', 'easy', 'easy', 'medium', 'medium', 'hard'] as const;
 
@@ -88,23 +97,23 @@ function requireDate(date: string): void {
 
 function initialSeed(manifestId: string, ordinal: number): number {
   return createHash('sha256').update(canonicalJsonV3({
-    domain: VERSION, manifestId, ordinal, kind: 'initial',
+    domain: versionFor(manifestEpoch(manifestId)), manifestId, ordinal, kind: 'initial',
   })).digest().readUInt32BE(0);
 }
 
-export function createCelestialManifestCandidate(date: string, secret: Uint8Array) {
+export function createCelestialManifestCandidate(date: string, secret: Uint8Array, rules: CelestialEpoch = CELESTIAL_RANKED_RULES) {
   requireDate(date);
-  const contentVersion = VERSION + ':' + date;
+  const contentVersion = versionFor(rules) + ':' + date;
   const plans: PrivateCelestialRowPlan[] = [];
   const subgames: PinnedSubgameChallenge[] = DIFFICULTIES.map((difficulty, index) => {
     const ordinal = index + 1;
     const balance = CELESTIAL_RANKED_BALANCE[difficulty];
     const plan = generatePrivateCelestialRowPlan(secret, contentVersion, ordinal, balance.boardSize, balance.moveLimit);
-    const engine = bindCelestialRankedEngine(plan, privateCelestialPlanDigest(plan), difficulty);
+    const engine = (rules === FINAL_CELESTIAL_RANKED_RULES ? bindFinalCelestialRankedEngine : bindCelestialRankedEngine)(plan, privateCelestialPlanDigest(plan), difficulty);
     const initialState = celestialRankedStateToJson(engine.start(initialSeed(contentVersion, ordinal)));
     plans.push(plan);
-    return { ordinal, challengeId: 'daily-celestial-' + date + '-' + ordinal,
-      generatorVersion: CELESTIAL_RANKED_GENERATOR, contentVersion, initialState };
+    return { ordinal, challengeId: (rules === FINAL_CELESTIAL_RANKED_RULES ? 'daily-celestial-geometric-v2-' : 'daily-celestial-') + date + '-' + ordinal,
+      generatorVersion: celestialGeneratorFor(rules), contentVersion, initialState };
   });
   const manifest: PinnedDailyManifest = {
     contentVersion, subgames, digest: digestManifestPayload(contentVersion, subgames),
@@ -114,17 +123,18 @@ export function createCelestialManifestCandidate(date: string, secret: Uint8Arra
 
 function validateManifest(manifest: PinnedDailyManifest): void {
   if (!manifest || typeof manifest.contentVersion !== 'string' ||
-      !manifest.contentVersion.startsWith(VERSION + ':') || !HEX.test(manifest.digest) ||
+      !HEX.test(manifest.digest) ||
       !Array.isArray(manifest.subgames) || manifest.subgames.length !== 6 ||
       digestManifestPayload(manifest.contentVersion, manifest.subgames) !== manifest.digest) {
     throw new Error('CELESTIAL_MANIFEST_INVALID');
   }
-  requireDate(manifest.contentVersion.slice(VERSION.length + 1));
+  const rules = manifestEpoch(manifest.contentVersion);
+  requireDate(manifest.contentVersion.slice(versionFor(rules).length + 1));
   for (const [i, subgame] of manifest.subgames.entries()) {
     const raw = subgame.initialState as Record<string, unknown> | null;
     if (subgame.ordinal !== i + 1 || subgame.contentVersion !== manifest.contentVersion ||
-        subgame.generatorVersion !== CELESTIAL_RANKED_GENERATOR ||
-        raw?.contract !== CELESTIAL_RANKED_RULES || raw.cursor !== 0 ||
+        subgame.generatorVersion !== celestialGeneratorFor(rules) ||
+        raw?.contract !== rules || raw.cursor !== 0 ||
         typeof raw.rowPlanDigest !== 'string' || !HEX.test(raw.rowPlanDigest)) {
       throw new Error('CELESTIAL_SUBGAME_INVALID');
     }
@@ -154,7 +164,7 @@ function validateStoredPlan(
     version: CELESTIAL_PRIVATE_ROW_PLAN_VERSION, manifestId: row.manifest_id,
     ordinal, boardSize: row.board_size, moveLimit: row.move_limit,
   });
-  const engine = bindCelestialRankedEngine(plan, String(initial.rowPlanDigest), difficulty);
+  const engine = (manifestEpoch(manifest.contentVersion) === FINAL_CELESTIAL_RANKED_RULES ? bindFinalCelestialRankedEngine : bindCelestialRankedEngine)(plan, String(initial.rowPlanDigest), difficulty);
   engine.restore(initial, true);
   return { plan, engine };
 }
@@ -221,25 +231,28 @@ export async function readPinnedCelestialDay(
   const manifest = JSON.parse(row.manifest_text) as PinnedDailyManifest;
   validateManifest(manifest);
   if (manifest.digest !== row.manifest_digest.trim() || manifest.contentVersion !== row.content_version ||
-      manifest.contentVersion !== VERSION + ':' + date) throw new Error('CELESTIAL_MANIFEST_BINDING_INVALID');
+      manifest.contentVersion !== versionFor(manifestEpoch(manifest.contentVersion)) + ':' + date) throw new Error('CELESTIAL_MANIFEST_BINDING_INVALID');
   if (verifyPlans) for (let ordinal = 1; ordinal <= 6; ordinal++) await loadCelestialPlan(client, manifest, ordinal);
   return manifest;
 }
 
 /** Caller owns transaction and publication locks. No commit here. */
 export async function insertCelestialDayInTransaction(
-  client: pg.PoolClient, date: string, secret: Uint8Array,
+  client: pg.PoolClient, date: string, secret: Uint8Array, rules: CelestialEpoch = CELESTIAL_RANKED_RULES,
 ): Promise<PinnedDailyManifest> {
   const existing = await readPinnedCelestialDay(client, date);
-  if (existing) return existing;
-  const { manifest, plans } = createCelestialManifestCandidate(date, secret);
+  if (existing) {
+    if (manifestEpoch(existing.contentVersion) !== rules) throw new Error('CELESTIAL_EPOCH_CONFLICT');
+    return existing;
+  }
+  const { manifest, plans } = createCelestialManifestCandidate(date, secret, rules);
   const inserted = await client.query(
     `INSERT INTO public.tournament_utc_daily_manifest (utc_date, manifest_digest, content_version, manifest_text)
      VALUES ($1::date,$2,$3,$4) ON CONFLICT (utc_date) DO NOTHING`,
     [date, manifest.digest, manifest.contentVersion, JSON.stringify(manifest)]);
   if (inserted.rowCount === 0) {
     const winner = await readPinnedCelestialDay(client, date);
-    if (!winner) throw new Error('CELESTIAL_MANIFEST_RACE');
+    if (!winner || manifestEpoch(winner.contentVersion) !== rules) throw new Error('CELESTIAL_MANIFEST_RACE');
     return winner;
   }
   for (const plan of plans) {
