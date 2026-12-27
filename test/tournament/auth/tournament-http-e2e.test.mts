@@ -1388,7 +1388,28 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             walk(root.Plan);
             console.log('PZD66_DIGEST_EXPLAIN '+JSON.stringify({players:target,executionMs:root['Execution Time'],planningMs:root['Planning Time'],tempReadBlocks:root.Plan['Temp Read Blocks'],tempWrittenBlocks:root.Plan['Temp Written Blocks'],nodes}));
           }finally{try{await diagnostic.query('ROLLBACK');}finally{diagnostic.release();}}
+          // A long real-HTTP ladder can cross UTC midnight. Every completion
+          // must count in the weekly board, but retrospective claims are
+          // intentionally excluded from the daily board. Derive the daily
+          // oracle independently from immutable claim timestamps, not from
+          // the ranked service or its publication badge.
+          const dayStart=Date.parse(env.today+'T00:00:00.000Z');
+          const claimTimes=await env.pool.query<{player_id:string;started_at_ms:string}>(
+            "SELECT player_id, started_at_ms FROM tournament_daily_claim WHERE original_utc_date=$1::date AND status='COMPLETED'",
+            [env.today],
+          );
+          const allExpectedIds=new Set(loadPlayers.map(p=>p.playerId));
+          assert.equal(claimTimes.rows.length,target);
+          assert.deepEqual(new Set(claimTimes.rows.map(row=>row.player_id)),allExpectedIds);
+          const dailyExpectedIds=new Set(claimTimes.rows.filter(row=>{
+            const started=Number(row.started_at_ms);
+            assert.ok(Number.isSafeInteger(started));
+            return started>=dayStart&&started<dayStart+86_400_000;
+          }).map(row=>row.player_id));
+          assert.ok(dailyExpectedIds.size>0);
+          console.log('PZD66_LOAD_CLAIM_EPOCH '+JSON.stringify({players:target,onTime:dailyExpectedIds.size,retrospective:target-dailyExpectedIds.size}));
           for(const board of ['daily','weekly'] as const){
+            const expectedIds=board==='daily'?dailyExpectedIds:allExpectedIds;
             const readPage=(service:F2CRankingService,cursor?:string)=>board==='daily'
               ?service.readDaily({date:env.today,category:'ALL',pageSize:50,cursor})
               :service.readWeekly({weekStart,category:'ALL',pageSize:50,cursor});
@@ -1397,7 +1418,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             const fullOracle=target>=500?await (board==='daily'
               ?strictRanks.readDaily({date:env.today,category:'ALL',pageSize:1000})
               :strictRanks.readWeekly({weekStart,category:'ALL',pageSize:1000})):undefined;
-            if(fullOracle){assert.ok(fullOracle.ok);assert.equal(fullOracle.rows.length,target);assert.ok(!fullOracle.nextCursor);}
+            if(fullOracle){assert.ok(fullOracle.ok);assert.equal(fullOracle.rows.length,expectedIds.size);assert.deepEqual(new Set(fullOracle.rows.map(row=>row.playerId)),expectedIds);assert.ok(!fullOracle.nextCursor);}
             const expectedPages:Awaited<ReturnType<typeof readPage>>[]=[];
             const ids=new Set<string>();
             let cursor:string|undefined;
@@ -1415,7 +1436,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               if(!fullOracle)assert.deepEqual(await readPage(loadRanks,cursor),page);
               cursor=page.nextCursor??undefined;
             }while(cursor);
-            assert.deepEqual(ids,new Set(loadPlayers.map(p=>p.playerId)));
+            assert.deepEqual(ids,expectedIds);
             const samples:number[]=[];
             const cpuStart=process.cpuUsage();
             const rssStart=process.memoryUsage().rss;
@@ -1432,7 +1453,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             }));
             const elapsedMs=performance.now()-started;
             const cpu=process.cpuUsage(cpuStart);
-            console.log('PZD66_SUSTAINED_LOAD '+JSON.stringify({players:target,board,concurrency,
+            console.log('PZD66_SUSTAINED_LOAD '+JSON.stringify({players:target,eligiblePlayers:expectedIds.size,board,concurrency,
               elapsedMs:Math.round(elapsedMs),requests:samples.length,requestsPerSecond:samples.length*1000/elapsedMs,
               latency:summarize(samples),errors:0,parity:'exact',pages:expectedPages.length,
               cpuUserMicros:cpu.user,cpuSystemMicros:cpu.system,rssStart,rssPeak,
