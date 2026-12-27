@@ -187,3 +187,98 @@ jobs:
             await db.end().catch(() => {});
           }
           JS
+
+      # PZD-79: read-only release-level observation; not a migration or activation.
+      # Exact staging release only, existing protected environment and SSH identity.
+      - name: Inspect final ranked epoch and immutable week readiness (read-only)
+        if: github.ref == 'refs/heads/version/0.0.10'
+        env:
+          HOST: ${{ secrets.PZD_STAGING_HOST }}
+          USER: ${{ secrets.PZD_STAGING_USER }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+            -o ConnectTimeout=10 "$USER@$HOST" \
+            'cd /home/pzd-staging/pzd-staging/current && /opt/pzd-node26/bin/node --env-file=/home/pzd-staging/pzd-staging/staging.env --experimental-strip-types --input-type=module -' <<'JS' | tee -a "$GITHUB_STEP_SUMMARY"
+          import { realpathSync } from 'node:fs';
+          import pg from 'pg';
+
+          async function inspect() {
+            // Refuse non-staging or non-primary DB before any data query.
+            if (process.env.PZD_RUNTIME_PROFILE !== 'staging' ||
+                process.env.PZD_STAGING_TOURNAMENT_ENABLED !== 'true' ||
+                process.env.NODE_ENV === 'production') throw new Error('STAGING_ONLY');
+            const release = realpathSync('/home/pzd-staging/pzd-staging/current');
+            const sha = release.split('/').at(-1);
+            if (!release.startsWith('/home/pzd-staging/pzd-staging/releases/') ||
+                !/^[a-f0-9]{40}$/.test(sha ?? '')) throw new Error('RELEASE_IDENTITY_REQUIRED');
+            const url = new URL(process.env.PZD_STAGING_DATABASE_URL ?? '');
+            if (!['postgres:', 'postgresql:'].includes(url.protocol) ||
+                !['127.0.0.1', 'localhost'].includes(url.hostname) ||
+                url.pathname !== '/pzd_staging' || url.search || url.hash) {
+              throw new Error('STAGING_DB_REQUIRED');
+            }
+
+            // Reuse the exact deployed engine/validation functions. No generator or writes.
+            const { rankedCelestialActivation } = await import('./src/tournament/ruleset/ranked-celestial-flag.mts');
+            const { celestialWeekStart, assertPreparedCelestialWeek } = await import('./src/tournament/uat/celestial-week-preparation.mts');
+            const { FINAL_CELESTIAL_RANKED_RULES } = await import('./src/engine/dynamic-fun/celestial-ranked.mts');
+            const activation = rankedCelestialActivation();
+            const finalPin = activation.enabled && activation.rulesVersion === FINAL_CELESTIAL_RANKED_RULES;
+            const db = new pg.Client({ connectionString: url.href, connectionTimeoutMillis: 3000 });
+            try {
+              await db.connect();
+              await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+              await db.query("SET LOCAL statement_timeout = '10000'");
+              const { rows: [identity] } = await db.query(
+                "SELECT current_database() AS db, current_user AS role, pg_is_in_recovery() AS recovery, to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD') AS today");
+              if (identity.db !== 'pzd_staging' || identity.role !== 'pzd_app_runtime' ||
+                  identity.recovery !== false) throw new Error('STAGING_PRIMARY_RUNTIME_REQUIRED');
+              const current = celestialWeekStart(identity.today);
+              const next = new Date(Date.parse(current + 'T00:00:00Z') + 7 * 86400000)
+                .toISOString().slice(0, 10);
+              console.log('## PZD-79 ranked epoch preflight (read-only)');
+              console.log('- deployed_sha:', sha);
+              console.log('- ranked_pin:', finalPin ? 'FINAL_GEOMETRIC_V2' : activation.enabled ? 'HISTORICAL' : 'DISABLED_OR_INVALID');
+              if (activation.enabled) console.log('- cutover_utc_monday:', activation.fromUtcDate);
+              for (const monday of [current, next]) {
+                const { rows: [counts] } = await db.query(`
+                  SELECT count(*)::int AS pinned,
+                    count(*) FILTER (WHERE content_version LIKE 'pzd-daily-celestial-geometric-v2:%')::int AS final
+                    FROM public.tournament_utc_daily_manifest
+                    WHERE utc_date >= $1::date AND utc_date < $1::date + 7`, [monday]);
+                const { rows: [claims] } = await db.query(`
+                  SELECT EXISTS (SELECT 1 FROM public.tournament_daily_claim
+                    WHERE original_utc_date >= $1::date AND original_utc_date < $1::date + 7) AS has_claims`, [monday]);
+                console.log('- week_utc_monday:', monday);
+                console.log('  pinned_days:', counts.pinned);
+                console.log('  final_geometry_days:', counts.final);
+                console.log('  has_existing_claims:', claims.has_claims ? 'yes' : 'no');
+                let prepared = false;
+                if (counts.pinned === 7 && counts.final === 7) {
+                  // Validates all seven immutable manifests and all 42 private plans.
+                  // Never log their bytes, digests, identifiers or player data.
+                  try {
+                    await assertPreparedCelestialWeek(db, monday, true, FINAL_CELESTIAL_RANKED_RULES);
+                    prepared = true;
+                  } catch {
+                    console.log('  strict_week_validation: FAIL');
+                  }
+                }
+                console.log('  final_week_42_plans_verified:', prepared ? 'yes' : 'no');
+                console.log('  final_epoch_readiness:', prepared && finalPin &&
+                  activation.fromUtcDate <= monday ? 'READY' : 'NOT_READY');
+                if (counts.pinned !== counts.final) console.log('  immutable_epoch_conflict: yes');
+              }
+              await db.query('ROLLBACK');
+              console.log('READ ONLY — no activation or dataset mutation.');
+            } finally {
+              await db.end().catch(() => {});
+            }
+          }
+          inspect().catch(() => {
+            console.error('PZD-79 RANKED PREFLIGHT BLOCKED: inspect staging identity, read permissions or current release privately.');
+            process.exitCode = 1;
+          });
+          JS
