@@ -96,3 +96,7 @@ and backend badge evaluators are untouched; record sync does not grant badges.
 No change to Dynamic Fun Director E, Color/Direction directors, Tournament
 generation/manifest/139-move configuration, Celestial/Crystal Fracture
 audio-haptics, special stones or bonus.
+
+## PZD-79 final Practice identity boundary
+
+Final Celestial Practice records are local and partitioned by the exact `core-001.v2.celestial-flow.geometric.candidate.v2` / `gen-001.practice.celestial-flow.geometric.candidate.v2` identity; do not silently send them under historical Dynamic Fun record identities or claim a server-authoritative best. The existing account-scoped Practice badge evidence allowlist accepts this exact pair alongside historical pairs and rejects mixed identities. Wombo v4 verified completion is a separate XP proof, not a Practice record. Preserve account/guest isolation and historic records. This is distinct from the older sync contract described above.

@@ -112,3 +112,6 @@ staging deployment SSH environment is **not** an authorization substitute.
   yet exist, **no migration has been performed**. First run a safe plan to
   demonstrate readiness. Do not silently fall back to runtime credentials.
 
+## PZD-79 Wombo v4 replay migration
+
+`migrations/staging/0020_wombo_final_replay_fence.sql` and `.verify.sql` add the exact v4 `(player_id,payload_digest)` unique partial index without rewriting v3/0019 history. Apply and verify only via authorized reusable staging action after predecessor 0019 is present; never bypass the runtime missing-fence rejection or add a product flag. Actual migration application remains NOT_RUN; isolated PostgreSQL proof checks are not staging migration evidence.

@@ -1,5 +1,9 @@
 # PZD-79 — Final pattern-first, obstacle-free candidate
 
+**Historical candidate checkpoint — final source integration is now in place.** The current normative contract is [PZD-79 shared geometric resolver](../features/PZD-79-shared-geometric-resolver.md). The final Tournament tuple is `core-001.v3.celestial-flow.geometric.v2` / `gen-001.tournament.celestial-flow.geometric.v2`; Practice and Wombo v4 use the exact identities in that contract. The owner accepted the completed 120,000-game fairness evidence and existing economy. The subsequent Stage E PostgreSQL six-game final HTTP/replay/publication regression passed on backend `1382c91a189dca7b5a6255315a9b569d9274058d` (job 161042560422); Dart rules and Flutter CI passed on client `859a1994f016235320468190d88de7ca15c61be7`. Staging migration/activation, physical UAT and final distribution verification are still separate gates. Historical pending statements below describe the checkpoints when written, not the current source state.
+
+## Historical checkpoint
+
 Owner decision (2026-12-27): new sessions in all three modes have no fixed obstacle cells. The generator samples occupied cells directly from the playable board. Board sizes, initial occupied counts, move limits, score and bonus economics, directional shifts and FIFO spawn rows are preserved. No product feature switch is introduced.
 
 Candidate engine contracts:

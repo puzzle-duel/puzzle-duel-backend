@@ -17,3 +17,7 @@ Known limitation: a file can contain both presentation and logic. Only reviewed 
 
 ## Verification
 Local dependency-free Python scope tests and workflow syntax checks are required on this PR. GitHub workflow routing and full existing CI must be observed on the final SHA; UAT/Log Gönder/Inspector not run for this CI-only change. No runtime or release manifest edits. No merge, deploy or distribution without owner authorization.
+
+## PZD-79 final resolver CI coverage
+
+Final-engine changes retain full applicable CI. Historical and final replay vectors run separately; mandatory backend Stage E includes final V2 geometry, ranked public wire and Wombo v4 proof/badge regression independent of the experimental fairness branch. Client Dart rules includes final public receipt and Wombo v4 fixtures; Flutter checks Practice/tutorial/Wombo flows. Documentation-only paths keep existing scope behavior; never bypass branch protection or drop load/PG/device acceptance. New fairness simulation remains separately scoped to affected engine evidence.

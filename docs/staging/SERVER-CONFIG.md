@@ -1,5 +1,9 @@
 # Puzzle Duel — Oracle staging server configuration (source of truth)
 
+## PZD-79 final game epoch — staging release preflight (2026-12-27)
+
+Source candidate is integrated; **not a live activation or deployment authorization**. No game-feature flag added. New Practice/Wombo use final identities without product opt-in; Tournament is server-authoritative. The existing staging-only exact version pin must be `PZD_RANKED_CELESTIAL_FLOW_RULES=core-001.v3.celestial-flow.geometric.v2` with `PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE` an operator-authorized UTC Monday. Preserve `PZD_RUNTIME_PROFILE=staging`, `PZD_STAGING_TOURNAMENT_ENABLED=true`, production deny and TLS/auth/observability protections. Prepare seven homogeneous unpinned days (42 private row plans) using the reviewed whole-week preparation tool **before** enabling the epoch; do not overwrite pinned days or strip existing obstacles from stored snapshots. If an active/pinned week prevents cutover, record blocker and request explicit owner decision; no unauthorized reset. Wombo v4 requires staged migration 0020 verified before runtime acceptance. Verify actual client capability/board contract, zero obstacles, all three modes, exact proof/receipt and Log Gönder 201 + reportId / Inspector on both device packages, same source/configuration. Distribution/manual migration/deploy approvals are separate.
+
 **Updated:** 2026-11-22  
 **Environment:** staging only — not production  
 **Canonical file:** `puzzle-duel-backend/docs/staging/SERVER-CONFIG.md`  

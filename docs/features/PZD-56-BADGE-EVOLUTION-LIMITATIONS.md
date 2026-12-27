@@ -49,3 +49,7 @@ Window-boundary keys (`unstoppable:window:{start}:{end}`) are legacy and must no
 - Client-reported practice completions are **not cryptographically trustworthy**.
 - Supported practice pairs are legacy `core-001.v1|v2|v3` + `gen-001.v1`, and Celestial Practice `core-001.v2.celestial-flow.candidate.v3` + `gen-001.practice.celestial-flow.candidate.v3`.
 - Crossed rules/generator pairs are rejected.
+
+## PZD-79 final Practice identity boundary
+
+Final Celestial Practice records are local and partitioned by the exact `core-001.v2.celestial-flow.geometric.candidate.v2` / `gen-001.practice.celestial-flow.geometric.candidate.v2` identity; do not silently send them under historical Dynamic Fun record identities or claim a server-authoritative best. The existing account-scoped Practice badge evidence allowlist accepts this exact pair alongside historical pairs and rejects mixed identities. Wombo v4 verified completion is a separate XP proof, not a Practice record. Preserve account/guest isolation and historic records. This is distinct from the older sync contract described above.
