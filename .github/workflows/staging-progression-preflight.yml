@@ -19,6 +19,7 @@ jobs:
     environment: pzd-staging
     steps:
       - name: Configure pinned SSH identity
+        id: pinned_ssh
         env:
           SSH_KEY: ${{ secrets.PZD_STAGING_SSH_PRIVATE_KEY }}
           KNOWN_HOSTS: ${{ secrets.PZD_STAGING_SSH_KNOWN_HOSTS }}
@@ -119,6 +120,14 @@ jobs:
             let history0014 = 'not_checked';
             let checksumPrefix = 'n/a';
             if (o.history) {
+              // An expected owner-only ledger denial must not abort this read-only transaction.
+              // Check SELECT privilege before reading; savepoint also isolates a concurrent revoke.
+              const canRead = await db.query(
+                "SELECT has_table_privilege(current_user,'public.pzd_staging_migration_history','SELECT') AS allowed");
+              if (canRead.rows[0]?.allowed !== true) {
+                history0014 = 'not_readable';
+              } else {
+                await db.query('SAVEPOINT history_probe');
               try {
                 const h = await db.query(`
                   SELECT sha256
@@ -135,8 +144,12 @@ jobs:
                   checksumPrefix = sha.slice(0, 12);
                 }
               } catch {
+                await db.query('ROLLBACK TO SAVEPOINT history_probe');
                 // History is migration-owner scoped; runtime may legitimately lack SELECT.
                 history0014 = 'not_readable';
+              } finally {
+                await db.query('RELEASE SAVEPOINT history_probe');
+              }
               }
             }
             console.log('- history_0014:', history0014);
@@ -191,7 +204,8 @@ jobs:
       # PZD-79: read-only release-level observation; not a migration or activation.
       # Exact staging release only, existing protected environment and SSH identity.
       - name: Inspect final ranked epoch and immutable week readiness (read-only)
-        if: github.ref == 'refs/heads/version/0.0.10'
+        # Independent visibility even if the legacy progression query fails; overall job still fails.
+        if: ${{ !cancelled() && steps.pinned_ssh.outcome == 'success' && github.ref == 'refs/heads/version/0.0.10' }}
         env:
           HOST: ${{ secrets.PZD_STAGING_HOST }}
           USER: ${{ secrets.PZD_STAGING_USER }}
@@ -204,6 +218,7 @@ jobs:
           import { realpathSync } from 'node:fs';
           import pg from 'pg';
 
+          const ynIdentity = value => value === true ? 'yes' : value === false ? 'no' : 'unknown';
           async function inspect() {
             // Refuse non-staging or non-primary DB before any data query.
             if (process.env.PZD_RUNTIME_PROFILE !== 'staging' ||
@@ -231,10 +246,25 @@ jobs:
               await db.connect();
               await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
               await db.query("SET LOCAL statement_timeout = '10000'");
-              const { rows: [identity] } = await db.query(
-                "SELECT current_database() AS db, current_user AS role, pg_is_in_recovery() AS recovery, to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD') AS today");
-              if (identity.db !== 'pzd_staging' || identity.role !== 'pzd_app_runtime' ||
-                  identity.recovery !== false) throw new Error('STAGING_PRIMARY_RUNTIME_REQUIRED');
+              const { rows: [identity] } = await db.query(`
+                SELECT current_database() AS db,
+                  pg_has_role(current_user,'pzd_app_runtime','USAGE') AS runtime_member,
+                  NOT pg_has_role(current_user,'pzd_migration_owner','MEMBER') AS no_owner_membership,
+                  NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls) AS unprivileged,
+                  pg_is_in_recovery() AS recovery,
+                  current_setting('transaction_read_only') = 'on' AS read_only,
+                  to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD') AS today
+                FROM pg_roles r WHERE r.rolname = current_user`);
+              // A dedicated login can inherit the runtime group; literal login equality
+              // rejects a valid split-role installation. No SET ROLE, new grant or owner access.
+              if (identity?.db !== 'pzd_staging' || identity.runtime_member !== true ||
+                  identity.no_owner_membership !== true || identity.unprivileged !== true ||
+                  identity.recovery !== false || identity.read_only !== true) {
+                console.log('- runtime_group_usage:', ynIdentity(identity?.runtime_member));
+                console.log('- non_migration_login:', ynIdentity(identity?.no_owner_membership));
+                console.log('- unprivileged_login:', ynIdentity(identity?.unprivileged));
+                throw new Error('STAGING_PRIMARY_RUNTIME_REQUIRED');
+              }
               const current = celestialWeekStart(identity.today);
               const next = new Date(Date.parse(current + 'T00:00:00Z') + 7 * 86400000)
                 .toISOString().slice(0, 10);
@@ -277,8 +307,13 @@ jobs:
               await db.end().catch(() => {});
             }
           }
-          inspect().catch(() => {
-            console.error('PZD-79 RANKED PREFLIGHT BLOCKED: inspect staging identity, read permissions or current release privately.');
+          inspect().catch((error) => {
+            // Report only allowlisted, nonsecret reason codes, never raw errors or DSNs.
+            const known = ['STAGING_ONLY', 'RELEASE_IDENTITY_REQUIRED', 'STAGING_DB_REQUIRED',
+              'STAGING_PRIMARY_RUNTIME_REQUIRED'];
+            const reason = known.includes(error?.message) ? error.message :
+              error?.code === '42501' ? 'READ_PERMISSION_DENIED' : 'QUERY_OR_VALIDATION_FAILED';
+            console.error('PZD-79 RANKED PREFLIGHT BLOCKED:', reason);
             process.exitCode = 1;
           });
           JS
