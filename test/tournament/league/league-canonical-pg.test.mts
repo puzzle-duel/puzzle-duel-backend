@@ -282,13 +282,9 @@ test('canonical F2-B awarded schema, projection completeness and week-boundary o
   t.after(async () => {
     await pool.end();
   });
-  const previousFlag = process.env.PZD_ADAPTIVE_LEAGUE_ENABLED;
   const previousKey = process.env.PZD_F2B_PROVENANCE_KEY;
-  process.env.PZD_ADAPTIVE_LEAGUE_ENABLED = 'true';
   process.env.PZD_F2B_PROVENANCE_KEY = KEY;
   t.after(() => {
-    if (previousFlag === undefined) delete process.env.PZD_ADAPTIVE_LEAGUE_ENABLED;
-    else process.env.PZD_ADAPTIVE_LEAGUE_ENABLED = previousFlag;
     if (previousKey === undefined) delete process.env.PZD_F2B_PROVENANCE_KEY;
     else process.env.PZD_F2B_PROVENANCE_KEY = previousKey;
   });
@@ -414,11 +410,29 @@ test('canonical F2-B awarded schema, projection completeness and week-boundary o
   );
   assert.equal(Number(restored.rows[0]?.series_count) >= 1, true);
 
-  process.env.PZD_ADAPTIVE_LEAGUE_ENABLED = 'false';
+  // A real projection outage after trusted F2-C COMMIT must leave the
+  // league OPEN and recover without a switch that disables league.
+  await pool.query(`
+    CREATE FUNCTION pzd_test_reject_league_projection() RETURNS trigger
+    LANGUAGE plpgsql AS $ BEGIN
+      RAISE EXCEPTION 'TEST_LEAGUE_PROJECTION_UNAVAILABLE';
+    END; $;
+    CREATE TRIGGER pzd_test_projection_outage
+    BEFORE INSERT ON league_verified_score_projection
+    FOR EACH ROW EXECUTE FUNCTION pzd_test_reject_league_projection();
+  `);
   const rankings = new F2CRankingService(pool, { provenanceKey: KEY });
-  const finalized = await rankings.finalizeWeek('2026-12-14');
-  process.env.PZD_ADAPTIVE_LEAGUE_ENABLED = 'true';
-  assert.equal(finalized.outcome, 'final', JSON.stringify(finalized));
+  try {
+    await assert.rejects(() => rankings.finalizeWeek('2026-12-14'),
+      /TEST_LEAGUE_PROJECTION_UNAVAILABLE/);
+  } finally {
+    await pool.query('DROP TRIGGER pzd_test_projection_outage ON league_verified_score_projection');
+    await pool.query('DROP FUNCTION pzd_test_reject_league_projection()');
+  }
+  const finalized = await pool.query(
+    `SELECT state FROM tournament_f2c_settlement WHERE week_start = '2026-12-14'`,
+  );
+  assert.equal(finalized.rows[0]?.state, 'FINAL');
   await assert.rejects(
     () =>
       pool.query(

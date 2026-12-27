@@ -1,7 +1,7 @@
 /**
  * Owner-gated PZD-71 staging activation helper.
  * Packaged under src/ so staging CD includes it. Does not apply migrations
- * and does not change PZD_ADAPTIVE_LEAGUE_ENABLED.
+ * and does not change runtime configuration.
  *
  * Modes:
  * - preflight: read-only

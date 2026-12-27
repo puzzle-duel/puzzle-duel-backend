@@ -194,15 +194,9 @@ PZD_STAGING_APPLE_AUDIENCES=app.puzzleduel.puzzleDuelMobile.staging
 
 `ops/staging/deploy-remote.sh` writes that exact key into private `staging.env` during authorized `version/**` CD, without printing other env values, then restarts only `pzd-staging.service`. Production Bundle ID `app.puzzleduel.puzzleDuelMobile` is rejected at staging startup and is never written. Google audiences, accounts, XP, records and tournament data are unchanged. Empty Apple audiences keep Apple fail-closed (`PROVIDER_CONFIG_MISSING` / HTTP 503 `AUTH_UNAVAILABLE`).
 
-## 8C. PZD-71 staging adaptive league flag (2026-12-22)
+## 8C. PZD-71 permanent league (owner 2026-12-27)
 
-Owner approved enabling the staging league runtime after healthy preflight/bootstrap/reconcile:
-
-```text
-PZD_ADAPTIVE_LEAGUE_ENABLED=true
-```
-
-Authorized `version/**` CD writes that exact key into private `staging.env` without printing other env values, restarts only `pzd-staging.service`, then probes unauthenticated `GET /v1/tournament/league/standings` and `/summit` for HTTP 401. Production is never written. Migration `0018` is not applied by CD.
+League has no runtime environment flag. The staged application always uses the league lifecycle after migration 0018 and the required policy/season are ready; missing schema/season and unauthorized requests fail closed. The legacy environment entry is ignored by the new runtime and left untouched for release rollback compatibility; do not add it to a new configuration. Existing migration/activation and verified-login guards remain. Do not rerun 0018 or change staging data solely to remove the flag.
 
 ## 8A. PZD-61 public profile / provider photo (2026-12-06 scope)
 

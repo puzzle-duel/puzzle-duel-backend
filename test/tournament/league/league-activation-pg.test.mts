@@ -56,12 +56,6 @@ test('activation bootstrap, 8-player finals, restart and read-only GET', async (
   t.after(async () => {
     await pool.end();
   });
-  const previousFlag = process.env.PZD_ADAPTIVE_LEAGUE_ENABLED;
-  process.env.PZD_ADAPTIVE_LEAGUE_ENABLED = 'true';
-  t.after(() => {
-    if (previousFlag === undefined) delete process.env.PZD_ADAPTIVE_LEAGUE_ENABLED;
-    else process.env.PZD_ADAPTIVE_LEAGUE_ENABLED = previousFlag;
-  });
   await pool.query(isolatedSql(dbName));
   await pool.query(
     `CREATE TABLE tournament_f2c_settlement (

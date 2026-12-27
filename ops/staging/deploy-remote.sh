@@ -69,50 +69,8 @@ if ! ensure_staging_apple_audience "$base/staging.env"; then
   fi
   exit 10
 fi
-# PZD-71: enable the owner-approved staging league flag without printing staging.env.
-# Production is never written. Other keys stay untouched. Migration 0018 is not applied.
-ensure_staging_adaptive_league_flag() {
-  local envfile="$1"
-  local tmp count keys
-  [[ -f "$envfile" && ! -L "$envfile" ]] || { echo "staging.env missing or unsafe" >&2; return 1; }
-  tmp="$(mktemp "${envfile}.pzd71.XXXXXX")"
-  chmod 600 "$tmp"
-  if ! awk '
-    BEGIN { found=0 }
-    /^PZD_ADAPTIVE_LEAGUE_ENABLED=/ {
-      found += 1
-      if (found > 1) exit 2
-      print "PZD_ADAPTIVE_LEAGUE_ENABLED=true"
-      next
-    }
-    { print }
-    END {
-      if (found == 0) print "PZD_ADAPTIVE_LEAGUE_ENABLED=true"
-    }
-  ' "$envfile" > "$tmp"; then
-    rm -f "$tmp"
-    echo "staging adaptive league flag update refused" >&2
-    return 1
-  fi
-  count="$(grep -c '^PZD_ADAPTIVE_LEAGUE_ENABLED=true$' "$tmp" || true)"
-  keys="$(grep -c '^PZD_ADAPTIVE_LEAGUE_ENABLED=' "$tmp" || true)"
-  if [[ "$count" != "1" || "$keys" != "1" ]]; then
-    rm -f "$tmp"
-    echo "staging adaptive league flag verification failed" >&2
-    return 1
-  fi
-  mv -f "$tmp" "$envfile"
-  chmod 600 "$envfile"
-  echo "staging adaptive league flag configured"
-}
-if ! ensure_staging_adaptive_league_flag "$base/staging.env"; then
-  echo "staging adaptive league flag enablement failed; rolling back application release" >&2
-  if [[ -n "$previous" && "$previous" == "$releases/"* ]]; then
-    ln -sfn "$previous" "$base/current.next"
-    mv -Tf "$base/current.next" "$current"
-  fi
-  exit 11
-fi
+# League is part of the application. Old staging.env values are ignored by
+# the new runtime; keep the existing file untouched for rollback compatibility.
 # Dedicated pre-provisioned user service. No privileged systemctl, Forest Dash or Caddy mutations.
 if ! sudo -n /usr/bin/systemctl restart pzd-staging.service; then
   echo "staging service restart failed" >&2

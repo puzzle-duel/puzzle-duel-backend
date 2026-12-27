@@ -1406,7 +1406,7 @@ async function sendLeagueStandings(
     send(res, 200, payload);
   } catch (error) {
     if (error instanceof LeagueReadError) {
-      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
+      const status = error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
       send(res, status, { error: error.code });
       return;
     }
@@ -1462,7 +1462,7 @@ async function sendLeagueSummit(
     send(res, 200, payload);
   } catch (error) {
     if (error instanceof LeagueReadError) {
-      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY'
+      const status = error.code === 'SCHEMA_NOT_READY'
         ? 404
         : error.code === 'MALFORMED_REQUEST'
           ? 400
@@ -1504,7 +1504,7 @@ async function sendLeagueToday(
     send(res, 200, payload);
   } catch (error) {
     if (error instanceof LeagueReadError) {
-      const status = error.code === 'LEAGUE_DISABLED' || error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
+      const status = error.code === 'SCHEMA_NOT_READY' ? 404 : 409;
       send(res, status, { error: error.code });
       return;
     }

@@ -2,7 +2,7 @@
  * PZD-71 first-season activation helpers.
  *
  * Idempotent policy + current-week season only. Does not insert players,
- * reset data, settle past weeks, or change PZD_ADAPTIVE_LEAGUE_ENABLED.
+ * reset data, settle past weeks.
  */
 import { utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import {

@@ -20,7 +20,7 @@ Champion is awarded only from an authoritative FINAL league group result.
 - Any league tier can award Champion.
 - Evidence key remains `champion:week:{weekId}:group:{groupId}`.
 
-When `PZD_ADAPTIVE_LEAGUE_ENABLED` is not `true`, the badge read model still reports Champion and Rising Star as not earnable.
+League is permanent (owner 2026-12-27); Champion and Rising Star are earnable when the league schema is ready, but awards still require immutable finalized league evidence. A missing schema fails closed.
 
 ## Tournament Guru — earnable after official week schedule finalization
 

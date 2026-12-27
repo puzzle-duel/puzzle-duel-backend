@@ -91,7 +91,6 @@ test('summit reads highest populated active tier with bounded pages', async (t) 
     await pool.end();
   });
 
-  process.env.PZD_ADAPTIVE_LEAGUE_ENABLED = 'true';
   await pool.query(isolatedSql(dbName));
   await pool.query(
     `INSERT INTO league_policy_version (

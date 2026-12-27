@@ -55,11 +55,10 @@ boundaries (99/100/101, 249/250, 499/500, 999/1000/1001, large values).
 ### Profile frame presentation supersede (PZD-71, 2026-12-21)
 
 Owner-approved PZD-71 supersedes **only** the Level→frame presentation mapping.
-Level/XP economy, awards, storage, and badge prestige stay unchanged. When
-`PZD_ADAPTIVE_LEAGUE_ENABLED` is ON, public/own profile JSON may include an
+Level/XP economy, awards, storage, and badge prestige stay unchanged. League is permanent (owner 2026-12-27); public/own profile JSON may include an
 optional `league` object. Existing `progression.frameTier` remains Level-derived
 so old clients stay compatible. New clients present frames from `league.leagueId`.
-Hiçlik has no league ornament. Flag OFF omits `league`.
+Hiçlik has no league ornament. Missing schema or missing public consent may omit `league`; there is no product switch.
 
 ### Profile frame tiers (automatic; not purchasable)
 

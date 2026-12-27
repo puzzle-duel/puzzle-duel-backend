@@ -1,7 +1,7 @@
 name: PZD-71 Staging league activation
 
 # Manual only. Does not run on pull request or version push.
-# Does not deploy, apply migration 0018, or set PZD_ADAPTIVE_LEAGUE_ENABLED.
+# Does not deploy, apply migration 0018, or modify runtime configuration.
 # The remote command uses the already deployed release. If this source is not
 # deployed, the script is missing and the job fails closed.
 on:
@@ -49,7 +49,7 @@ jobs:
             echo "::error::Exact confirmation required"
             exit 2
           }
-          echo "PZD_ADAPTIVE_LEAGUE_ENABLED is not changed"
+          echo "runtime configuration is not changed"
           echo "migration 0018 is not applied"
 
       - name: Configure staging SSH identity
