@@ -25,6 +25,8 @@ No secrets or live config in public repo, fixtures, actions logs or PRs. Do not 
 Require API contract tests, replay vectors matching client, concurrency/idempotency/security tests, error path tests and migrations with rollback guidance. Format/lint/test reports must state what actually ran.
 Work on branch/PR only. Never merge, deploy, change infra or provision paid resources without explicit approval.
 
+**Mandatory migration-before-deploy (owner 2026-12-27):** Every staging deploy must have a fresh successful live checksum/schema verification for all runtime-required migrations in `ops/staging/migrations/required-for-deploy.txt`. Migration apply stays a separate explicitly authorized staging-only operation. Never bypass the dedicated environment, use a retry to reuse stale evidence, or merge a stacked intermediate candidate that still deploys without the guard. Preserve exact release SHA and ancestry.
+
 ## Mandatory post-development summary (GOLDEN RULE)
 After every meaningful milestone, implementation, bug fix, refactor, or review remediation, deliver a development summary to the owner **in Turkish** (keep file names and technical identifiers in English) and record the same summary on the corresponding Jira issue. The summary must cover: what changed, why, how it works, files, impact, decisions, executed tests with actual results, GitHub branch/SHA/PR/CI, Jira status/comments, remaining work, next step, and whether owner action is required. Do not treat a milestone as complete until this summary is delivered. Providing a summary does not by itself require stopping for approval unless a real approval gate was reached.
 
