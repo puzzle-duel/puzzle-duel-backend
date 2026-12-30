@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only staging deployment gate. The existing manual migration workflow
+# DB-read-only staging deployment gate with private on-host backup. The existing manual migration workflow
 # alone may plan/apply migrations. No deployment credentials or runtime DSN.
 set -euo pipefail
 umask 077
@@ -64,4 +64,14 @@ for migration in "${migrations[@]}"; do
     printf 'Required migration %s verified at release %s (migration SHA-256 %s).\n' "$migration" "$GITHUB_SHA" "$sha" >> "$GITHUB_STEP_SUMMARY"
   fi
 done
+# The dedicated backup role takes a full staging-only snapshot after all
+# required migrations passed. No migration apply, SQL mutation or runtime DSN.
+if ! backup_result="$(ssh "${opts[@]}" "$remote" "bash '$dest/runner.sh' 'backup' '$migration' '$sha' '$run_id'")"; then
+  printf '%s\n' "$backup_result"
+  fail "staging pre-deploy backup failed"
+fi
+printf '%s\n' "$backup_result"
+grep -Fxq 'Post-migration verification: PASS' <<< "$backup_result" || fail "backup verification missing"
+grep -Fxq 'On-host backup archive and checksum: CREATED and ARCHIVE LIST VALID' <<< "$backup_result" || fail "backup archive proof missing"
+grep -Fxq 'Staging pre-deploy backup: PASS' <<< "$backup_result" || fail "backup success proof missing"
 echo "Staging deployment migration readiness: PASS ($GITHUB_SHA)"
