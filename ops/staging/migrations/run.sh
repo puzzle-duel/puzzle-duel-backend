@@ -8,7 +8,7 @@ mode="${1:-}"
 migration="${2:-}"
 expected_sha="${3:-}"
 run_id="${4:-}"
-[[ "$mode" == plan || "$mode" == apply || "$mode" == verify ]] || { echo "BLOCKED: invalid mode"; exit 2; }
+[[ "$mode" == plan || "$mode" == apply || "$mode" == verify || "$mode" == backup ]] || { echo "BLOCKED: invalid mode"; exit 2; }
 [[ "$migration" =~ ^[0-9]{4}_[a-z0-9_]+$ ]] || { echo "BLOCKED: invalid migration ID"; exit 2; }
 [[ "$expected_sha" =~ ^[a-f0-9]{64}$ ]] || { echo "BLOCKED: invalid checksum"; exit 2; }
 [[ "$run_id" =~ ^[0-9]+-[0-9]+$ ]] || { echo "BLOCKED: invalid run ID"; exit 2; }
@@ -94,6 +94,28 @@ run_verify() {
   echo "Post-migration verification: PASS"
 }
 
+create_private_backup() {
+  # Full, consistent custom-format backup; stays on Oracle, never Actions artifacts.
+  # A list/size/hash check does NOT replace a tested restore drill.
+  tag="$(date -u +%Y%m%dT%H%M%SZ)-$run_id"
+  if [[ "$mode" == apply ]]; then
+    backup="$backup_dir/before-$migration-$tag.dump"
+  else
+    backup="$backup_dir/before-deploy-$migration-$tag.dump"
+  fi
+  [[ ! -e "$backup" && ! -L "$backup" ]] || fail "backup destination already exists"
+  PGSERVICE=pzd_staging_backup pg_dump -w -Fc -f "$backup" >"$private_log" 2>&1 ||
+    fail "full staging backup failed; SQL was not executed"
+  [[ -s "$backup" ]] || fail "backup file empty; SQL was not executed"
+  pg_restore --list "$backup" >/dev/null 2>>"$private_log" ||
+    fail "backup archive validation failed; SQL was not executed"
+  sha256sum "$backup" > "$backup.sha256"
+  chmod 600 "$backup" "$backup.sha256"
+  sha256sum --check --status "$backup.sha256" || fail "backup checksum verification failed"
+  echo "On-host backup archive and checksum: CREATED and ARCHIVE LIST VALID"
+  echo "Backup restore rehearsal: NOT_RUN (separate operator recovery gate)"
+}
+
 if [[ -n "$previous" ]]; then
   [[ "$previous" == "$expected_sha" ]] ||
     fail "migration ID already applied with a different checksum"
@@ -103,6 +125,13 @@ if [[ -n "$previous" ]]; then
   fi
   if [[ "$mode" == apply ]]; then
     fail "repeat apply not permitted"
+  fi
+  # Only verified applied migrations may be used for a pre-deploy backup.
+  if [[ "$mode" == backup ]]; then
+    run_verify
+    create_private_backup
+    echo "Staging pre-deploy backup: PASS"
+    exit 0
   fi
   # mode == verify: re-run twin against already-applied matching checksum only.
   echo "Staging PostgreSQL 18 and separate migration/backup roles: PASS"
@@ -122,23 +151,11 @@ if [[ "$mode" == plan ]]; then
   echo "PLAN ONLY — no backup, SQL execution, or schema mutation"
   exit 0
 fi
-if [[ "$mode" == verify ]]; then
-  fail "migration not applied; verify refused"
+if [[ "$mode" == verify || "$mode" == backup ]]; then
+  fail "migration not applied; verification or backup refused"
 fi
 
-# Full, consistent custom-format backup; stays on Oracle, never Actions artifacts.
-# A list/size/hash check does NOT replace a tested restore drill.
-tag="$(date -u +%Y%m%dT%H%M%SZ)-$run_id"
-backup="$backup_dir/before-$migration-$tag.dump"
-PGSERVICE=pzd_staging_backup pg_dump -w -Fc -f "$backup" >"$private_log" 2>&1 ||
-  fail "full staging backup failed; SQL was not executed"
-[[ -s "$backup" ]] || fail "backup file empty; SQL was not executed"
-pg_restore --list "$backup" >/dev/null 2>>"$private_log" ||
-  fail "backup archive validation failed; SQL was not executed"
-sha256sum "$backup" > "$backup.sha256"
-chmod 600 "$backup" "$backup.sha256"
-echo "On-host backup archive and checksum: CREATED and ARCHIVE LIST VALID"
-echo "Backup restore rehearsal: NOT_RUN (separate operator recovery gate)"
+create_private_backup
 
 # Transactions cover migration DDL AND checksum ledger together.
 # Validate top-level SQL without falsely rejecting PL/pgSQL BEGIN blocks.
