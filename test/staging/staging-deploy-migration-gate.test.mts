@@ -85,6 +85,10 @@ function fixture(t: TestContext) {
     '    if [[ "${PZD_TEST_OVERRIDE_ID:-}" == "$id" ]]; then',
     '      printf "%s\\n" "$PZD_TEST_REMOTE_OUTPUT"; exit "$PZD_TEST_REMOTE_STATUS"',
     '    fi',
+    '    if [[ "$*" == *"\x27backup\x27"* ]]; then',
+    '      if [[ "${PZD_TEST_BACKUP_FAIL:-}" == 1 ]]; then exit 1; fi',
+    '      printf "Post-migration verification: PASS\\nOn-host backup archive and checksum: CREATED and ARCHIVE LIST VALID\\nStaging pre-deploy backup: PASS\\n"; exit 0',
+    '    fi',
     '    printf "Migration %s: ALREADY APPLIED (checksum matches)\\nPost-migration verification: PASS\\n" "$id";;',
 
     'esac',
@@ -136,6 +140,8 @@ test('readiness verifies exact reviewed checksum with pinned SSH, never applies 
   const first = trace.indexOf(`'verify' '${prerequisite}' '${firstChecksum}' '12345-10019'`);
   const second = trace.indexOf(`'verify' '${migration}' '${checksum}' '12345-10020'`);
   assert.ok(first >= 0 && second > first);
+  assert.ok(trace.indexOf("'backup' '" + migration + "'") > second);
+  assert.match(result.stdout, /Staging pre-deploy backup: PASS/);
   assert.match(trace, /StrictHostKeyChecking=yes/);
   assert.doesNotMatch(trace, /'apply'|'plan'|systemctl|pg_dump|deploy-remote\.sh/);
   assert.ok(readFileSync(f.summary, 'utf8').includes(sha));
@@ -199,4 +205,11 @@ test('empty, malformed, duplicate-number or missing migration requirements fail 
     assert.notEqual(result.status, 0, body);
     assert.equal(existsSync(f.trace), false);
   }
+});
+
+test('a missing staging backup blocks deployment even after all migration checks pass', (t) => {
+  const f = fixture(t);
+  const result = f.run({PZD_TEST_BACKUP_FAIL:'1'});
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(result.stdout, /Staging deployment migration readiness: PASS/);
 });
