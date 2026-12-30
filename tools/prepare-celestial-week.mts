@@ -6,7 +6,7 @@ import pg from 'pg';
 import { isNodeEnvProductionHardDeny } from '../src/tournament/auth/ranked-feature-gate.mts';
 import { assertMigrationStartupReady } from '../src/tournament/migrations/f2-migrator.mts';
 import { FINAL_CELESTIAL_RANKED_RULES } from '../src/engine/dynamic-fun/celestial-ranked.mts';
-import { celestialWeekDates, prepareCelestialWeek } from '../src/tournament/uat/celestial-week-preparation.mts';
+import { celestialWeekDates, prepareCelestialWeek, recoverEmptyCurrentStagingCelestialWeek } from '../src/tournament/uat/celestial-week-preparation.mts';
 
 async function main(){
   const env=process.env;
@@ -15,7 +15,10 @@ async function main(){
   const [weekArg,confirmation,...rest]=process.argv.slice(2);
   const monday=weekArg?.startsWith('--week=')?weekArg.slice(7):'';
   celestialWeekDates(monday);
-  if(rest.length||confirmation!=='--confirm=PREPARE pzd_staging '+monday) throw new Error('EXACT_CONFIRMATION_REQUIRED');
+  const recovery=rest.length===1 && rest[0]==='--recover-empty-current-week';
+  if (recovery ? confirmation!=='--confirm=RECOVER EMPTY pzd_staging '+monday :
+      rest.length!==0 || confirmation!=='--confirm=PREPARE pzd_staging '+monday)
+    throw new Error('EXACT_CONFIRMATION_REQUIRED');
   const url=new URL(env.PZD_STAGING_DATABASE_URL??'');
   if(!['postgres:','postgresql:'].includes(url.protocol)||
       !['127.0.0.1','localhost'].includes(url.hostname)||url.pathname!=='/pzd_staging'||
@@ -37,9 +40,10 @@ async function main(){
     await assertMigrationStartupReady(pool);
     const identity=await pool.query("SELECT current_database() AS db, pg_is_in_recovery() AS recovery");
     if(identity.rows[0]?.db!=='pzd_staging'||identity.rows[0]?.recovery!==false) throw new Error('STAGING_PRIMARY_REQUIRED');
-    const prepared=await prepareCelestialWeek(pool,monday,secret,FINAL_CELESTIAL_RANKED_RULES);
+    const prepared=recovery ? await recoverEmptyCurrentStagingCelestialWeek(pool,monday,secret) :
+      await prepareCelestialWeek(pool,monday,secret,FINAL_CELESTIAL_RANKED_RULES);
     // Only dates and public manifest digests; no secrets/row payloads.
-    console.log(JSON.stringify({status:'PREPARED',weekStart:monday,days:prepared,plans:42}));
+    console.log(JSON.stringify({status:recovery?'RECOVERED':'PREPARED',weekStart:monday,days:prepared,plans:42}));
   }finally{secret.fill(0);await pool.end();}
 }
 try{await main();}
