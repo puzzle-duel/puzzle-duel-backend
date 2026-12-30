@@ -53,3 +53,53 @@ test('one-time staging recovery rejects unsafe state; normal preparation remains
     settings.forEach((name,i)=>{const value=original[i];if(value===undefined) delete process.env[name]; else process.env[name]=value;});
   }
 });
+
+test('empty current staging week commits all seven final manifests and 42 validated private plans', async () => {
+  const settings = ['NODE_ENV','PZD_RUNTIME_PROFILE','PZD_STAGING_TOURNAMENT_ENABLED','PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED'] as const;
+  const original = settings.map(name => process.env[name]);
+  const manifests = new Map<string, {manifest_digest:string;content_version:string;manifest_text:string}>();
+  const plans = new Map<string, Record<string, unknown>>();
+  const queries:string[]=[];
+  const client = {
+    async query(sql:string, args:unknown[] = []) {
+      queries.push(sql);
+      const result=(rows:unknown[])=>({rowCount:rows.length,rows});
+      if (sql.includes('clock_timestamp()')) return result([{ms:String(Date.parse('2026-12-30T12:00:00Z'))}]);
+      if (sql.includes('FROM pg_roles')) return result([{staging:true,primary:true,runtime_member:true,no_owner:true,unprivileged:true}]);
+      if (sql.startsWith('INSERT INTO public.tournament_utc_daily_manifest')) {
+        manifests.set(String(args[0]),{manifest_digest:String(args[1]),content_version:String(args[2]),manifest_text:String(args[3])});
+        return result([{}]);
+      }
+      if (sql.startsWith('INSERT INTO public.tournament_celestial_row_plan')) {
+        const [digest,ordinal,row_plan_version,manifest_id,board_size,move_limit,row_capacity,row_payload,row_plan_digest]=args;
+        plans.set(String(digest)+':'+String(ordinal),{row_plan_version,manifest_id,board_size,move_limit,row_capacity,row_payload,row_plan_digest});
+        return result([{}]);
+      }
+      if (sql.includes('SELECT manifest_text')) {
+        const m=manifests.get(String(args[0]));
+        return result(m ? [m] : []);
+      }
+      if (sql.includes('FROM public.tournament_celestial_row_plan')) {
+        const p=plans.get(String(args[0])+':'+String(args[1]));
+        return result(p ? [p] : []);
+      }
+      return result([]);
+    },
+    release(){},
+  };
+  try {
+    process.env.NODE_ENV='test';
+    process.env.PZD_RUNTIME_PROFILE='staging';
+    process.env.PZD_STAGING_TOURNAMENT_ENABLED='true';
+    process.env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED='false';
+    const pool={async connect(){return client;}} as unknown as pg.Pool;
+    const result=await recoverEmptyCurrentStagingCelestialWeek(pool,monday,key);
+    assert.equal(result.length,7);
+    assert.equal(manifests.size,7);
+    assert.equal(plans.size,42);
+    assert.ok([...manifests.values()].every(m=>m.content_version.startsWith('pzd-daily-celestial-geometric-v2:')));
+    assert.equal(queries.at(-1),'COMMIT');
+  } finally {
+    settings.forEach((name,i)=>{const value=original[i];if(value===undefined) delete process.env[name];else process.env[name]=value;});
+  }
+});
