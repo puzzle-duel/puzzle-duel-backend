@@ -16,15 +16,103 @@ if [[ -e "$release" ]]; then
   exit 4
 fi
 mkdir "$release"
-cleanup() { rm -f "$archive"; }
+# Roll back both the release pointer and private config, in that order of
+# safety: restore config before restarting the previous release.
+switched=0
+envfile="$base/staging.env"
+env_backup=""
+env_tmp=""
+cleanup() {
+  local code=$?
+  trap - EXIT
+  set +e
+  if (( code != 0 )); then
+    if [[ -n "$env_backup" && -f "$env_backup" ]]; then
+      if ! mv -f "$env_backup" "$envfile"; then
+        echo "staging environment restore failed; service stopped" >&2
+        sudo -n /usr/bin/systemctl stop pzd-staging.service
+        rm -f "$archive" "$env_tmp"
+        exit "$code"
+      fi
+    fi
+    if (( switched )); then
+      if [[ -n "$previous" && -d "$previous" && "$previous" == "$releases/"* ]]; then
+        ln -sfn "$previous" "$base/current.next"
+        mv -Tf "$base/current.next" "$current"
+        sudo -n /usr/bin/systemctl restart pzd-staging.service
+      else
+        sudo -n /usr/bin/systemctl stop pzd-staging.service
+      fi
+    fi
+  fi
+  rm -f "$archive" "$env_backup" "$env_tmp"
+  exit "$code"
+}
 trap cleanup EXIT
 tar -xzf "$archive" -C "$release" --no-same-owner --no-same-permissions
 cd "$release"
 test -x /opt/pzd-node26/bin/node
 /opt/pzd-node26/bin/node -e 'if (Number(process.versions.node.split(".")[0]) < 26) process.exit(1)'
 /opt/pzd-node26/bin/node /opt/pzd-node26/lib/node_modules/npm/bin/npm-cli.js ci --omit=dev --ignore-scripts
+# PZD-79: fresh migration verification and private backup already passed
+# in the protected staging CD job. Prepare the current and next UTC week
+# under the runtime identity, without deleting any existing pins or claims.
+prepare_staging_v2() {
+  local node=/opt/pzd-node26/bin/node
+  local values week next pin final
+  final=core-001.v3.celestial-flow.geometric.v2
+  [[ -f "$envfile" && ! -L "$envfile" && "$(stat -c %a "$envfile")" == 600 &&
+     "$(stat -c %u "$envfile")" == "$(id -u)" ]] || return 1
+  values="$("$node" --env-file="$envfile" --experimental-strip-types --input-type=module -e '
+    import { rankedCelestialActivation } from "./src/tournament/ruleset/ranked-celestial-flag.mts";
+    import { isNodeEnvProductionHardDeny } from "./src/tournament/auth/ranked-feature-gate.mts";
+    import { celestialWeekStart } from "./src/tournament/uat/celestial-week-preparation.mts";
+    const env = process.env;
+    if (isNodeEnvProductionHardDeny() || env.PZD_RUNTIME_PROFILE !== "staging" ||
+        env.PZD_STAGING_TOURNAMENT_ENABLED !== "true" ||
+        (env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED !== undefined &&
+         env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED !== "false")) process.exit(2);
+    const current = celestialWeekStart(new Date().toISOString().slice(0,10));
+    const next = new Date(Date.parse(current+"T00:00:00Z")+7*86400000).toISOString().slice(0,10);
+    const active = rankedCelestialActivation();
+    if (env.PZD_RANKED_CELESTIAL_FLOW_RULES && !active.enabled) process.exit(2);
+    if (active.enabled && active.fromUtcDate > current) process.exit(2);
+    const pin = active.enabled && active.rulesVersion === "core-001.v3.celestial-flow.geometric.v2" ? active.fromUtcDate : current;
+    console.log(current, next, pin);
+  ')" || return 1
+  read -r week next pin <<< "$values"
+  [[ "$week" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$next" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ &&
+     "$pin" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+  "$node" --env-file="$envfile" --experimental-strip-types tools/prepare-celestial-week.mts "--week=$week" "--confirm=INITIALIZE pzd_staging $week" --initialize-current-week || return 1
+  "$node" --env-file="$envfile" --experimental-strip-types tools/prepare-celestial-week.mts "--week=$next" "--confirm=PREPARE pzd_staging $next" || return 1
+  # No date race across UTC week rollover while preparing the two weeks.
+  [[ "$week" == "$("$node" --experimental-strip-types --input-type=module -e 'import {celestialWeekStart} from "./src/tournament/uat/celestial-week-preparation.mts";console.log(celestialWeekStart(new Date().toISOString().slice(0,10)))')" ]] || return 1
+  env_tmp="$(mktemp "${envfile}.v2.XXXXXX")"
+  chmod 600 "$env_tmp"
+  awk -v rules="$final" -v date="$pin" '
+    /^PZD_RANKED_CELESTIAL_FLOW_RULES=/ { if (++r > 1) exit 2; print "PZD_RANKED_CELESTIAL_FLOW_RULES=" rules; next }
+    /^PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE=/ { if (++d > 1) exit 2; print "PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE=" date; next }
+    { print }
+    END { if (r == 0) print "PZD_RANKED_CELESTIAL_FLOW_RULES=" rules; if (d == 0) print "PZD_RANKED_CELESTIAL_FLOW_FROM_UTC_DATE=" date }
+  ' "$envfile" > "$env_tmp" || return 1
+  "$node" --env-file="$env_tmp" --experimental-strip-types --input-type=module -e '
+    import { rankedCelestialActivation } from "./src/tournament/ruleset/ranked-celestial-flag.mts";
+    const active=rankedCelestialActivation();
+    if(!active.enabled || active.rulesVersion!=="core-001.v3.celestial-flow.geometric.v2" || active.fromUtcDate!==process.argv[1]) process.exit(2);
+  ' "$pin" || return 1
+  env_backup="$(mktemp "${envfile}.rollback.XXXXXX")"
+  if ! cp -p "$envfile" "$env_backup"; then rm -f "$env_backup"; env_backup=""; return 1; fi
+  mv -f "$env_tmp" "$envfile" || return 1
+  env_tmp=""
+  echo "Staging Geometric V2 configured from UTC week $pin"
+}
+if ! prepare_staging_v2; then
+  echo "staging V2 initialization blocked; no live release switch" >&2
+  exit 15
+fi
 ln -sfn "$release" "$base/current.next"
 mv -Tf "$base/current.next" "$current"
+switched=1
 # PZD-69: enable the owner-approved staging Apple audience without printing staging.env.
 # Google audiences, database URL and other keys stay untouched. Production Bundle ID is never written.
 ensure_staging_apple_audience() {
@@ -61,12 +149,8 @@ ensure_staging_apple_audience() {
   chmod 600 "$envfile"
   echo "staging Apple audience configured"
 }
-if ! ensure_staging_apple_audience "$base/staging.env"; then
+if ! ensure_staging_apple_audience "$envfile"; then
   echo "staging Apple audience enablement failed; rolling back application release" >&2
-  if [[ -n "$previous" && "$previous" == "$releases/"* ]]; then
-    ln -sfn "$previous" "$base/current.next"
-    mv -Tf "$base/current.next" "$current"
-  fi
   exit 10
 fi
 # League is part of the application. Old staging.env values are ignored by
@@ -74,11 +158,6 @@ fi
 # Dedicated pre-provisioned user service. No privileged systemctl, Forest Dash or Caddy mutations.
 if ! sudo -n /usr/bin/systemctl restart pzd-staging.service; then
   echo "staging service restart failed" >&2
-  if [[ -n "$previous" && -d "$previous" && "$previous" == "$releases/"* ]]; then
-    ln -sfn "$previous" "$base/current.next"
-    mv -Tf "$base/current.next" "$current"
-    sudo -n /usr/bin/systemctl restart pzd-staging.service || true
-  fi
   exit 5
 fi
 # Must be a dedicated loopback-only health endpoint implemented by the staging runtime.
@@ -86,26 +165,12 @@ fi
 # Retry connection-refused as well as HTTP 5xx before declaring the release unhealthy.
 if ! curl --fail --silent --show-error --max-time 5 --retry 12 --retry-delay 2 --retry-connrefused http://127.0.0.1:8787/healthz >/dev/null; then
   echo "staging health check failed; rolling back application release" >&2
-  if [[ -n "$previous" && "$previous" == "$releases/"* ]]; then
-    ln -sfn "$previous" "$base/current.next"
-    mv -Tf "$base/current.next" "$current"
-    sudo -n /usr/bin/systemctl restart pzd-staging.service || true
-  else
-    sudo -n /usr/bin/systemctl stop pzd-staging.service || true
-  fi
   exit 6
 fi
 rollback_release() {
   local code="$1"
   local reason="$2"
   echo "$reason" >&2
-  if [[ -n "$previous" && "$previous" == "$releases/"* ]]; then
-    ln -sfn "$previous" "$base/current.next"
-    mv -Tf "$base/current.next" "$current"
-    sudo -n /usr/bin/systemctl restart pzd-staging.service || true
-  else
-    sudo -n /usr/bin/systemctl stop pzd-staging.service || true
-  fi
   exit "$code"
 }
 
