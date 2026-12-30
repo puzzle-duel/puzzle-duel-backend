@@ -3,6 +3,7 @@
  * No environment mutation, runtime DDL, network, or implicit activation.
  */
 import type pg from 'pg';
+import { isNodeEnvProductionHardDeny } from '../auth/ranked-feature-gate.mts';
 import { parseUtcDateMs, utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { lockWeeklySettlement } from '../ingress/series-fence.mts';
 import { lockUtcManifestPublication } from '../claims/manifest-publication-lock.mts';
@@ -82,6 +83,28 @@ export async function prepareCelestialWeek(
   pool: pg.Pool, monday: string, secret: Uint8Array,
   rules: typeof CELESTIAL_RANKED_RULES | typeof FINAL_CELESTIAL_RANKED_RULES = CELESTIAL_RANKED_RULES,
 ): Promise<ReadonlyArray<{date:string;digest:string}>> {
+  return prepareWeek(pool, monday, secret, rules, false);
+}
+
+/** PZD-79 one-time outage recovery: only the empty 2026-12-28 UTC staging
+ * week, while it is still current. No historical reset or automatic use. */
+export async function recoverEmptyCurrentStagingCelestialWeek(
+  pool: pg.Pool, monday: string, secret: Uint8Array,
+): Promise<ReadonlyArray<{date:string;digest:string}>> {
+  const env = process.env;
+  if (isNodeEnvProductionHardDeny() || env.PZD_RUNTIME_PROFILE !== 'staging' ||
+      env.PZD_STAGING_TOURNAMENT_ENABLED !== 'true' ||
+      (env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED !== undefined &&
+       env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED !== 'false') ||
+      monday !== '2026-12-28') throw new Error('CELESTIAL_RECOVERY_DENIED');
+  return prepareWeek(pool, monday, secret, FINAL_CELESTIAL_RANKED_RULES, true);
+}
+
+async function prepareWeek(
+  pool: pg.Pool, monday: string, secret: Uint8Array,
+  rules: typeof CELESTIAL_RANKED_RULES | typeof FINAL_CELESTIAL_RANKED_RULES,
+  recoverEmptyCurrent: boolean,
+): Promise<ReadonlyArray<{date:string;digest:string}>> {
   const dates = celestialWeekDates(monday);
   if (secret.byteLength < 32) throw new Error('CELESTIAL_KEY_TOO_SHORT');
   const client = await pool.connect();
@@ -92,7 +115,24 @@ export async function prepareCelestialWeek(
     const time = await client.query<{ms:string}>(
       'SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint AS ms');
     const now = Number(time.rows[0]?.ms);
-    if (!Number.isSafeInteger(now) || Date.parse(monday+'T00:00:00Z') <= now) {
+    if (!Number.isSafeInteger(now)) throw new Error('CELESTIAL_WEEK_NOT_FUTURE');
+    if (recoverEmptyCurrent) {
+      if (celestialWeekStart(new Date(now).toISOString().slice(0,10)) !== monday) {
+        throw new Error('CELESTIAL_RECOVERY_NOT_CURRENT');
+      }
+      const identity = await client.query(`
+        SELECT current_database() = 'pzd_staging' AS staging,
+          NOT pg_is_in_recovery() AS primary,
+          pg_has_role(current_user,'pzd_app_runtime','USAGE') AS runtime_member,
+          NOT pg_has_role(current_user,'pzd_migration_owner','MEMBER') AS no_owner,
+          NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls) AS unprivileged
+        FROM pg_roles r WHERE r.rolname = current_user`);
+      if (identity.rowCount !== 1 || !['staging','primary','runtime_member','no_owner','unprivileged']
+          .every(key => identity.rows[0]?.[key] === true)) throw new Error('CELESTIAL_RECOVERY_DATABASE_DENIED');
+      const pinned = await client.query(
+        'SELECT 1 FROM public.tournament_utc_daily_manifest WHERE utc_date=ANY($1::date[]) LIMIT 1', [dates]);
+      if (pinned.rowCount) throw new Error('CELESTIAL_RECOVERY_HAS_PINNED_DAYS');
+    } else if (Date.parse(monday+'T00:00:00Z') <= now) {
       throw new Error('CELESTIAL_WEEK_NOT_FUTURE');
     }
     const claims = await client.query(
