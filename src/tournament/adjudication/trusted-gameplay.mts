@@ -13,6 +13,7 @@ import {
   stateToJson,
   type Move,
 } from '../../engine/core001v3/index.mts';
+import { timeAsync } from '../../diagnostics/request-performance.mts';
 import { isCelestialRankedRules } from '../ruleset/ranked-ruleset.mts';
 import { prepareRankedMove } from './ranked-move-core.mts';
 import type { IngressClock } from '../ingress/clock.mts';
@@ -315,13 +316,16 @@ export class TrustedGameplayService {
     }
     const command = validated.command;
 
-    const authDecision = await this.#authorization.authorize({
+    const authorize = () => this.#authorization.authorize({
       commandType: command.commandType,
       clientClaimedSeriesKey: hints.seriesKeyHint,
       clientClaimedPlayerId: hints.playerIdHint,
       clientClaimedWriterGeneration:
         hints.writerGenerationHint ?? command.move?.writerGeneration,
     });
+    const authDecision = command.commandType === 'advance'
+      ? await timeAsync('advance_authorization', authorize)
+      : await authorize();
     if (!authDecision.ok) {
       return { decision: 'reject', reason: authDecision.reason };
     }
@@ -1023,7 +1027,7 @@ export class TrustedGameplayService {
       idempotencyKey: command.idempotencyKey,
       payloadHash,
     };
-    const admit = await this.#journal.admit(admitInput);
+    const admit = await timeAsync('advance_admission', () => this.#journal.admit(admitInput));
     if (!admit.ok) {
       if (admit.reason === 'INGRESS_UNAVAILABLE') {
         return { decision: 'unavailable', reason: 'INGRESS_UNAVAILABLE' };
@@ -1107,12 +1111,13 @@ export class TrustedGameplayService {
 
     if (this.#postgresUow) {
       try {
-        const snap = await this.#snapshots.get(
+        const snap = await timeAsync('advance_checkpoint_read', () => this.#snapshots.get(
           auth.series.seriesKey,
           auth.principal.playerId,
           ordinal,
-        );
-        const out = await this.#postgresUow.commitFenceMutation({
+        ));
+        const uow = this.#postgresUow;
+        const out = await timeAsync('advance_transaction', () => uow.commitFenceMutation({
           seriesKey: auth.series.seriesKey,
           playerId: auth.principal.playerId,
           subgameOrdinal: ordinal,
@@ -1172,7 +1177,7 @@ export class TrustedGameplayService {
               ],
             );
           },
-        });
+        }));
         if (out.decision === 'apply') {
           return decisionFromResult(out.result, out.fence, out.duplicateReplay);
         }

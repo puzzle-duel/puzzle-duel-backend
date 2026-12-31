@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import { timeAsync } from '../../diagnostics/request-performance.mts';
 import type { ImmutableAdmissionResult } from '../adjudication/admission-result.mts';
 import type { IngressClock } from './clock.mts';
 import type { AdmissionJournal } from './journal.mts';
@@ -75,19 +76,20 @@ export class PostgresAdmissionJournal implements AdmissionJournal {
     const admissionId = randomUUID();
     let client: pg.PoolClient | null = null;
     try {
-      client = await this.#pool.connect();
+      const active = await timeAsync('admission_pool_acquire', () => this.#pool.connect());
+      client = active;
       await client.query('BEGIN');
-      await lockWeeklySettlement(client);
-      await lockSeriesForTransaction(client, input.seriesKey);
+      await timeAsync('admission_weekly_lock_wait', () => lockWeeklySettlement(active));
+      await timeAsync('admission_series_lock_wait', () => lockSeriesForTransaction(active, input.seriesKey));
 
-      const existing = await client.query(
+      const existing = await timeAsync('admission_lookup', () => active.query(
         `SELECT * FROM command_admission_journal
          WHERE series_key = $1 AND player_id = $2 AND idempotency_key = $3`,
         [input.seriesKey, input.playerId, input.idempotencyKey],
-      );
+      ));
 
       if (existing.rowCount && existing.rows[0]) {
-        await client.query('COMMIT');
+        await timeAsync('admission_commit', () => active.query('COMMIT'));
         const row = this.#map(existing.rows[0]);
         const outcome = String(existing.rows[0].outcome) as CommandOutcomeStatus;
         if (row.payloadHash !== input.payloadHash) {
@@ -109,22 +111,22 @@ export class PostgresAdmissionJournal implements AdmissionJournal {
       // clock is the cutoff stamp, taken under the same series lock so a
       // settlement transaction that already holds the lock cannot miss it.
       const trustedReceivedAt = this.#clock.now();
-      const dbTime = await client.query(
+      const dbTime = await timeAsync('admission_clock', () => active.query(
         `SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS ms`,
-      );
+      ));
       const dbTrustedReceivedAtMs = Number(dbTime.rows[0]?.ms);
       if (!Number.isSafeInteger(dbTrustedReceivedAtMs)) {
         throw new Error('UNCERTAIN_TIMESTAMP');
       }
 
-      const seqRes = await client.query(
+      const seqRes = await timeAsync('admission_sequence', () => active.query(
         `SELECT COALESCE(MAX(admission_seq), 0) + 1 AS next_seq
          FROM command_admission_journal WHERE series_key = $1`,
         [input.seriesKey],
-      );
+      ));
       const admissionSeq = Number(seqRes.rows[0].next_seq);
 
-      await client.query(
+      await timeAsync('admission_insert', () => active.query(
         `INSERT INTO command_admission_journal (
            admission_id, series_key, player_id, command_type,
            idempotency_key, payload_hash, trusted_received_at_ms,
@@ -145,9 +147,9 @@ export class PostgresAdmissionJournal implements AdmissionJournal {
           input.expectedBoardRevision ?? null,
           input.writerGeneration ?? null,
         ],
-      );
+      ));
 
-      await client.query('COMMIT');
+      await timeAsync('admission_commit', () => active.query('COMMIT'));
       return {
         ok: true,
         command: {

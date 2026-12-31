@@ -93,3 +93,11 @@ test('invalid URLs, conflicting IDs and arbitrary input fail before SSH', () => 
     assert.doesNotMatch(r.stdout, /SSH_STUB_OK/);
   }
 });
+
+test('PZD-79 inspector stage allowlist matches the server metadata contract exactly', () => {
+  const server = readFileSync('src/diagnostics/request-performance.mts', 'utf8');
+  const list = server.match(/PERFORMANCE_STAGES = (\[[^\n]+\]) as const/);
+  const inspector = script.match(/stages='([^']+)'\.split\(\)/);
+  assert.ok(list && inspector);
+  assert.deepEqual(inspector[1].split(' '), JSON.parse(list[1]));
+});
