@@ -77,3 +77,19 @@ test('v5 extends wave awards while preserving v4 board and score', async () => {
   assert.deepEqual(verifyWomboReplay(parsed), { ok: false, error: 'WOMBO_GAME_INCOMPLETE' });
   assert.equal(parseWomboReplayRequest({ ...proof, rulesetVersion: 4 }), null);
 });
+
+test('v5 terminal replay keeps older v4 proof valid and rejects inflated bonus', async () => {
+  const { parseWomboReplayRequest, verifyWomboReplay } = await import('../../../src/wombo/wombo-replay.mts');
+  const base = fixture.cases[0]!;
+  const body = { completionId: 'wombo-v5-terminal', seed: base.seed, profileId: base.profile,
+    rulesetId: 'core-001.wombo.v5', rulesetVersion: 5, generatorId: 'gen-001.wombo.v4',
+    moves: [...base.moves.map(m => m.move), { offerIndex: 0, tap: [0, 3] }, { offerIndex: 0, tap: [1, 7] }],
+    claimedScore: 30580, claimedBonusMoves: 8 };
+  const request = parseWomboReplayRequest(body);
+  assert.ok(request);
+  const result = verifyWomboReplay(request);
+  assert.ok(result.ok);
+  assert.equal(result.state.turnsUsed, 26);
+  assert.equal(result.state.moveLimit, 26);
+  assert.deepEqual(verifyWomboReplay({ ...request, claimedBonusMoves: 9 }), { ok: false, error: 'WOMBO_SCORE_MISMATCH' });
+});
