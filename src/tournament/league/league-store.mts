@@ -734,7 +734,7 @@ export async function readLeagueStandings(
     const score = scores[i]!.score;
     const rank = 1 + scores.filter((item) => item.score > score).length;
     let zone = 'stay';
-    if (String(seasonRow.state) !== 'FINAL' && zoneCap > 0) {
+    if (String(seasonRow.state) !== 'FINAL' && zoneCap > 0 && Number(ranked.rows[i]!.series_count) > 0) {
       if (rank <= zoneCap) zone = 'promote';
       else if (rank > groupSize - zoneCap) zone = 'relegate';
     }
@@ -934,7 +934,21 @@ export async function persistLeagueSettlement(
     });
     const settlementId = randomUUID();
     const nowMs = Date.now();
-    for (const movement of settled.movements) {
+    // A delayed FINAL must not advertise a promotion/demotion which cannot
+    // be applied to already pinned next-week members (or award Rising Star).
+    const frozenNext = await client.query(
+      `SELECT 1 FROM league_season s
+        WHERE s.week_start = $1::date AND (
+          EXISTS (SELECT 1 FROM league_player_membership m WHERE m.season_id = s.season_id)
+          OR EXISTS (SELECT 1 FROM league_weekly_score_projection w WHERE w.season_id = s.season_id)
+        )`,
+      [addUtcDays(weekStart, 7)],
+    );
+    const movements = frozenNext.rows.length === 0 ? settled.movements
+      : settled.movements.map((movement) => ({
+          ...movement, toTierIndex: movement.fromTierIndex, kind: 'stay' as const,
+        }));
+    for (const movement of movements) {
       const zone =
         movement.kind === 'promote'
           ? 'promote'
@@ -1004,6 +1018,69 @@ export async function persistLeagueSettlement(
   // finalized season. Retry and already-final reconciliation are idempotent.
   await awardFinalizedLeagueBadges(pool, { seasonId });
   return outcome;
+}
+
+/**
+ * Calendar rollover is independent of trusted FINAL. After the existing grace
+ * hour, carry the last pinned tiers into a new empty season if settlement has
+ * not already created it. Never copy scores, finalize history or move tiers.
+ * The predecessor lock serializes this with persistLeagueSettlement.
+ */
+export async function ensureCurrentLeagueSeason(
+  pool: pg.Pool,
+  nowMs: number,
+): Promise<boolean> {
+  const currentMondayMs = utcWeekMondayMs(Math.floor(nowMs / 86400000) * 86400000);
+  if (nowMs < currentMondayMs + 60 * 60 * 1000) return false;
+  const currentWeek = new Date(currentMondayMs).toISOString().slice(0, 10);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const previous = await client.query(
+      `SELECT s.season_id, s.policy_id, p.open_main_leagues, p.subdivision_count,
+              p.nothingness_open, p.nothingness_quota
+         FROM league_season s
+         JOIN league_policy_version p ON p.policy_id = s.policy_id
+        WHERE s.week_start < $1::date
+        ORDER BY s.week_start DESC LIMIT 1
+        FOR UPDATE OF s`,
+      [currentWeek],
+    );
+    const existing = await client.query(
+      `SELECT 1 FROM league_season WHERE week_start = $1::date`,
+      [currentWeek],
+    );
+    if (existing.rows.length > 0 || previous.rows.length !== 1) {
+      await client.query('COMMIT');
+      return false;
+    }
+    const row = previous.rows[0]!;
+    const policy = policyFromRow(row);
+    const members = await client.query(
+      `SELECT player_id, tier_index, inactive_streak
+         FROM league_player_membership WHERE season_id = $1`,
+      [String(row.season_id)],
+    );
+    await persistNextSeasonMemberships(client, {
+      previousSeasonId: String(row.season_id),
+      previousWeekStart: addUtcDays(currentWeek, -7),
+      policyId: String(row.policy_id),
+      policy,
+      nextMemberships: members.rows.map((member) => ({
+        playerId: String(member.player_id),
+        tierIndex: Number(member.tier_index),
+        inactiveStreak: Number(member.inactive_streak),
+      })),
+      nowMs,
+    });
+    await client.query('COMMIT');
+    return true;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function persistNextSeasonMemberships(
