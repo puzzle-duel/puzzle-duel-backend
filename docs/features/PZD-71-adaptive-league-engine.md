@@ -20,6 +20,18 @@ PostgreSQL clock, keeps Monday 00:00 UTC close plus one-hour grace, drains the
 projection outbox whenever the league schema is ready, and retries delayed OPEN weeks
 after each week's own cutoff. League GET does not write or drain the outbox.
 
+PZD-79 calendar rollover: after Monday 01:00 UTC, the current season opens
+regardless of active player count or whether the preceding week can reach trusted
+FINAL. Normal timely settlement still computes movements. If it cannot settle,
+the lifecycle transaction creates the current season from the latest prior pinned
+policy and memberships (tiers and inactivity streak unchanged); it never copies
+weekly scores, deletes history, invents a FINAL, or applies untrusted movements.
+Verified scores are projected for their own UTC week. A later trusted FINAL still
+records historical results but cannot advertise promotions/demotions or award a
+movement-derived badge for already pinned next-week membership. Empty score rows
+have no provisional promotion/relegation zone. Rollover is idempotent and runs
+at process startup and on the periodic tick; no manual weekly reset is needed.
+
 League GET routes `/v1/tournament/league/standings`, `/today` and `/summit` are
 account-scoped, verified-only, bounded to 20 rows, and never replay gameplay or
 call F2-C global ranking. Score projection writes only after trusted F2-B proof.
