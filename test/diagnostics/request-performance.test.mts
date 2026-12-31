@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRequestPerformance, finishRequestPerformance, timeAsync, timeSync, withRequestPerformance } from '../../src/diagnostics/request-performance.mts';
+import { PERFORMANCE_STAGES, createRequestPerformance, finishRequestPerformance, timeAsync, timeSync, withRequestPerformance } from '../../src/diagnostics/request-performance.mts';
 
 test('PZD-66 timings isolate overlapping requests and preserve failures', async () => {
   const a = createRequestPerformance();
@@ -27,4 +27,25 @@ test('PZD-66 timings isolate overlapping requests and preserve failures', async 
   withRequestPerformance(a, () => timeSync('command', () => 1));
   assert.deepEqual(finishRequestPerformance(a), first);
   assert.equal(await timeAsync('command', async () => 42), 42);
+});
+
+test('PZD-79 advance timings are bounded, nested and preserve rejected outcomes', async () => {
+  const context = createRequestPerformance();
+  const stages = ["admission_pool_acquire","admission_weekly_lock_wait","admission_series_lock_wait","admission_lookup","admission_clock","admission_sequence","admission_insert","admission_commit","advance_authorization","advance_admission","advance_checkpoint_read","advance_transaction","fence_admission_row_lock","fence_state_row_lock","fence_snapshot_materialize","fence_outcome_write","fence_commit"] as const;
+  await withRequestPerformance(context, async () => {
+    await timeAsync('advance_admission', async () => {
+      for (const stage of stages) {
+        if (stage !== 'advance_admission') await timeAsync(stage, async () => 1);
+      }
+      await assert.rejects(timeAsync('admission_series_lock_wait', async () => { throw new Error('private'); }));
+    });
+  });
+  const result = finishRequestPerformance(context);
+  assert.deepEqual(Object.keys(result).sort(), [...stages].sort());
+  assert.equal(result.admission_series_lock_wait?.count, 2);
+  for (const stage of stages) {
+    assert.ok(PERFORMANCE_STAGES.includes(stage));
+    assert.ok(Number.isInteger(result[stage]?.durationMs));
+  }
+  assert.doesNotMatch(JSON.stringify(result), /private/);
 });

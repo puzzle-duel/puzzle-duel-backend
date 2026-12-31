@@ -597,11 +597,11 @@ export class PostgresTrustedUnitOfWork {
       await client.query('BEGIN');
       await timeAsync('series_lock_wait', () => lockSeriesForTransaction(client, args.seriesKey));
 
-      const admRes = await client.query(
+      const admRes = await timeAsync('fence_admission_row_lock', () => client.query(
         `SELECT outcome, result_json FROM command_admission_journal
          WHERE admission_id = $1 FOR UPDATE`,
         [args.admissionId],
-      );
+      ));
       if (!admRes.rowCount) {
         await client.query('ROLLBACK');
         return { decision: 'reject', reason: 'SERIES_TERMINAL' };
@@ -612,15 +612,15 @@ export class PostgresTrustedUnitOfWork {
             ? JSON.parse(admRes.rows[0].result_json)
             : admRes.rows[0].result_json,
         );
-        await client.query('COMMIT');
+        await timeAsync('fence_commit', () => client.query('COMMIT'));
         const fence = await this.#readFence(client, args.seriesKey);
         return { decision: 'apply', result, fence: fence!, duplicateReplay: true };
       }
 
-      const fenceRow = await client.query(
+      const fenceRow = await timeAsync('fence_state_row_lock', () => client.query(
         `SELECT * FROM series_fence_state WHERE series_key = $1 FOR UPDATE`,
         [args.seriesKey],
-      );
+      ));
       if (!fenceRow.rowCount) {
         await client.query('ROLLBACK');
         return { decision: 'reject', reason: 'SERIES_TERMINAL' };
@@ -648,8 +648,8 @@ export class PostgresTrustedUnitOfWork {
           awaitAdvance: current.status === 'AWAIT_ADVANCE',
           decision: 'apply',
         });
-        await this.#writeOutcome(client, args.admissionId, 'applied', result);
-        await client.query('COMMIT');
+        await timeAsync('fence_outcome_write', () => this.#writeOutcome(client, args.admissionId, 'applied', result));
+        await timeAsync('fence_commit', () => client.query('COMMIT'));
         return { decision: 'apply', result, fence: current, duplicateReplay: true };
       }
 
@@ -671,8 +671,8 @@ export class PostgresTrustedUnitOfWork {
           decision: 'reject',
           rejectReason: mutated.reason,
         });
-        await this.#writeOutcome(client, args.admissionId, 'rejected', result);
-        await client.query('COMMIT');
+        await timeAsync('fence_outcome_write', () => this.#writeOutcome(client, args.admissionId, 'rejected', result));
+        await timeAsync('fence_commit', () => client.query('COMMIT'));
         return {
           decision: 'reject',
           reason: mutated.reason,
@@ -709,7 +709,8 @@ export class PostgresTrustedUnitOfWork {
       );
 
       if (args.afterFence) {
-        await args.afterFence(client, next);
+        const materialize = args.afterFence;
+        await timeAsync('fence_snapshot_materialize', () => materialize(client, next));
       }
 
       const snapStore = new PostgresAuthoritativeSnapshotStore(client);
@@ -734,8 +735,8 @@ export class PostgresTrustedUnitOfWork {
         decision: 'apply',
         ...mutated.resultExtras,
       });
-      await this.#writeOutcome(client, args.admissionId, 'applied', result);
-      await client.query('COMMIT');
+      await timeAsync('fence_outcome_write', () => this.#writeOutcome(client, args.admissionId, 'applied', result));
+      await timeAsync('fence_commit', () => client.query('COMMIT'));
       return { decision: 'apply', result, fence: next };
     } catch (err) {
       try {
