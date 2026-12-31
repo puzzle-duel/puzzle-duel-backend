@@ -47,7 +47,7 @@ jobs:
       # PostgreSQL-backed F1/F2 suites run in the existing Stage E PostgreSQL CI.
       # Do not run them here without a provisioned PG18 service and URL.
       - name: Verify migration deployment safety gate (secret-free)
-        run: node --experimental-strip-types --test test/staging/staging-deploy-migration-gate.test.mts
+        run: node --experimental-strip-types --test test/staging/staging-deploy-migration-gate.test.mts test/staging/staging-deploy-v2-activation.test.mts test/tournament/uat/celestial-empty-week-recovery.test.mts
       - name: Verify deploy scripts
         run: |
           set -euo pipefail
@@ -60,7 +60,7 @@ jobs:
           grep -Fq '/v1/tournament/league/standings' ops/staging/deploy-remote.sh
 
   migration-readiness:
-    name: Verify committed staging migrations (read-only)
+    name: Verify committed staging migrations and private backup (DB read-only)
     needs: verify
     # A version push can verify, but can never apply a migration. A blocked
     # first attempt needs a new explicitly confirmed dispatch after apply.
@@ -95,7 +95,7 @@ jobs:
           chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
-      - name: Require live migration history checksum and SQL verification
+      - name: Require live migration history, SQL verification and on-host backup
         env:
           PZD_MIGRATION_HOST: ${{ secrets.PZD_MIGRATION_HOST }}
           PZD_MIGRATION_USER: ${{ secrets.PZD_MIGRATION_USER }}

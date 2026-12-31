@@ -22,7 +22,7 @@ import { rankedCelestialActivation } from "./src/tournament/ruleset/ranked-celes
 import { celestialWeekStart } from "./src/tournament/uat/celestial-week-preparation.mts";
 const activation=rankedCelestialActivation();
 const today=new Date().toISOString().slice(0,10);
-if (!activation.enabled || activation.fromUtcDate>today || process.env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED || !process.env.PZD_CELESTIAL_ROW_PLAN_KEY_FILE) process.exit(2);
+if (!activation.enabled || activation.fromUtcDate>today || (process.env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED !== undefined && process.env.PZD_STAGING_CELESTIAL_SCHEMA_BRIDGE_ENABLED !== "false") || !process.env.PZD_CELESTIAL_ROW_PLAN_KEY_FILE) process.exit(2);
 const monday=celestialWeekStart(today);
 console.log(new Date(Date.parse(monday+"T00:00:00Z")+7*86400000).toISOString().slice(0,10));
 ')

@@ -2,7 +2,7 @@
  * PZD-61 avatar bytes are decoded, stripped and re-encoded before quarantine.
  * Magic bytes are not sufficient. Output is unpublished JPEG only.
  */
-import sharp from 'sharp';
+import sharp, { type Metadata } from 'sharp';
 
 export class AvatarImageError extends Error {
   readonly code = 'AVATAR_INVALID';
@@ -43,7 +43,7 @@ export async function reencodeAvatar(bytes: Buffer): Promise<{ profile: Buffer; 
   if (head.startsWith('<svg') || head.startsWith('<?xml') || head.startsWith('<!doctype')) {
     throw new AvatarImageError('AVATAR_INVALID');
   }
-  let meta: sharp.Metadata;
+  let meta: Metadata;
   try {
     meta = await sharp(bytes, {
       failOn: 'error',
