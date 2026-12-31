@@ -98,6 +98,8 @@ test('PZD-79 inspector stage allowlist matches the server metadata contract exac
   const server = readFileSync('src/diagnostics/request-performance.mts', 'utf8');
   const list = server.match(/PERFORMANCE_STAGES = (\[[^\n]+\]) as const/);
   const inspector = script.match(/stages='([^']+)'\.split\(\)/);
-  assert.ok(list && inspector);
-  assert.deepEqual(inspector[1].split(' '), JSON.parse(list[1]));
+  const serverStages = list?.[1];
+  const inspectorStages = inspector?.[1];
+  assert.ok(serverStages && inspectorStages);
+  assert.deepEqual(inspectorStages.split(' '), JSON.parse(serverStages));
 });
