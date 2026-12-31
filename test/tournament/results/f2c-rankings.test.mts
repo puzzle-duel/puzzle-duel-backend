@@ -25,7 +25,8 @@ import {
 } from '../../../src/engine/core001v3/index.mts';
 import { TRUSTED_GAMEPLAY_DDL } from '../../../src/tournament/adjudication/postgres-stores.mts';
 import { PostgresTrustedUnitOfWork } from '../../../src/tournament/adjudication/postgres-uow.mts';
-import { ADMISSION_JOURNAL_DDL } from '../../../src/tournament/ingress/postgres-journal.mts';
+import { ControllableClock } from '../../../src/tournament/ingress/clock.mts';
+import { ADMISSION_JOURNAL_DDL, PostgresAdmissionJournal } from '../../../src/tournament/ingress/postgres-journal.mts';
 import {
   lockSeriesForTransaction,
   lockWeeklySettlement,
@@ -1173,4 +1174,61 @@ it('PZD-66 snapshot authorization flight shares only pending identical keys and 
   assert.equal(failure,follower);
   await assert.rejects(failure,/denied/);
   assert.equal(await flight.run('failure',async()=>5),5);
+});
+
+it('PZD-79 owned non-publishing moves progress while global settlement is locked; same-series and orphan barriers remain', async () => {
+  const seriesId = randomUUID();
+  const playerId = randomUUID();
+  const stamp = await dbNow();
+  await pool.query(
+    `INSERT INTO tournament_daily_claim
+       (series_id, player_id, original_utc_date, started_at_ms, manifest_digest, status)
+     VALUES ($1,$2,$3::date,$4,$5,'ACTIVE')`,
+    [seriesId, playerId, weekDates(currentWeek)[0]!, stamp, mixedManifest.digest],
+  );
+  const journal = new PostgresAdmissionJournal(pool, new ControllableClock(new Date(stamp)));
+  const command = { seriesKey: seriesId, playerId, commandType: 'move' as const,
+    idempotencyKey: 'pzd79-owned', payloadHash: 'pzd79-owned' };
+  const holder = await pool.connect();
+  try {
+    await holder.query('BEGIN');
+    await lockWeeklySettlement(holder);
+    // Use a bounded timeout on the test connection(s) so failure is not a hang.
+    const boundedPool = new pg.Pool({ connectionString: url, max: 2, options: '-c lock_timeout=750ms' });
+    try {
+      const boundedJournal = new PostgresAdmissionJournal(boundedPool, new ControllableClock(new Date(stamp)));
+      const admitted = await boundedJournal.admit(command);
+      assert.equal(admitted.ok, true);
+      if (!admitted.ok) throw new Error('owned admission blocked');
+      const duplicate = await boundedJournal.admit(command);
+      assert.ok(duplicate.ok && duplicate.command.admissionId === admitted.command.admissionId);
+      // No challenge is deliberately installed: adjudication rejects without
+      // publishing, and must be able to reach that decision under global contention.
+      const move = { offerIndex: 0 as const, tap: [0, 0] as [number, number],
+        expectedBoardRevision: 0, writerGeneration: 1 };
+      const uow = new PostgresTrustedUnitOfWork(boundedPool);
+      await assert.rejects(uow.adjudicateAcceptedMove({
+        seriesKey: seriesId, playerId, subgameOrdinal: 6,
+        admissionId: admitted.command.admissionId, admissionSeq: admitted.command.admissionSeq,
+        trustedReceivedAt: admitted.command.trustedReceivedAt, move,
+      }));
+      const result = await uow.adjudicateAcceptedMove({
+        seriesKey: seriesId, playerId, subgameOrdinal: 2,
+        admissionId: admitted.command.admissionId, admissionSeq: admitted.command.admissionSeq,
+        trustedReceivedAt: admitted.command.trustedReceivedAt, move,
+      });
+      assert.equal(result.decision, 'reject');
+      if (result.decision === 'reject') assert.equal(result.reason, 'CHALLENGE_NOT_FOUND');
+      assert.equal((await boundedJournal.admit({ ...command, seriesKey: randomUUID() })).ok, false);
+      assert.equal((await boundedJournal.admit({ ...command, playerId: randomUUID() })).ok, false);
+      await lockSeriesForTransaction(holder, seriesId);
+      assert.equal((await boundedJournal.admit({ ...command, idempotencyKey: 'pzd79-blocked' })).ok, false);
+    } finally {
+      await boundedPool.end();
+    }
+  } finally {
+    await holder.query('ROLLBACK');
+    holder.release();
+  }
+  assert.equal((await journal.admit({ ...command, idempotencyKey: 'pzd79-unblocked' })).ok, true);
 });

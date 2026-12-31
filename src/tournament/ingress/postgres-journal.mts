@@ -4,7 +4,7 @@ import { timeAsync } from '../../diagnostics/request-performance.mts';
 import type { ImmutableAdmissionResult } from '../adjudication/admission-result.mts';
 import type { IngressClock } from './clock.mts';
 import type { AdmissionJournal } from './journal.mts';
-import { lockSeriesForTransaction, lockWeeklySettlement, seriesAdvisoryKeys } from './series-fence.mts';
+import { hasOwnedDailyClaim, lockSeriesForTransaction, lockWeeklySettlement, seriesAdvisoryKeys } from './series-fence.mts';
 import type {
   AdmitCommandInput,
   AdmitResult,
@@ -79,8 +79,15 @@ export class PostgresAdmissionJournal implements AdmissionJournal {
       const active = await timeAsync('admission_pool_acquire', () => this.#pool.connect());
       client = active;
       await client.query('BEGIN');
-      await timeAsync('admission_weekly_lock_wait', () => lockWeeklySettlement(active));
+      const ownedMove = input.commandType === 'move' &&
+        await hasOwnedDailyClaim(active, input.seriesKey, input.playerId);
+      if (!ownedMove) {
+        await timeAsync('admission_weekly_lock_wait', () => lockWeeklySettlement(active));
+      }
       await timeAsync('admission_series_lock_wait', () => lockSeriesForTransaction(active, input.seriesKey));
+      if (ownedMove && !await hasOwnedDailyClaim(active, input.seriesKey, input.playerId)) {
+        throw new Error('CLAIM_IDENTITY_CHANGED');
+      }
 
       const existing = await timeAsync('admission_lookup', () => active.query(
         `SELECT * FROM command_admission_journal
