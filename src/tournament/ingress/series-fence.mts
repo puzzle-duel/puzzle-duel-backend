@@ -45,8 +45,8 @@ export async function lockSeriesForTransaction(
 }
 
 /**
- * First lock of claim insert, command admission, standalone publication,
- * H1 adjudication, and weekly FINAL.
+ * First lock of claim insert, unbound admission, standalone publication,
+ * H1 publication-capable adjudication, and weekly FINAL.
  * Take it before any series advisory lock.
  * Order is settlement, then series ids ascending, then fence, writer, claim.
  * The SQL period-closure trigger takes this same lock, so a direct insert
@@ -55,6 +55,35 @@ export async function lockSeriesForTransaction(
 export async function lockWeeklySettlement(client: pg.PoolClient): Promise<void> {
   const keys = seriesAdvisoryKeys('pzd:f2c:weekly-settlement');
   await client.query('SELECT pg_advisory_xact_lock($1, $2)', [keys[0], keys[1]]);
+}
+
+/**
+ * An already committed, owned claim belongs to exactly one immutable UTC
+ * week (F2-A identity trigger; runtime has no DELETE/TRUNCATE privilege).
+ * FINAL holds every claim's series lock before reading its admission barrier.
+ * Therefore non-publication work for that claim needs only the series lock,
+ * not the cross-week settlement lock. Unknown/orphan series still use the
+ * global lock, as do claim creation and publication-capable work.
+ *
+ * The first read is deliberately before any advisory lock. Recheck after
+ * taking the series lock; a lost identity fails closed rather than acquiring
+ * the global lock out of order. Legacy ingress-only schemas have no claim.
+ */
+export async function hasOwnedDailyClaim(
+  client: pg.PoolClient,
+  seriesKey: string,
+  playerId: string,
+): Promise<boolean> {
+  // PostgreSQL UUID text is canonical lowercase; aliases must not take
+  // a different advisory key for the same claim.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(seriesKey)) return false;
+  const present = await client.query("SELECT to_regclass('public.tournament_daily_claim') AS rel");
+  if (!present.rows[0]?.rel) return false;
+  const result = await client.query(
+    'SELECT 1 FROM public.tournament_daily_claim WHERE series_id = $1::uuid AND player_id = $2',
+    [seriesKey, playerId],
+  );
+  return result.rowCount === 1;
 }
 
 export interface SeriesFenceStore {

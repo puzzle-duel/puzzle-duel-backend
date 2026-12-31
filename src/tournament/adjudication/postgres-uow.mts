@@ -18,7 +18,7 @@ import { prepareRankedMove } from './ranked-move-core.mts';
 import { buildCelestialPresentation } from './celestial-presentation.mts';
 import { loadBoundCelestialEngine } from './celestial-plan-binding.mts';
 import { isCelestialRankedRules } from '../ruleset/ranked-ruleset.mts';
-import { lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
+import { hasOwnedDailyClaim, lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
 import type {
   F2BPublishInput,
   F2BPublishResult,
@@ -187,8 +187,19 @@ export class PostgresTrustedUnitOfWork {
       const publisherForMove = this.#sixGamePublisher;
       const candidate = input.subgameOrdinal === 6 && publisherForMove?.testOnlyAtomicCertificateCandidate === true;
       await client.query(candidate ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
-      await timeAsync('weekly_lock_wait', () => lockWeeklySettlement(client));
+      // Only ordinal six can publish. Preserve global -> series ordering
+      // for that path and for unbound/stale identities.
+      const ownedNonPublishingMove =
+        Number.isInteger(input.subgameOrdinal) && input.subgameOrdinal >= 1 &&
+        input.subgameOrdinal <= 5 &&
+        await hasOwnedDailyClaim(client, input.seriesKey, input.playerId);
+      if (!ownedNonPublishingMove) {
+        await timeAsync('weekly_lock_wait', () => lockWeeklySettlement(client));
+      }
       await timeAsync('series_lock_wait', () => lockSeriesForTransaction(client, input.seriesKey));
+      if (ownedNonPublishingMove && !await hasOwnedDailyClaim(client, input.seriesKey, input.playerId)) {
+        throw new Error('CLAIM_IDENTITY_CHANGED');
+      }
       await this.#fault('after_lock');
 
       // Load original admission under lock; verify still pending or return frozen result.
