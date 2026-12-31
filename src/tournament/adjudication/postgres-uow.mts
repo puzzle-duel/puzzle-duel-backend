@@ -203,13 +203,13 @@ export class PostgresTrustedUnitOfWork {
       await this.#fault('after_lock');
 
       // Load original admission under lock; verify still pending or return frozen result.
-      const admRes = await client.query(
+      const admRes = await timeAsync('move_admission_row', () => client.query(
         `SELECT admission_id, series_key, player_id, outcome, result_json,
                 trusted_received_at_ms, db_trusted_received_at_ms, admission_seq
          FROM command_admission_journal
          WHERE admission_id = $1 FOR UPDATE`,
         [input.admissionId],
-      );
+      ));
       if (!admRes.rowCount) {
         await client.query('ROLLBACK');
         return { decision: 'reject', reason: 'CHALLENGE_NOT_FOUND' };
@@ -256,11 +256,11 @@ export class PostgresTrustedUnitOfWork {
       const ledger = new PostgresAcceptedMoveLedger(client);
       const snapshots = new PostgresAuthoritativeSnapshotStore(client);
 
-      const challenge = await challenges.get(
+      const challenge = await timeAsync('move_challenge_read', () => challenges.get(
         input.seriesKey,
         input.playerId,
         input.subgameOrdinal,
-      );
+      ));
       if (!challenge) {
         return this.#rejectOnly(client, input, 'CHALLENGE_NOT_FOUND');
       }
@@ -271,10 +271,10 @@ export class PostgresTrustedUnitOfWork {
         return this.#rejectOnly(client, input, 'CHALLENGE_BINDING_MISMATCH');
       }
 
-      const fenceRow = await client.query(
+      const fenceRow = await timeAsync('move_fence_row', () => client.query(
         `SELECT * FROM series_fence_state WHERE series_key = $1 FOR UPDATE`,
         [input.seriesKey],
-      );
+      ));
       if (!fenceRow.rowCount) {
         return this.#rejectOnly(client, input, 'SERIES_TERMINAL');
       }
@@ -333,20 +333,20 @@ export class PostgresTrustedUnitOfWork {
         tap: { row: input.move.tap[0], column: input.move.tap[1] },
       };
 
-      const history = await ledger.list(
+      const history = await timeAsync('move_history_read', () => ledger.list(
         input.seriesKey,
         input.playerId,
         input.subgameOrdinal,
-      );
-      const snap = await snapshots.get(
+      ));
+      const snap = await timeAsync('move_snapshot_read', () => snapshots.get(
         input.seriesKey,
         input.playerId,
         input.subgameOrdinal,
-      );
+      ));
       // Resolve the shared plan only after authorization, writer/revision checks
       // and under the existing locked transaction. A failed load cannot consume rows.
       const celestialEngine = isCelestialRankedRules(challenge.rulesVersion)
-        ? await loadBoundCelestialEngine(client, challenge) : undefined;
+        ? await timeAsync('move_plan_load', () => loadBoundCelestialEngine(client, challenge)) : undefined;
       const prepared = timeSync('engine_replay', () => prepareRankedMove({
         challenge,
         history,
@@ -384,7 +384,7 @@ export class PostgresTrustedUnitOfWork {
       };
 
       await this.#fault('before_ledger');
-      await ledger.append({
+      await timeAsync('move_ledger_write', () => ledger.append({
         seriesKey: input.seriesKey,
         playerId: input.playerId,
         subgameOrdinal: input.subgameOrdinal,
@@ -401,7 +401,7 @@ export class PostgresTrustedUnitOfWork {
         trustedReceivedAt: input.trustedReceivedAt,
         terminalAfter: terminal,
         terminalReason,
-      });
+      }));
       await this.#fault('after_ledger');
 
       const snapshot: AuthoritativeGameSnapshot = {
@@ -423,11 +423,11 @@ export class PostgresTrustedUnitOfWork {
       };
 
       await this.#fault('before_snapshot');
-      await snapshots.put(snapshot);
+      await timeAsync('move_snapshot_write', () => snapshots.put(snapshot));
       await this.#fault('after_snapshot');
 
       await this.#fault('before_fence');
-      await client.query(
+      await timeAsync('move_fence_write', () => client.query(
         `UPDATE series_fence_state SET
            board_revision = $2,
            writer_generation = $3,
@@ -451,7 +451,7 @@ export class PostgresTrustedUnitOfWork {
           nextFence.lastAppliedAdmissionId,
           nextFence.thinkingExtensionConsumed,
         ],
-      );
+      ));
       await this.#fault('after_fence');
 
       let badgeCompletion: {
@@ -499,7 +499,7 @@ export class PostgresTrustedUnitOfWork {
       }
 
       const result = freezeAdmissionResult({
-        ...(celestialEngine ? { celestialPresentation: buildCelestialPresentation(celestialEngine, engineMove, prepared) } : {}),
+        ...(celestialEngine ? { celestialPresentation: timeSync('move_presentation', () => buildCelestialPresentation(celestialEngine, engineMove, prepared)) } : {}),
         admissionId: input.admissionId,
         playerId: input.playerId,
         seriesKey: input.seriesKey,
@@ -516,13 +516,13 @@ export class PostgresTrustedUnitOfWork {
       });
 
       await this.#fault('before_outcome');
-      await this.#writeOutcome(client, input.admissionId, 'applied', result);
+      await timeAsync('move_outcome_write', () => this.#writeOutcome(client, input.admissionId, 'applied', result));
       await this.#fault('after_outcome');
       if (candidate && badgeCompletion && certificateFinalizers.length !== 1) throw new Error('CERTIFICATE_FINALIZER_REQUIRED');
       for (const finalize of certificateFinalizers) await finalize();
 
       await this.#fault('before_commit');
-      await client.query('COMMIT');
+      await timeAsync('move_commit', () => client.query('COMMIT'));
       // The durable outcome (including any XP outbox) is committed. Do not
       // reserve a pool slot while post-commit work acquires its own clients.
       release();
