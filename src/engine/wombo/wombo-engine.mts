@@ -39,6 +39,8 @@ export const WOMBO_SHARED_GENERATOR_ID = 'gen-001.wombo.v3' as const;
 export const WOMBO_FINAL_RULESET_ID = 'core-001.wombo.v4' as const;
 export const WOMBO_FINAL_RULESET_VERSION = 4 as const;
 export const WOMBO_FINAL_GENERATOR_ID = 'gen-001.wombo.v4' as const;
+export const WOMBO_EXTENDED_RULESET_ID = 'core-001.wombo.v5' as const;
+export const WOMBO_EXTENDED_RULESET_VERSION = 5 as const;
 export const WOMBO_OFFER_SEED_SALT = 0x9e3779b9;
 export const WOMBO_CANDIDATE_INITIAL_MOVES = 18;
 export const WOMBO_FUTURE_PIECE_COUNT = 96;
@@ -165,8 +167,8 @@ export type WomboWave = Readonly<{
 }>;
 
 export type WomboState = Readonly<{
-  rulesetId: typeof WOMBO_RULESET_ID | typeof WOMBO_SHARED_RULESET_ID | typeof WOMBO_FINAL_RULESET_ID;
-  rulesetVersion: typeof WOMBO_RULESET_VERSION | typeof WOMBO_SHARED_RULESET_VERSION | typeof WOMBO_FINAL_RULESET_VERSION;
+  rulesetId: typeof WOMBO_RULESET_ID | typeof WOMBO_SHARED_RULESET_ID | typeof WOMBO_FINAL_RULESET_ID | typeof WOMBO_EXTENDED_RULESET_ID;
+  rulesetVersion: typeof WOMBO_RULESET_VERSION | typeof WOMBO_SHARED_RULESET_VERSION | typeof WOMBO_FINAL_RULESET_VERSION | typeof WOMBO_EXTENDED_RULESET_VERSION;
   generatorId: typeof WOMBO_GENERATOR_ID | typeof WOMBO_SHARED_GENERATOR_ID | typeof WOMBO_FINAL_GENERATOR_ID;
   profileId: string;
   seed: number;
@@ -226,11 +228,11 @@ export function womboGroupScore(groupSize: number, waveIndex: number): number {
   return product / 10000;
 }
 
-export function bonusMovesForWaves(waveCount: number): number {
+export function bonusMovesForWaves(waveCount: number, extendedBonus = false): number {
   if (waveCount < 4) return 0;
   if (waveCount === 4) return 1;
   if (waveCount === 5) return 2;
-  return 3;
+  return extendedBonus ? waveCount - 3 : 3;
 }
 
 export function comboLevel(waveCount: number): string {
@@ -328,8 +330,10 @@ function scanSharedWombo(cells: readonly (readonly (Piece | null)[])[], matcher:
 }
 
 function finalIdentity(state: WomboState): boolean {
-  return state.rulesetId === WOMBO_FINAL_RULESET_ID &&
-    state.rulesetVersion === WOMBO_FINAL_RULESET_VERSION &&
+  return ((state.rulesetId === WOMBO_FINAL_RULESET_ID &&
+    state.rulesetVersion === WOMBO_FINAL_RULESET_VERSION) ||
+    (state.rulesetId === WOMBO_EXTENDED_RULESET_ID &&
+    state.rulesetVersion === WOMBO_EXTENDED_RULESET_VERSION)) &&
     state.generatorId === WOMBO_FINAL_GENERATOR_ID;
 }
 
@@ -1321,8 +1325,11 @@ export function startSharedWomboCelestial(seed: number, profile: WomboProfile): 
 }
 
 /** Same FIFO transport and group bonuses, final geometry epoch. */
-export function startFinalWomboCelestial(seed: number): SharedWomboCelestialState {
-  const board = generateFinalWomboChallenge(seed);
+export function startFinalWomboCelestial(seed: number, extendedBonus = false): SharedWomboCelestialState {
+  const generated = generateFinalWomboChallenge(seed);
+  const board = extendedBonus ? freezeState({ ...generated,
+    rulesetId: WOMBO_EXTENDED_RULESET_ID, rulesetVersion: WOMBO_EXTENDED_RULESET_VERSION,
+  }) : generated;
   if (!hasLegal(board) || scanFinalWomboGroups(board.cells).groups.length > 0) throw new Error('invalid_final_wombo_start');
   return freezeSharedEnvelope(board, Array.from({ length: CELESTIAL_QUEUE_DEPTH }, (_, i) => sharedWomboRow(seed, i)), CELESTIAL_QUEUE_DEPTH);
 }
@@ -1386,7 +1393,7 @@ export function applySharedWomboCelestialMove(state: SharedWomboCelestialState, 
       cells = seam.state.cells;
     }
     if ((finalIdentity(before) ? scanFinalWomboGroups : scanSharedWomboGroups)(cells).groups.length > 0) return fail('invalidFinalState');
-    const bonus = bonusMovesForWaves(waves.length);
+    const bonus = bonusMovesForWaves(waves.length, before.rulesetId === WOMBO_EXTENDED_RULESET_ID);
     const moveLimit = add(before.moveLimit, bonus);
     const probe = freezeState({ ...after, cells, blocked, moveLimit, status: 'in_progress',
       score: add(before.score, scoreDelta), bonusMovesGranted: add(before.bonusMovesGranted, bonus),
@@ -1418,8 +1425,8 @@ export function replaySharedWomboCelestial(seed: number, moves: readonly Move[],
 }
 
 /** Pure final v4 replay. Legacy v3 proofs retain their original generator. */
-export function replayFinalWomboCelestial(seed: number, moves: readonly Move[]) {
-  let state = startFinalWomboCelestial(seed);
+export function replayFinalWomboCelestial(seed: number, moves: readonly Move[], extendedBonus = false) {
+  let state = startFinalWomboCelestial(seed, extendedBonus);
   for (const move of moves) {
     if (state.board.status === 'ended') return { ok: false as const, reason: 'game_ended', state };
     const out = applySharedWomboCelestialMove(state, move);

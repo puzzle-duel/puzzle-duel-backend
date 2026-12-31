@@ -14,6 +14,7 @@ const gate = 'ops/staging/migrations/verify-deploy-readiness.sh';
 const manifest = 'ops/staging/migrations/required-for-deploy.txt';
 const prerequisite = '0019_wombo_completion';
 const migration = '0020_wombo_final_replay_fence';
+const extended = '0021_wombo_extended_replay_fence';
 const sql = `migrations/staging/${migration}.sql`;
 const verify = `migrations/staging/${migration}.verify.sql`;
 const canonical = readFileSync('.github/workflows/staging-cd.yml', 'utf8');
@@ -44,7 +45,7 @@ test('staging deployment depends on successful fresh live migration verification
 });
 
 test('required migration is additive, staging-only and verifies valid unique index in a read-only transaction', () => {
-  assert.deepEqual(readFileSync(manifest, 'utf8').split('\n').slice(0, 2), [prerequisite, migration]);
+  assert.deepEqual(readFileSync(manifest, 'utf8').trim().split('\n'), [prerequisite, migration, extended]);
   const prerequisiteTwin = readFileSync(`migrations/staging/${prerequisite}.verify.sql`, 'utf8');
   assert.match(prerequisiteTwin, /^BEGIN READ ONLY;/);
   assert.match(prerequisiteTwin, /i\.indisunique AND i\.indisvalid AND i\.indisready/);
@@ -55,12 +56,20 @@ test('required migration is additive, staging-only and verifies valid unique ind
   assert.match(twin, /current_database\(\) <> 'pzd_staging'/);
   assert.match(twin, /i\.indisunique AND i\.indisvalid AND i\.indisready/);
   assert.match(twin, /SELECT 'PASS';\s*ROLLBACK;\s*$/);
+  const extendedSql = readFileSync(`migrations/staging/${extended}.sql`, 'utf8');
+  assert.match(extendedSql, /CREATE UNIQUE INDEX IF NOT EXISTS/);
+  assert.match(extendedSql, /core-001\.wombo\.v5/);
+  const extendedTwin = readFileSync(`migrations/staging/${extended}.verify.sql`, 'utf8');
+  assert.match(extendedTwin, /^BEGIN READ ONLY;/);
+  assert.match(extendedTwin, /i\.indisunique AND i\.indisvalid AND i\.indisready/);
+  assert.match(extendedTwin, /SELECT 'PASS';\s*ROLLBACK;\s*$/);
 });
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'pzd-deploy-gate-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const file of [gate, manifest, sql, verify,
+    `migrations/staging/${extended}.sql`, `migrations/staging/${extended}.verify.sql`,
     `migrations/staging/${prerequisite}.sql`, `migrations/staging/${prerequisite}.verify.sql`,
     'ops/staging/migrations/run.sh', 'ops/staging/migrations/validate-sql.py']) {
     const dest = join(dir, file);
@@ -80,6 +89,7 @@ function fixture(t: TestContext) {
     '    case "$*" in',
     '      *0019_wombo_completion*) id=0019_wombo_completion;;',
     '      *0020_wombo_final_replay_fence*) id=0020_wombo_final_replay_fence;;',
+    '      *0021_wombo_extended_replay_fence*) id=0021_wombo_extended_replay_fence;;',
     '      *) exit 2;;',
     '    esac',
     '    if [[ "${PZD_TEST_OVERRIDE_ID:-}" == "$id" ]]; then',
@@ -140,7 +150,10 @@ test('readiness verifies exact reviewed checksum with pinned SSH, never applies 
   const first = trace.indexOf(`'verify' '${prerequisite}' '${firstChecksum}' '12345-10019'`);
   const second = trace.indexOf(`'verify' '${migration}' '${checksum}' '12345-10020'`);
   assert.ok(first >= 0 && second > first);
-  assert.ok(trace.indexOf("'backup' '" + migration + "'") > second);
+  const extendedChecksum = createHash('sha256').update(readFileSync(`migrations/staging/${extended}.sql`)).digest('hex');
+  const third = trace.indexOf(`'verify' '${extended}' '${extendedChecksum}' '12345-10021'`);
+  assert.ok(third > second);
+  assert.ok(trace.indexOf("'backup' '" + extended + "'") > third);
   assert.match(result.stdout, /Staging pre-deploy backup: PASS/);
   assert.match(trace, /StrictHostKeyChecking=yes/);
   assert.doesNotMatch(trace, /'apply'|'plan'|systemctl|pg_dump|deploy-remote\.sh/);
@@ -159,7 +172,7 @@ test('missing history, checksum drift, invalid index, transport failure and fals
     [`Migration ${migration}: ALREADY APPLIED (checksum matches)`, '0'],
     ['Post-migration verification: PASS', '0'],
   ]) {
-    for (const id of [prerequisite, migration]) {
+    for (const id of [prerequisite, migration, extended]) {
       const result = f.run({ PZD_TEST_OVERRIDE_ID: id, PZD_TEST_REMOTE_OUTPUT: output!, PZD_TEST_REMOTE_STATUS: status! });
       assert.notEqual(result.status, 0, output);
       assert.doesNotMatch(result.stdout, /Staging deployment migration readiness: PASS/);
