@@ -47,9 +47,9 @@ export async function loadCommittedMoveBoard(
             AND l.admission_id=s.produced_by_admission_id
        JOIN trusted_challenge_binding b ON b.series_key=s.series_key
             AND b.player_id=s.player_id AND b.subgame_ordinal=s.subgame_ordinal
-       WHERE c.series_id=$1::uuid AND c.player_id=$2::uuid AND c.status='ACTIVE'
+       WHERE c.series_id=$1::uuid AND c.player_id=$2::text AND c.status='ACTIVE'
          AND f.status='ACTIVE' AND NOT f.results_published
-         AND w.player_id=c.player_id AND w.session_id=$8::uuid
+         AND w.player_id=$2::uuid AND w.session_id=$8::uuid
          AND f.last_applied_admission_id=$4::uuid
          AND s.produced_by_admission_id=$4::uuid
          AND f.board_revision=$5 AND s.board_revision=$5
