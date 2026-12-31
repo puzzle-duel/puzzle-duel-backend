@@ -717,6 +717,16 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             receipts=await Promise.all(players.map((p,i)=>command(p,bodies[i])));
           }
           const result=receipts[0]!;
+          if (ordinal < 6 && !result.terminal) {
+            const fastProfiles = env.profiles.filter(p => p.kind === 'command').slice(-2);
+            assert.equal(fastProfiles.length, 2);
+            for (const profile of fastProfiles) {
+              assert.equal(profile.stages.board_projection_receipt?.count, 1);
+              assert.equal(profile.stages.board_projection_fallback, undefined,
+                'fresh committed Celestial move must not reread the full board');
+              assert.equal(profile.stages.move_commit?.count, 1);
+            }
+          }
           assert.equal(result.stateHash,receipts[1]!.stateHash);
           assert.deepEqual(result.admissionResult.celestialPresentation,receipts[1]!.admissionResult.celestialPresentation);
           assert.equal(result.scoreDelta,best.result.scoreDelta);
