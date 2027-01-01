@@ -25,6 +25,7 @@ import { loadCelestialPublicBoard } from '../adjudication/celestial-public-board
 import { isCelestialRankedRules } from '../ruleset/ranked-ruleset.mts';
 import { stagingCelestialWireEnabled } from '../ruleset/ranked-celestial-flag.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
+import { readOwnedVerificationStatusCandidate } from '../verification/verification-status.mts';
 import type { PostgresSeriesWriterStore } from './series-writer-binding.mts';
 import { SessionAuthorizationGateway, type WriterDenialCategory } from './session-authorization-gateway.mts';
 import type { TrustedGameplayService } from '../adjudication/trusted-gameplay.mts';
@@ -608,6 +609,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           const overview = await timeAsync('calendar_overview', () => loadWeeklyTournamentOverview(deps.pool, {
             playerId: account.playerId,
             accountScoped: verified,
+            testOnlyDeferredVerificationCandidate:!!deps.testOnlyCertificateAuthorityCandidate,
           }));
           send(res, 200, {
             weekStartUtc: overview.weekStartUtc,
@@ -897,7 +899,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           loadOwnedClaim: (playerId, key) =>
             deps.claims.getClaimForPlayer(playerId, key),
           resolveActiveOrdinal: (key, playerId) =>
-            resolveActiveSubgameOrdinal(deps.pool, key, playerId),
+            resolveActiveSubgameOrdinal(deps.pool, key, playerId, !!deps.testOnlyCertificateAuthorityCandidate),
         });
         const gameplay = deps.gameplayForSession(gateway);
         const writerHint =
@@ -1065,7 +1067,7 @@ async function loadOwnedBoard(
   }
   let ordinal: number;
   try {
-    ordinal = await resolveActiveSubgameOrdinal(deps.pool, seriesId, playerId);
+    ordinal = await resolveActiveSubgameOrdinal(deps.pool, seriesId, playerId, !!deps.testOnlyCertificateAuthorityCandidate);
   } catch (error) {
     if (error instanceof OrdinalIntegrityError) {
       return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
@@ -1106,8 +1108,12 @@ async function loadOwnedBoard(
       return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
     }
   }
+  const verificationState=deps.testOnlyCertificateAuthorityCandidate && ordinal===6 &&
+    fence.status==='AWAIT_ADVANCE' && !fence.resultsPublished
+    ? await readOwnedVerificationStatusCandidate(deps.pool,seriesId,playerId):null;
   return { status: 200, body: {
     seriesId,
+    ...(verificationState?{verificationState}:{}),
     ordinal,
     ordinalLabel: ORDINAL_LABEL[ordinal] ?? String(ordinal),
     status: claim.status,
@@ -1326,6 +1332,15 @@ async function sendOwnedResults(
     return;
   }
   const provenanceKey = deps.provenanceKey;
+  if(deps.testOnlyCertificateAuthorityCandidate && claim.status!=='COMPLETED'){
+    const verificationState=await readOwnedVerificationStatusCandidate(deps.pool,seriesId,playerId);
+    if(verificationState){
+      // HTTP 202 is durable admission, not a verified result. Delayed and
+      // rejected states deliberately remain non-successful.
+      send(res,verificationState==='pending'?202:409,{seriesId,verificationState});
+      return;
+    }
+  }
   const certified = deps.testOnlyCertificateAuthorityCandidate
     ? await timeAsync('results_authorization', () => deps.testOnlyCertificateAuthorityCandidate!.readOne(deps.pool,seriesId))
     : null;

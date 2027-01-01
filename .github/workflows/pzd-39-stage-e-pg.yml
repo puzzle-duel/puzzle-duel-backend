@@ -38,24 +38,26 @@ jobs:
           --health-retries 20
     env:
       PZD_INGRESS_DATABASE_URL: postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress
-      PZD66_EXTENDED_LOAD: '1'
+      PZD79_ASYNC_LOAD: '1'
+      PZD79_ASYNC_DOCKER_WORKER: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26'
       - run: npm ci
-      - name: Extended real replay and sustained ranking benchmark
+      - name: Extended real HTTP/verification worker and certified ranking benchmark
         shell: bash
         run: |
           set -euo pipefail
-          node --experimental-strip-types --test --test-name-pattern='two authenticated players complete all six shared boards' test/tournament/auth/tournament-http-e2e.test.mts | tee /tmp/pzd66-load.log
+          node --experimental-strip-types --test --test-name-pattern='committed H1 stays pending, deferred replay and certificate publish atomically' test/tournament/auth/tournament-http-e2e.test.mts | tee /tmp/pzd66-load.log
           python3 - <<'PY'
           import json
-          rows = [json.loads(line.split('PZD66_SUSTAINED_LOAD ',1)[1]) for line in open('/tmp/pzd66-load.log') if 'PZD66_SUSTAINED_LOAD ' in line]
+          rows = [json.loads(line.split('PZD79_ASYNC_LOAD ',1)[1]) for line in open('/tmp/pzd66-load.log') if 'PZD79_ASYNC_LOAD ' in line]
           assert len(rows) == 4
           assert {(r['players'],r['board']) for r in rows} == {(n,b) for n in (25,100) for b in ('daily','weekly')}
           assert all(r['errors']==0 and r['parity']=='exact' and r['elapsedMs']>=30000 and r['requests']>=r['concurrency'] for r in rows)
+          assert all(r['readReplays']==0 and r['jobs']==r['proofs']>0 and 0<r['workerQuotaCores']<=0.25 and r['workerCpuMs']>0 and r['workerElapsedMs']>0 and r['xpAwards']==r['leagueProjections']==r['loyaltyAwards']==r['players'] for r in rows)
           PY
   pzd66-scale-load:
     name: pzd66-scale-load
@@ -77,7 +79,8 @@ jobs:
           --health-retries 20
     env:
       PZD_INGRESS_DATABASE_URL: postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress
-      PZD66_EXTENDED_LOAD: '1'
+      PZD79_ASYNC_LOAD: '1'
+      PZD79_ASYNC_DOCKER_WORKER: '1'
       PZD66_SCALE_LOAD: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -85,17 +88,18 @@ jobs:
         with:
           node-version: '26'
       - run: npm ci
-      - name: Large real replay and sustained ranking benchmark
+      - name: Scale real HTTP/verification worker and certified ranking benchmark
         shell: bash
         run: |
           set -euo pipefail
-          node --experimental-strip-types --test --test-name-pattern='two authenticated players complete all six shared boards' test/tournament/auth/tournament-http-e2e.test.mts | tee /tmp/pzd66-load.log
+          node --experimental-strip-types --test --test-name-pattern='committed H1 stays pending, deferred replay and certificate publish atomically' test/tournament/auth/tournament-http-e2e.test.mts | tee /tmp/pzd66-load.log
           python3 - <<'PY'
           import json
-          rows = [json.loads(line.split('PZD66_SUSTAINED_LOAD ',1)[1]) for line in open('/tmp/pzd66-load.log') if 'PZD66_SUSTAINED_LOAD ' in line]
+          rows = [json.loads(line.split('PZD79_ASYNC_LOAD ',1)[1]) for line in open('/tmp/pzd66-load.log') if 'PZD79_ASYNC_LOAD ' in line]
           assert len(rows) == 4
           assert {(r['players'],r['board']) for r in rows} == {(n,b) for n in (500,1000) for b in ('daily','weekly')}
           assert all(r['errors']==0 and r['parity']=='exact' and r['elapsedMs']>=30000 and r['requests']>=r['concurrency'] for r in rows)
+          assert all(r['readReplays']==0 and r['jobs']==r['proofs']>0 and 0<r['workerQuotaCores']<=0.25 and r['workerCpuMs']>0 and r['workerElapsedMs']>0 and r['xpAwards']==r['leagueProjections']==r['loyaltyAwards']==r['players'] for r in rows)
           PY
   stage-e-pg:
     name: stage-e-pg
@@ -117,6 +121,7 @@ jobs:
           --health-retries 20
     env:
       PZD_INGRESS_DATABASE_URL: postgresql://pzd:pzd@127.0.0.1:55432/pzd_ingress
+      PZD79_ASYNC_DOCKER_WORKER: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -140,6 +145,22 @@ jobs:
           "
       - name: TypeScript typecheck
         run: npm run typecheck
+      - name: PZD-79 durable verification queue and certificate units + PostgreSQL (mandatory)
+        shell: bash
+        env:
+          PZD_TEST_DATABASE_URL: postgresql://pzd:pzd@127.0.0.1:55432/pzd_async_verification_test
+        run: |
+          set -euo pipefail
+          node --input-type=module -e "import pg from 'pg'; const pool=new pg.Pool({connectionString:process.env.PZD_INGRESS_DATABASE_URL}); try { await pool.query('CREATE DATABASE pzd_async_verification_test'); } finally { await pool.end(); }"
+          npm run test:verification | tee /tmp/pzd79-verification.log
+          python3 - <<'PY'
+          import pathlib,re
+          log=pathlib.Path('/tmp/pzd79-verification.log').read_text()
+          for field in ('pass','fail','skipped','cancelled'):
+              match=re.search(r'(?m)^[#ℹ]\s*'+field+r'\s+(\d+)\s*$',log)
+              assert match, field
+              assert (int(match.group(1))>0 if field=='pass' else int(match.group(1))==0),field
+          PY
       - name: Phase A ingress memory + PostgreSQL
         shell: bash
         run: |

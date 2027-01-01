@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createRequestPerformance, withRequestPerformance, finishRequestPerformance } from '../../../src/diagnostics/request-performance.mts';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -41,7 +43,6 @@ import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/pla
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
 import { enqueueCommittedVerificationCandidate } from '../../../src/tournament/verification/committed-evidence.mts';
 import { claimVerification } from '../../../src/tournament/verification/verification-queue.mts';
-import { createCommittedWorkerPortCandidate } from '../../../src/tournament/verification/committed-worker-candidate.mts';
 import { drainCertifiedBadgeProjectionCandidate } from '../../../src/tournament/verification/certified-badge-recovery-candidate.mts';
 import { assertEvidenceQueryParityCandidate, explainVerifiedEvidenceCandidate, issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate, persistRotatedCertificateCandidate, readRotatedCertificateBatchCandidate, CertifiedResultAuthorityCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
 import { CertificateKeyPolicy, type CertificateKeyConfig } from '../../../src/tournament/results/certificate-key-policy.mts';
@@ -253,7 +254,7 @@ async function boot(celestial = false, finalEpoch = false, testOnlyCertificateAu
         postgresUow: uow,
         deviceHandoffUow: handoffUow,
         resolveActiveOrdinal: (seriesKey, playerId) =>
-          resolveActiveSubgameOrdinal(pool, seriesKey, playerId),
+          resolveActiveSubgameOrdinal(pool, seriesKey, playerId, !!testOnlyCertificateAuthorityCandidate),
       }),
   });
 
@@ -270,7 +271,10 @@ async function boot(celestial = false, finalEpoch = false, testOnlyCertificateAu
     const start = performance.now();
     res.once('finish', () => {
       const stages = finishRequestPerformance(context);
-      if (res.statusCode === 200) profiles.push({ kind, elapsedMs: performance.now() - start, stages });
+      if (res.statusCode === 200) {
+        profiles.push({kind,elapsedMs:performance.now()-start,stages});
+        if(process.env.PZD79_ASYNC_LOAD==='1' && profiles.length>6000) profiles.splice(0,1000);
+      }
     });
     void withRequestPerformance(context, () => handler(req, res));
   });
@@ -281,6 +285,7 @@ async function boot(celestial = false, finalEpoch = false, testOnlyCertificateAu
   return {
     pool,
     base,
+    disposableDbUrl: dbName ? connection.toString() : undefined,
     bearer,
     today,
     profiles,
@@ -416,7 +421,8 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
     const certificateAuthority=scenario==='deferred'
       ?new CertifiedResultAuthorityCandidate('test-only-celestial-http-publication-key',atomicRotation,atomicRotation[0].id)
       :undefined;
-    const env = await boot(true,false,certificateAuthority);
+    const scenarioRules=scenario==='deferred'?FINAL_CELESTIAL_RANKED_RULES:CELESTIAL_RANKED_RULES;
+    const env = await boot(true,scenario==='deferred',certificateAuthority);
     const previousProgressionFlag=process.env.PZD_PLAYER_PROGRESSION_ENABLED;
     try {
       if(scenario==='forced'||scenario==='deferred'){
@@ -461,7 +467,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         return {
           playerId: session.playerId,
           headers: { authorization, 'x-pzd-session-secret': session.sessionSecret,
-            'content-type': 'application/json', 'x-pzd-ranked-rules': CELESTIAL_RANKED_RULES },
+            'content-type': 'application/json', 'x-pzd-ranked-rules': scenarioRules },
         };
       }
       const a = await open('celestial-http-a');
@@ -491,7 +497,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.equal(other.status,404);
       assert.equal((await fetch(path(players[0]!,'/board'),{headers:legacyHeaders})).status,426);
       type WireBoard = {ordinal:number;boardRevision:number;writerGeneration:number;stateHash:string;
-        resultsPublished:boolean;awaitAdvance:boolean;seriesScore:number;state:{cursor:number;preview:unknown[];board:{turnsUsed:number;score:number;status:string;boardSize:number;moveLimit:number}}};
+        resultsPublished:boolean;awaitAdvance:boolean;verificationState?:'pending'|'delayed'|'rejected';seriesScore:number;state:{cursor:number;preview:unknown[];board:{turnsUsed:number;score:number;status:string;boardSize:number;moveLimit:number}}};
       type WireMove = {decision:string;stateHash:string;scoreDelta:number;duplicateReplay:boolean;terminal:boolean;awaitAdvance:boolean;authoritativeBoard?:WireBoard;
         admissionResult:{celestialPresentation:{snapshot:WireBoard['state'];comboCount:number;events:unknown[]}}};
       function assertPublic(value:unknown) {
@@ -522,6 +528,28 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.deepEqual(initialCheckpoint, { count: 0, last: null });
       const scores:number[]=[];
       const loadMoves: {ordinal:number;move:{offerIndex:0|1|2;tap:{row:number;column:number}}}[]=[];
+      const runIsolatedWorker=async(expected:number)=>{
+        assert.ok(env.disposableDbUrl);
+        const docker=process.env.PZD79_ASYNC_DOCKER_WORKER==='1';
+        const result=await promisify(execFile)(docker?'docker':process.execPath,docker?[
+          'run','--rm','--network','host','--cpus','0.25','--memory','512m',
+          '--cap-drop','ALL','--security-opt','no-new-privileges','--read-only',
+          '-v',process.cwd()+':/workspace:ro','-w','/workspace',
+          '-e','PZD_ASYNC_TEST_DB_URL','-e','PZD_ASYNC_REQUIRE_CPU_QUOTA=1',
+          'node:26-bookworm','node','--experimental-strip-types',
+          'test/tournament/verification/isolated-worker-harness.mts',
+        ]:['--experimental-strip-types',join(__dirname,'../verification/isolated-worker-harness.mts')],
+        {env:{...process.env,PZD_ASYNC_TEST_DB_URL:env.disposableDbUrl},
+          timeout:120*60_000,maxBuffer:64*1024});
+        const lines=result.stdout.split('\n').filter(line=>line.startsWith('PZD79_WORKER_SUMMARY '));
+        assert.equal(lines.length,1);
+        const metrics=JSON.parse(lines[0]!.slice('PZD79_WORKER_SUMMARY '.length)) as {
+          jobs:number;proofs:number;errors:number;cpuMs:number;elapsedMs:number;maxJobMs:number;quotaCores:number|null;};
+        assert.equal(metrics.jobs,expected);assert.equal(metrics.proofs,expected);assert.equal(metrics.errors,0);
+        assert.ok(metrics.cpuMs>=0&&metrics.elapsedMs>0&&metrics.maxJobMs>0);
+        if(docker)assert.ok(metrics.quotaCores!==null&&metrics.quotaCores<=0.25);
+        return metrics;
+      };
       let acceptedMoves=0;
       let totalRows=0;
       for(let ordinal=1;ordinal<=6;ordinal++){
@@ -554,7 +582,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           }
           assert.ok(chosen && best && best.result.kind==='applied','at least one safe move');
           const move=chosen;
-          if(scenario==='historical') loadMoves.push({ordinal,move});
+          if(scenario==='historical'||scenario==='deferred') loadMoves.push({ordinal,move});
           const before=boards;
           const bodies=boards.map(view=>({commandType:'move',
             idempotencyKey:'celestial-'+ordinal+'-'+state.board.turnsUsed,
@@ -562,10 +590,28 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}}));
           let receipts: WireMove[];
           if (ordinal===6 && best.state.board.status==='ended' && scenario==='deferred') {
-            // Test-only narrow bridge: H1 is still server-adjudicated, but no
-            // publication/replay is performed on its HTTP request.
+            // Test-only H1 atomically stores the receipt + queue job.
+            // No full publication proof or rewards on its HTTP request.
             env.uow.setSixGamePublisher(null);
+            env.uow.setTestOnlyDeferredVerificationCandidate(true);
+            env.uow.setFaultHooks({inject:point=>{
+              if(point==='before_commit')throw new Error('deferred ingress commit fault');
+            }});
+            try{
+              const failed=await fetch(path(players[0]!,'/commands'),{method:'POST',headers:players[0]!.headers,body:JSON.stringify(bodies[0])});
+              assert.equal(failed.status,503,await failed.clone().text());
+              await failed.text();
+            }finally{env.uow.clearFaultHooks();}
+            const rolledBack=await env.pool.query(`
+              SELECT j.outcome,j.result_json,
+                (SELECT count(*)::int FROM tournament_verification_job) AS jobs
+              FROM command_admission_journal j WHERE j.series_key=$1 AND j.idempotency_key=$2
+            `,[players[0]!.seriesId,bodies[0]!.idempotencyKey]);
+            assert.deepEqual(rolledBack.rows,[{outcome:'pending',result_json:null,jobs:0}]);
             receipts=await Promise.all(players.map((p,i)=>command(p,bodies[i])));
+            const duplicate=await command(players[0]!,bodies[0]);
+            assert.equal(duplicate.duplicateReplay,true);
+            assert.deepEqual(duplicate.admissionResult,receipts[0]!.admissionResult);
             for(const receipt of receipts){
               assert.equal(receipt.terminal,true);
               assert.equal(receipt.awaitAdvance,true);
@@ -573,8 +619,22 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             }
             for(const player of players){
               const pending=await fetch(path(player,'/results'),{headers:player.headers});
-              assert.equal(pending.status,409,await pending.clone().text());
-              await pending.text();
+              assert.equal(pending.status,202,await pending.clone().text());
+              assert.deepEqual(await pending.json(),{seriesId:player.seriesId,verificationState:'pending'});
+              const pendingBoard=await read(player);
+              assert.equal(pendingBoard.verificationState,'pending');
+              assert.equal(pendingBoard.ordinal,6);
+              assert.equal(pendingBoard.resultsPublished,false);
+              const calendar=await fetch(env.base+'/v1/tournament/calendar',{headers:player.headers});
+              assert.equal(calendar.status,200,await calendar.clone().text());
+              const overview=await calendar.json() as {days:{date:string;canResume:boolean;canViewResults:boolean;status:string;verificationState?:string;verifiedScore:number|null}[]};
+              const day=overview.days.find(entry=>entry.date===env.today);
+              assert.ok(day);
+              assert.equal(day.status,'IN_PROGRESS');
+              assert.equal(day.canResume,false);
+              assert.equal(day.canViewResults,true);
+              assert.equal(day.verificationState,'pending');
+              assert.equal(day.verifiedScore,null);
             }
             for(const profile of env.profiles.filter(p=>p.kind==='command').slice(-2)){
               assert.equal(profile.stages.publication,undefined);
@@ -594,9 +654,10 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
                 const row=await tx.query('SELECT admission_id FROM command_admission_journal WHERE series_key=$1 AND player_id=$2 AND idempotency_key=$3 AND outcome=$4',
                   [player.seriesId,player.playerId,bodies[i]!.idempotencyKey,'applied']);
                 assert.equal(row.rowCount,1);
-                // Explicit fixture seam. Wiring enqueue into H1 UoW before
-                // commit remains a subsequent integration/release gate.
-                assert.equal(await enqueueCommittedVerificationCandidate(tx,player.seriesId,row.rows[0].admission_id),'inserted');
+                // The H1 transaction already inserted the job; this must
+                // never create a missing queue row even during reconciliation.
+                const queued=await tx.query('SELECT final_admission_id,state FROM tournament_verification_job WHERE series_id=$1::uuid',[player.seriesId]);
+                assert.deepEqual(queued.rows,[{final_admission_id:row.rows[0].admission_id,state:'pending'}]);
                 assert.equal(await enqueueCommittedVerificationCandidate(tx,player.seriesId,row.rows[0].admission_id),'existing');
                 await tx.query('COMMIT');
               } finally {try{await tx.query('ROLLBACK');}finally{tx.release();}}
@@ -637,12 +698,8 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             await withRequestPerformance(perf,()=>workerPublisher.verifyAndPublishCommittedCandidate(lease));
             assert.equal(finishRequestPerformance(perf).publication_proof?.count,1);
             await assert.rejects(workerPublisher.verifyAndPublishCommittedCandidate(lease),/VERIFICATION_LEASE_LOST/);
-            const worker=createCommittedWorkerPortCandidate(env.pool,workerPublisher,()=>undefined);
-            const next=await worker.claim();
-            assert.ok(next);
-            const nextPerf=createRequestPerformance();
-            await withRequestPerformance(nextPerf,()=>worker.verifyAndFinalize(next));
-            assert.equal(finishRequestPerformance(nextPerf).publication_proof?.count,1);
+            const childMetrics=await runIsolatedWorker(1);
+            assert.equal(childMetrics.proofs,1);
             assert.equal(await claimVerification(env.pool),null);
             assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM tournament_verification_job WHERE state='published' AND badge_projection_pending")).rows[0].n,2);
             assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_progression_award')).rows[0].n,0);
@@ -721,8 +778,9 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM league_score_projection_outbox')).rows[0].n,0);
             // Existing owned GET /board can recover the supplementary board
             // omitted on an H1 which was still pending. Its receipt is immutable.
+            env.uow.setTestOnlyDeferredVerificationCandidate(false);
             env.setCandidatePublisher(false);
-            console.log('PZD79_DEFERRED_CANDIDATE '+JSON.stringify({pendingNoRewards:true,staleEvidence:'denied',rollback:'atomic',published:2,certificates:2,xpPerSeries:100,leagueIntents:2,badgeIntents:2,certifiedXp:'no replay',certifiedLeague:'no replay'}));
+            console.log('PZD79_DEFERRED_CANDIDATE '+JSON.stringify({atomicIngress:true,duplicateIngress:true,pendingNoRewards:true,staleEvidence:'denied',rollback:'atomic',published:2,certificates:2,xpPerSeries:100,leagueIntents:2,badgeIntents:2,certifiedXp:'no replay',certifiedLeague:'no replay'}));
           } else if (ordinal===6 && best.state.board.status==='ended' && concurrentFinalization) {
             env.setCandidatePublisher(true,scenario==='forced'?atomicRotation:undefined);
             const certTable=scenario==='forced'?'tournament_rotatable_evidence_certificate':'tournament_verified_evidence_certificate';
@@ -949,9 +1007,9 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           const last = full[full.length - 1]!;
           assert.equal(checkpoint.count, full.length);
           const moves = full.map(entry => entry.move);
-          const replay = replayRanked(CELESTIAL_RANKED_RULES, binding.rankedInitialJson, moves, engine);
+          const replay = replayRanked(scenarioRules, binding.rankedInitialJson, moves, engine);
           assert.ok(replay.ok);
-          let reference = parseRankedInitial(CELESTIAL_RANKED_RULES, binding.rankedInitialJson);
+          let reference = parseRankedInitial(scenarioRules, binding.rankedInitialJson);
           for (let i = 0; i < moves.length; i++) {
             const before = rankedHash(reference);
             const step = applyRankedMove(reference, moves[i]!, engine);
@@ -997,6 +1055,113 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           assert.equal(profile.stages.publication_proof,undefined);
           assert.equal(profile.stages.results_authorization?.count,1);
           assert.equal(profile.stages.results_score_read,undefined);
+        }
+        // CI load gates exercise independent real HTTP series, durable
+        // H1 enqueue, separate worker and certificate reads. No cloned seal
+        // or fake completion row. Current geometry remains pinned.
+        if(process.env.PZD79_ASYNC_LOAD==='1'){
+          assert.ok(certificateAuthority);
+          env.uow.setSixGamePublisher(null);
+          env.uow.setTestOnlyDeferredVerificationCandidate(true);
+          const allPlayers=[...players];
+          const total=scores.reduce((sum,score)=>sum+score,0);
+          const key='test-only-celestial-http-publication-key';
+          const weekStart=formatUtcDate(utcWeekMondayMs(Date.parse(env.today+'T00:00:00Z')));
+          const ranker=new F2CRankingService(env.pool,{provenanceKey:key,testOnlyCertificateAuthorityCandidate:certificateAuthority});
+          const add=async(index:number)=>{
+            const player=await claim(await open('pzd79-async-load-'+index));
+            for(let ordinal=1;ordinal<=6;ordinal++){
+              let view=await read(player);
+              assert.equal(view.ordinal,ordinal);
+              let turn=0;
+              for(const step of loadMoves.filter(m=>m.ordinal===ordinal)){
+                await command(player,{commandType:'move',idempotencyKey:'async-'+ordinal+'-'+turn++,
+                  move:{offerIndex:step.move.offerIndex,tap:[step.move.tap.row,step.move.tap.column],
+                    expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}});
+                view=await read(player);
+              }
+              if(ordinal<6)await command(player,{commandType:'advance',idempotencyKey:'async-advance-'+ordinal});
+              else assert.equal(view.verificationState,'pending');
+            }
+            const receipt=await fetch(path(player,'/results'),{headers:player.headers});
+            assert.equal(receipt.status,202);
+            assert.deepEqual(await receipt.json(),{seriesId:player.seriesId,verificationState:'pending'});
+            return player;
+          };
+          for(const target of process.env.PZD66_SCALE_LOAD==='1'?[500,1000]:[25,100]){
+            const previous=allPlayers.length;
+            const cpu=process.cpuUsage(),start=performance.now();
+            while(allPlayers.length<target){
+              const offset=allPlayers.length;
+              allPlayers.push(...await Promise.all(Array.from({length:Math.min(4,target-offset)},(_,i)=>add(offset+i))));
+            }
+            const httpElapsedMs=performance.now()-start;
+            const usage=process.cpuUsage(cpu);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM tournament_verification_job WHERE state='pending'")).rows[0].n,target-previous);
+            const metrics=await runIsolatedWorker(target-previous);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM tournament_verification_job WHERE state='published'")).rows[0].n,target);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,target);
+            const rewardPerf=createRequestPerformance();
+            await withRequestPerformance(rewardPerf,async()=>{
+              for(let i=0;i<Math.ceil((target-previous)/25)+1;i++){
+                const reward=await runOfficialSeriesLiveRecoveryBatch(env.pool,{
+                  limit:25,env:{PZD_PLAYER_PROGRESSION_ENABLED:'true'},provenanceKey:key,
+                  testOnlyCertificateAuthorityCandidate:certificateAuthority,
+                });
+                assert.equal(reward.quarantined,0);assert.equal(reward.deferred,0);
+                if(reward.scanned===0)break;
+              }
+              for(let i=0;i<Math.ceil((target-previous)/25)+1;i++){
+                if(await drainLeagueProjectionOutbox(env.pool,25,key,certificateAuthority)===0)break;
+              }
+              for(let i=0;i<target-previous;i++){
+                assert.equal(await drainCertifiedBadgeProjectionCandidate(env.pool,certificateAuthority),'projected');
+              }
+              assert.equal(await drainCertifiedBadgeProjectionCandidate(env.pool,certificateAuthority),'idle');
+            });
+            assert.equal(finishRequestPerformance(rewardPerf).publication_proof,undefined);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_progression_award WHERE source_type='official_series'")).rows[0].n,target);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_progression WHERE xp=100 AND revision=1")).rows[0].n,target);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM league_verified_score_projection')).rows[0].n,target);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_badge_award WHERE badge_id='loyalty'")).rows[0].n,target);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_progression_live_recovery')).rows[0].n,0);
+            const ids=new Set(allPlayers.map(p=>p.playerId));
+            for(const board of ['daily','weekly'] as const){
+              // A long test may cross midnight; daily eligibility comes from
+              // the authoritative on-time result, not client wall clocks.
+              const daily=await env.pool.query("SELECT c.player_id FROM tournament_on_time_badge b JOIN tournament_daily_claim c ON c.series_id=b.series_id WHERE b.original_utc_date=$1::date AND b.awarded",[env.today]);
+              const expectedIds=board==='daily'?new Set(daily.rows.map(r=>String(r.player_id))):ids;
+              const readPage=(cursor?:string)=>board==='daily'
+                ?ranker.readDaily({date:env.today,category:'ALL',pageSize:50,cursor})
+                :ranker.readWeekly({weekStart,category:'ALL',pageSize:50,cursor});
+              const readPerf=createRequestPerformance();
+              await withRequestPerformance(readPerf,async()=>{
+                const actual=new Set<string>();let cursor:string|undefined;
+                do{
+                  const page=await readPage(cursor);assert.ok(page.ok);
+                  for(const row of page.rows){assert.equal(row.score,total);assert.equal(row.rank,1);assert.ok(!actual.has(row.playerId));actual.add(row.playerId);}
+                  cursor=page.nextCursor??undefined;
+                }while(cursor);
+                assert.deepEqual(actual,expectedIds);
+              });
+              assert.equal(finishRequestPerformance(readPerf).publication_proof,undefined);
+              const firstPage=await readPage();assert.ok(firstPage.ok);
+              const begin=performance.now();let requests=0;
+              const concurrency=target===25?5:10;
+              const viewPerf=createRequestPerformance();
+              await withRequestPerformance(viewPerf,()=>Promise.all(Array.from({length:concurrency},async()=>{
+                do{assert.deepEqual(await readPage(),firstPage);requests++;}
+                while(performance.now()-begin<30000);
+              })));
+              const elapsedMs=performance.now()-begin;
+              assert.equal(finishRequestPerformance(viewPerf).publication_proof,undefined);
+              console.log('PZD79_ASYNC_LOAD '+JSON.stringify({players:target,board,eligiblePlayers:expectedIds.size,
+                jobs:metrics.jobs,proofs:metrics.proofs,workerQuotaCores:metrics.quotaCores,workerCpuMs:metrics.cpuMs,workerElapsedMs:metrics.elapsedMs,
+                httpCpuMs:(usage.user+usage.system)/1000,httpElapsedMs,elapsedMs,requests,concurrency,
+                errors:0,parity:'exact',readReplays:0,xpAwards:target,leagueProjections:target,loyaltyAwards:target}));
+            }
+          }
+          env.uow.setTestOnlyDeferredVerificationCandidate(false);
         }
         return;
       }

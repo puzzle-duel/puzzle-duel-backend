@@ -248,3 +248,46 @@ process startup/shutdown, hard OS CPU limit and measured replay CPU budget,
 queue age/backpressure, deployment migration governance, client outbox/resume
 and pending UI, and actual scale plus active UAT measurements. No main/staging
 behavior or economy has been switched on.
+
+## Increment 4 — atomic H1 ingress, private pending status, separate-process CI
+
+Owner decision (2027-01-01): keep shared future rows private to preserve
+competitive fairness; provide immediate local placement presentation and wait
+only where the server must resolve/reveal unknown rows. Existing public
+placement preview is retained. The canonical server per-move incremental
+resolver remains required at this boundary: do not claim that it was removed
+or that the entire turn can finish offline. No engine/rules/economy changes.
+
+The explicit isolated candidate now inserts the verification job **inside**
+the final H1 UoW after the applied receipt and before COMMIT. A fault rolls
+back receipt, score/snapshot/fence and queue insert together. Identical retry
+returns the same immutable receipt and exactly one job. Six ended snapshots
+under AWAIT_ADVANCE are valid only when an owned, bound durable job exists;
+otherwise the historical integrity rejection remains. No next move/Advance.
+Owned board and calendar can distinguish pending from verified completion;
+pending result GET returns HTTP 202 + seriesId + verificationState, without
+score, XP or confirmed completion. Delayed/rejected return 409. The calendar
+never grants resume or a second attempt for such a series. Existing routes
+and RUNTIME_PROFILE fences are unchanged until a compatible paired release.
+
+The real PostgreSQL candidate uses the current final geometric ranked epoch.
+Its worker runs in a separate process against the test database. CI launches
+the worker in a read-only Docker container with --cpus 0.25 and independently
+requires effective cgroup v2 cpu.max <=0.25 before starting it. The worker
+retains cooperative pacing and finite lease/retry as defense in depth. This
+is a cap on the worker process, not a claim that the HTTP process or external
+PostgreSQL uses only 25% CPU. A deployed service, narrowly scoped roles and
+registered migration are still distinct release gates.
+
+Stage E explicitly runs verification units and the disposable real PG queue
+contract; missing/skipped tests fail. Extended/scale required job names are
+preserved while the workload now runs the actual candidate HTTP -> durable
+queue -> isolated worker -> signed result -> XP/league/badge projections and
+sustained certificate-only daily/weekly reads. Levels remain derived from
+the existing XP ledger. 25/100 and 500/1000 independent HTTP players use no
+cloned seal or fabricated completion. Each new series must replay once on the
+worker, zero publication proofs on reads, with exact awards and ranking;
+worker CPU/elapsed and HTTP CPU/elapsed are reported separately. Historical
+synchronous regression remains in Stage E. These are real CI workload
+measurements, not staging host capacity or 100,000-user guarantees. CI
+execution and full results must be observed; no PASS from source alone.

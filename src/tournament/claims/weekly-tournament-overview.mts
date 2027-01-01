@@ -5,6 +5,7 @@
  * claims, never exposes future board/seed payloads, never trusts client clocks.
  */
 import type pg from 'pg';
+import { publicVerificationStatus,type VerificationStatus } from '../verification/verification-status.mts';
 import {
   claimWindowClosed,
 } from './atomic-claim-bootstrap.mts';
@@ -35,6 +36,7 @@ export interface WeeklyTournamentDayOverview {
   readonly totalBoardCount: number;
   readonly verifiedScore: number | null;
   readonly completionTiming: CompletionTiming | null;
+  readonly verificationState?:VerificationStatus;
 }
 
 export interface WeeklyTournamentOverview {
@@ -80,6 +82,7 @@ type ClaimRow = {
   verifiedScore: number | null;
   onTimeAwarded: boolean | null;
   completedBoards: number;
+  verificationState?:VerificationStatus;
 };
 
 function dayOverviewFromPublic(args: {
@@ -197,6 +200,16 @@ function dayOverviewFromClaim(args: {
     };
   }
 
+  if(claim.verificationState){
+    // Durably completed gameplay is neither resumable nor an official
+    // completed day. Results may show pending/delayed without a score.
+    return {
+      ...base,status:'IN_PROGRESS',canStart:false,canResume:false,
+      canViewResults:true,seriesId:claim.seriesId,manifestDigest:claim.manifestDigest,
+      completedBoardCount:TOTAL_BOARDS,verificationState:claim.verificationState,
+    };
+  }
+
   // ACTIVE / AWAIT_ADVANCE — resume if still inside claim window / week.
   const canResume = !claimWindowClosed(args.serverNowMs, args.date);
   return {
@@ -277,6 +290,7 @@ async function loadPlayerWeekClaims(
   playerId: string,
   weekStartUtc: string,
   weekEndUtc: string,
+  testOnlyDeferredVerificationCandidate=false,
 ): Promise<Map<string, ClaimRow>> {
   const presence = await pool.query(
     `SELECT
@@ -338,7 +352,9 @@ async function loadPlayerWeekClaims(
        ${scoreExpr},
        ${badgeExpr},
        ${boardsExpr}
+       ${testOnlyDeferredVerificationCandidate?', q.state AS verification_state':''}
      FROM tournament_daily_claim c
+     ${testOnlyDeferredVerificationCandidate?'LEFT JOIN public.tournament_verification_job q ON q.series_id=c.series_id':''}
      ${completionJoin}
      ${categoryJoin}
      ${badgeJoin}
@@ -363,6 +379,7 @@ async function loadPlayerWeekClaims(
           ? null
           : Boolean(row.on_time_awarded),
       completedBoards: Number(row.completed_boards) || 0,
+      ...(publicVerificationStatus(row.verification_state)?{verificationState:publicVerificationStatus(row.verification_state)!}:{}),
     });
   }
   return map;
@@ -378,6 +395,7 @@ export async function loadWeeklyTournamentOverview(
   args: {
     playerId?: string;
     accountScoped: boolean;
+    testOnlyDeferredVerificationCandidate?:boolean;
   },
 ): Promise<WeeklyTournamentOverview> {
   const serverNowMs = await dbNowMs(pool);
@@ -389,6 +407,7 @@ export async function loadWeeklyTournamentOverview(
       args.playerId,
       bounds.weekStartUtc,
       bounds.weekEndUtc,
+      args.testOnlyDeferredVerificationCandidate===true,
     );
   }
   return buildWeeklyTournamentOverview({
