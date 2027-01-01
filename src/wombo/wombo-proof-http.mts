@@ -2,6 +2,7 @@
  * staging handler must authenticate a verified exact account family. */
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import type pg from 'pg';
+import {safeDiagnosticErrorCode} from '../diagnostics/http-correlation.mts';
 import {parseWomboProofRequest} from './wombo-proof-protocol.mts';
 import {acceptWomboProofChunk,readWomboProofStatus,type WomboInboxLimits} from './wombo-proof-inbox.mts';
 const MAX_BODY=4096;
@@ -53,6 +54,8 @@ export function createWomboProofHandler(pool:pg.Pool,limits:WomboInboxLimits) {
   }
   return async(req:IncomingMessage,res:ServerResponse,verifiedPlayerId:string):Promise<void>=>{
     const send=(code:number,body:object,retry?:number)=>{
+      const safe=code>=400?safeDiagnosticErrorCode((body as {error?:unknown}).error):undefined;
+      if(safe)res.setHeader('x-pzd-error-code',safe);
       res.writeHead(code,{'content-type':'application/json','cache-control':'no-store',...(retry?{'retry-after':String(retry)}:{})});
       res.end(JSON.stringify(body));
     };

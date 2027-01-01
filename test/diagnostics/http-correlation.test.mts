@@ -41,6 +41,10 @@ test('staging error reasons are exact allowlisted codes, never raw exception tex
   assert.equal(safeDiagnosticErrorCode('IDEMPOTENCY_PAYLOAD_CONFLICT'), 'IDEMPOTENCY_PAYLOAD_CONFLICT');
   assert.equal(safeDiagnosticErrorCode('NO_NEXT_ORDINAL'), 'NO_NEXT_ORDINAL');
   assert.equal(safeDiagnosticErrorCode('STALE_WRITER'), 'STALE_WRITER');
+  for (const code of ['VERIFICATION_QUEUE_BUSY', 'WOMBO_QUEUE_BUSY']) {
+    assert.equal(safeDiagnosticErrorCode(code), code);
+    assert.equal(safeDiagnosticErrorCode(code + ': private'), undefined);
+  }
   assert.equal(safeDiagnosticErrorCode('WRITER_STILL_ACTIVE'), 'WRITER_STILL_ACTIVE');
   for (const code of ['INVALID_REFRESH', 'REFRESH_REPLAY', 'REFRESH_EXPIRED',
     'TOKEN_FORMAT_INVALID', 'TOKEN_NOT_FOUND', 'FAMILY_REVOKED', 'FAMILY_MISSING',

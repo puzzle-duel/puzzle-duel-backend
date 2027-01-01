@@ -70,6 +70,8 @@ const SAFE_ERROR_CODES = new Set([
   'INVALID_UTC_DATE',
   'INVALID_COMPLETED_AT_MS',
   'CLIENT_UPGRADE_REQUIRED',
+  'VERIFICATION_QUEUE_BUSY',
+  'WOMBO_QUEUE_BUSY',
   'PRACTICE_RECORD_REJECTED',
   'ADVANCE_NOT_ELIGIBLE',
   'IDEMPOTENCY_PAYLOAD_CONFLICT',
@@ -201,3 +203,4 @@ export function buildHttpDiagnostic(input: {
 export function emitHttpDiagnostic(event: DiagnosticHttpEvent, write: (line: string) => void): void {
   write(JSON.stringify(event));
 }
+
