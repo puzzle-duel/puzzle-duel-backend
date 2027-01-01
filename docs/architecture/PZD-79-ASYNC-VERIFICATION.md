@@ -207,3 +207,44 @@ uses the existing canonical RR/row-lock pattern: real PG concurrent mutations,
 settlement barriers and failure recovery must pass before runtime activation.
 No migration apply, role provisioning, runtime claim transition, hard CPU quota,
 client package or deployment is part of this increment.
+
+## Increment 3 — certificate-authorized projections and recovery (candidate only)
+
+The new shared certificate codec retains the existing v3 rotation/HMAC
+payload and verifies the current evidence digest in a single server-owned
+PostgreSQL snapshot containing the signed result, completion identity and time,
+provenance seal, and six individual score rows. A missing, changed, malformed
+or revoked certificate is denied; no fallback to the synchronous engine.
+The candidate is injected explicitly in isolated tests into owned result reads,
+XP/recovery, league projection, provisional ranking and weekly FINAL
+authorization. The weekly candidate checks every completed claim, rejects
+incomplete certificate/projection coverage, and blocks settlement while a
+verification job is unsettled (including quarantined). Existing FINAL
+authorization and historical/epoch coverage still require dedicated real-PG
+settlement tests. Current runtime callers remain on the legacy paths.
+
+Badge recovery takes one published pending marker using SKIP LOCKED and checks
+the same signed snapshot. It reuses existing badge rules and evidence-key
+idempotency, atomically commits awards plus marker clear, and on failure rolls
+back all awards to a savepoint while persisting bounded backoff (three attempts).
+Exhausted jobs remain visible for audited repair. No scheduler or migration
+registration/role changes are included. Badge history reconciliation remains
+an existing DB cost; certificate/manifest digest reads also still consume
+PostgreSQL CPU. This design removes repeated engine replay, not all CPU work.
+
+Increment 2 Stage E run 53124203617 reported two published/certified series,
+atomic rollback/stale evidence denial, 100 XP per series and durable league and
+badge intents. The overall suite failed at the supplementary board assertion
+for deferred terminal H1 (publication intentionally pending). Increment 3
+asserts the immutable terminal receipt and owned board explicitly, keeps the
+existing assertion for other moves, and adds no-result-before-verification,
+no-replay post-publication result/XP/league/ranking/badge and revoked/owner
+denial checks. Exact-SHA real PostgreSQL evidence is required before marking
+any integration gate PASS. The codec and queue unit tests are local only.
+
+Remaining activation gates include client-first bounded submission/reveal and
+atomic H1 queue handoff, true FINAL/late/legacy coverage and repair, worker
+process startup/shutdown, hard OS CPU limit and measured replay CPU budget,
+queue age/backpressure, deployment migration governance, client outbox/resume
+and pending UI, and actual scale plus active UAT measurements. No main/staging
+behavior or economy has been switched on.

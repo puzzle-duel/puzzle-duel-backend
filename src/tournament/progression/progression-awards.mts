@@ -23,6 +23,7 @@ import {
   type ProfileFrameTier,
 } from './progression-math.mts';
 import { verifyOfficialSeriesTrustedForXp } from './progression-trust.mts';
+import type { CertifiedResultAuthorityCandidate } from '../results/verified-evidence-certificate.mts';
 import { assertCanonicalSeriesUuid, canonicalizeSeriesUuid } from './progression-uuid.mts';
 
 export type ProgressionAwardProvenance =
@@ -40,6 +41,7 @@ export interface ProgressionAwardAttempt {
   readonly ruleVersion?: string;
   /** Required for official_series unless alreadyTrustedPublication. */
   readonly provenanceKey?: string;
+  readonly testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate;
   /** Set only by F2-B post-commit after successful trusted publish. */
   readonly alreadyTrustedPublication?: boolean;
 }
@@ -351,6 +353,7 @@ export async function awardProgressionXp(
         {
           alreadyTrustedPublication: attempt.alreadyTrustedPublication === true,
           provenanceKey: attempt.provenanceKey,
+          testOnlyCertificateAuthorityCandidate: attempt.testOnlyCertificateAuthorityCandidate,
         },
       );
     } finally {
@@ -529,6 +532,7 @@ export async function awardOfficialSeriesXp(
     ruleVersion?: string;
     env?: NodeJS.ProcessEnv;
     provenanceKey?: string;
+    testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate;
     alreadyTrustedPublication?: boolean;
   } = {},
 ): Promise<ProgressionAwardResult | null> {
@@ -543,6 +547,7 @@ export async function awardOfficialSeriesXp(
     awardedAtMs: opts.awardedAtMs,
     ruleVersion: opts.ruleVersion,
     provenanceKey: opts.provenanceKey,
+    testOnlyCertificateAuthorityCandidate: opts.testOnlyCertificateAuthorityCandidate,
     alreadyTrustedPublication: opts.alreadyTrustedPublication,
   });
   if (result.granted || result.duplicatePrevented) {

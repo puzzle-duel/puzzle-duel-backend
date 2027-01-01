@@ -9,6 +9,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { authorizePublishedSeries } from '../results/f2b-publication.mts';
+import { CertifiedResultAuthorityCandidate } from '../results/verified-evidence-certificate.mts';
 import {
   assignBalancedGroups,
   settleLeagueSeason,
@@ -94,12 +95,15 @@ export async function writeVerifiedLeagueProjection(
   db: Queryable,
   seriesId: string,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<'written' | 'duplicate' | 'rejected' | 'deferred'> {
-  if (!isPool(db)) return writeVerifiedLeagueProjectionInTx(db, seriesId, provenanceKey);
+  if(testOnlyCertificateAuthorityCandidate &&
+    !(testOnlyCertificateAuthorityCandidate instanceof CertifiedResultAuthorityCandidate))throw new Error('CERTIFICATE_TEST_ONLY_REQUIRED');
+  if (!isPool(db)) return writeVerifiedLeagueProjectionInTx(db, seriesId, provenanceKey,testOnlyCertificateAuthorityCandidate);
   const client = await db.connect();
   try {
     await client.query('BEGIN');
-    const outcome = await writeVerifiedLeagueProjectionInTx(client, seriesId, provenanceKey);
+    const outcome = await writeVerifiedLeagueProjectionInTx(client, seriesId, provenanceKey,testOnlyCertificateAuthorityCandidate);
     await client.query('COMMIT');
     return outcome;
   } catch (error) {
@@ -118,52 +122,64 @@ async function writeVerifiedLeagueProjectionInTx(
   db: Queryable,
   seriesId: string,
   provenanceKey: string,
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<'written' | 'duplicate' | 'rejected' | 'deferred'> {
-  const authorized = await authorizePublishedSeries(db as pg.Pool, seriesId, provenanceKey);
+  const certified=testOnlyCertificateAuthorityCandidate
+    ? await testOnlyCertificateAuthorityCandidate.readOne(db as pg.Pool,seriesId):null;
+  if(testOnlyCertificateAuthorityCandidate&&!certified)return 'rejected';
+  const authorized=testOnlyCertificateAuthorityCandidate
+    ? certified!.result : await authorizePublishedSeries(db as pg.Pool,seriesId,provenanceKey);
   if (!authorized.authorized) return 'rejected';
-  const proof = await db.query(
-    `SELECT c.series_id::text AS series_id,
-            c.player_id,
-            c.original_utc_date::text AS original_utc_date,
-            cat.score AS score_all,
-            easy.score AS score_easy,
-            medium.score AS score_medium,
-            hard.score AS score_hard,
-            COALESCE(b.awarded, FALSE) AS on_time_awarded,
-            p.provenance_seal
-       FROM tournament_daily_claim c
-       JOIN tournament_daily_series_completion done ON done.series_id = c.series_id
-       JOIN tournament_f2b_trusted_provenance p ON p.series_id = c.series_id
-       JOIN tournament_daily_result_category cat
-         ON cat.series_id = c.series_id AND cat.category = 'ALL'
-       JOIN tournament_daily_result_category easy
-         ON easy.series_id = c.series_id AND easy.category = 'EASY'
-       JOIN tournament_daily_result_category medium
-         ON medium.series_id = c.series_id AND medium.category = 'MEDIUM'
-       JOIN tournament_daily_result_category hard
-         ON hard.series_id = c.series_id AND hard.category = 'HARD'
-       LEFT JOIN tournament_on_time_badge b ON b.series_id = c.series_id
-      WHERE c.series_id = $1::uuid
-        AND c.status = 'COMPLETED'`,
-    [seriesId],
-  );
-  if (proof.rows.length !== 1) return 'rejected';
-  const row = proof.rows[0]!;
-  const playerId = authorized.playerId;
-  const originalUtcDate = authorized.originalUtcDate;
-  const weekStart = weekStartUtc(originalUtcDate);
-  const scoreAll = authorized.all;
-  const seal = String(row.provenance_seal);
-  if (
-    String(row.player_id) !== playerId ||
-    String(row.original_utc_date).slice(0, 10) !== originalUtcDate ||
-    Number(row.score_all) !== scoreAll ||
-    Number(row.score_easy) !== authorized.easy ||
-    Number(row.score_medium) !== authorized.medium ||
-    Number(row.score_hard) !== authorized.hard ||
-    (row.on_time_awarded === true) !== authorized.onTimeAwarded
-  ) {
-    return 'rejected';
+  const playerId=authorized.playerId;
+  const originalUtcDate=authorized.originalUtcDate;
+  const weekStart=weekStartUtc(originalUtcDate);
+  const scoreAll=authorized.all;
+  let seal:string;
+  if(certified){
+    // Certificate binds the provenance seal and all six individual scores
+    // in the same SQL snapshot. No full engine replay or second score read.
+    seal=certified.provenanceSeal;
+  }else{
+    const proof = await db.query(
+      `SELECT c.series_id::text AS series_id,
+              c.player_id,
+              c.original_utc_date::text AS original_utc_date,
+              cat.score AS score_all,
+              easy.score AS score_easy,
+              medium.score AS score_medium,
+              hard.score AS score_hard,
+              COALESCE(b.awarded, FALSE) AS on_time_awarded,
+              p.provenance_seal
+         FROM tournament_daily_claim c
+         JOIN tournament_daily_series_completion done ON done.series_id = c.series_id
+         JOIN tournament_f2b_trusted_provenance p ON p.series_id = c.series_id
+         JOIN tournament_daily_result_category cat
+           ON cat.series_id = c.series_id AND cat.category = 'ALL'
+         JOIN tournament_daily_result_category easy
+           ON easy.series_id = c.series_id AND easy.category = 'EASY'
+         JOIN tournament_daily_result_category medium
+           ON medium.series_id = c.series_id AND medium.category = 'MEDIUM'
+         JOIN tournament_daily_result_category hard
+           ON hard.series_id = c.series_id AND hard.category = 'HARD'
+         LEFT JOIN tournament_on_time_badge b ON b.series_id = c.series_id
+        WHERE c.series_id = $1::uuid
+          AND c.status = 'COMPLETED'`,
+      [seriesId],
+    );
+    if (proof.rows.length !== 1) return 'rejected';
+    const row = proof.rows[0]!;
+    seal = String(row.provenance_seal);
+    if (
+      String(row.player_id) !== playerId ||
+      String(row.original_utc_date).slice(0, 10) !== originalUtcDate ||
+      Number(row.score_all) !== scoreAll ||
+      Number(row.score_easy) !== authorized.easy ||
+      Number(row.score_medium) !== authorized.medium ||
+      Number(row.score_hard) !== authorized.hard ||
+      (row.on_time_awarded === true) !== authorized.onTimeAwarded
+    ) {
+      return 'rejected';
+    }
   }
   const digest = projectionDigest({
     seriesId,
@@ -513,6 +529,7 @@ export async function drainLeagueProjectionOutbox(
   db: Queryable,
   limit = 25,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<number> {
   if (!(await leagueSchemaReady(db))) return 0;
   const pending = (await relationReady(db, 'tournament_daily_claim'))
@@ -536,7 +553,7 @@ export async function drainLeagueProjectionOutbox(
       );
   let written = 0;
   for (const row of pending.rows) {
-    const outcome = await writeVerifiedLeagueProjection(db, String(row.series_id), provenanceKey);
+    const outcome = await writeVerifiedLeagueProjection(db, String(row.series_id), provenanceKey,testOnlyCertificateAuthorityCandidate);
     if (outcome === 'written' || outcome === 'duplicate') written += 1;
   }
   return written;
@@ -546,10 +563,11 @@ export async function drainLeagueProjectionOutboxUntilIdle(
   db: Queryable,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
   batchSize = 25,
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<number> {
   let written = 0;
   for (let i = 0; i < 40; i++) {
-    const batch = await drainLeagueProjectionOutbox(db, batchSize, provenanceKey);
+    const batch = await drainLeagueProjectionOutbox(db, batchSize, provenanceKey,testOnlyCertificateAuthorityCandidate);
     written += batch;
     if (batch < batchSize) break;
   }
@@ -565,7 +583,16 @@ export async function weekLeagueProjectionComplete(
   db: Queryable,
   weekStart: string,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<boolean> {
+  if(testOnlyCertificateAuthorityCandidate &&
+    !(testOnlyCertificateAuthorityCandidate instanceof CertifiedResultAuthorityCandidate))throw new Error('CERTIFICATE_TEST_ONLY_REQUIRED');
+  if(testOnlyCertificateAuthorityCandidate){
+    for(const relation of ['league_score_projection_outbox','tournament_daily_claim',
+      'tournament_daily_series_completion','tournament_f2b_trusted_provenance','league_verified_score_projection']){
+      if(!await relationReady(db,relation))return false;
+    }
+  }
   if (await relationReady(db, 'league_score_projection_outbox') && await relationReady(db, 'tournament_daily_claim')) {
     const pending = await db.query(
       `SELECT 1
@@ -586,26 +613,56 @@ export async function weekLeagueProjectionComplete(
     const series = await db.query(
       `SELECT c.series_id::text AS series_id
          FROM tournament_daily_claim c
-         JOIN tournament_daily_series_completion done ON done.series_id = c.series_id
-         JOIN tournament_f2b_trusted_provenance p ON p.series_id = c.series_id
+         ${testOnlyCertificateAuthorityCandidate?'':`JOIN tournament_daily_series_completion done ON done.series_id = c.series_id
+         JOIN tournament_f2b_trusted_provenance p ON p.series_id = c.series_id`}
         WHERE c.status = 'COMPLETED'
           AND c.original_utc_date >= $1::date
           AND c.original_utc_date < ($1::date + 7)`,
       [weekStart],
     );
-    for (const row of series.rows) {
-      const seriesId = String(row.series_id);
-      const authorized = await authorizePublishedSeries(db as pg.Pool, seriesId, provenanceKey);
-      if (!authorized.authorized) return false;
-      const projected = await db.query(
-        `SELECT 1 FROM league_verified_score_projection WHERE series_id = $1::uuid`,
-        [seriesId],
-      );
-      if (projected.rows.length !== 1) return false;
-      authorizedByPlayer.set(
-        authorized.playerId,
-        (authorizedByPlayer.get(authorized.playerId) ?? 0) + authorized.all,
-      );
+    if(testOnlyCertificateAuthorityCandidate){
+      // Compare complete certificate coverage and projection rows, in bounded
+      // batches instead of replaying each official game under the league lock.
+      const ids=series.rows.map(row=>String(row.series_id));
+      if(new Set(ids).size!==ids.length)return false;
+      for(let offset=0;offset<ids.length;offset+=1000){
+        const batch=ids.slice(offset,offset+1000);
+        const certified=await testOnlyCertificateAuthorityCandidate.readBatch(db as pg.Pool,batch);
+        if(certified.length!==batch.length)return false;
+        const projections=await db.query(
+          `SELECT series_id::text,player_id,to_char(original_utc_date,'YYYY-MM-DD') AS original_utc_date,
+            score_all,score_easy,score_medium,score_hard,on_time_awarded,provenance_seal,projection_digest
+            FROM league_verified_score_projection WHERE series_id=ANY($1::uuid[])`,[batch]);
+        if(projections.rows.length!==batch.length)return false;
+        const byId=new Map(projections.rows.map(row=>[String(row.series_id),row]));
+        for(const {result,provenanceSeal} of certified){
+          const row=byId.get(result.seriesId);
+          if(!row||row.player_id!==result.playerId||row.original_utc_date!==result.originalUtcDate||
+            Number(row.score_all)!==result.all||Number(row.score_easy)!==result.easy||
+            Number(row.score_medium)!==result.medium||Number(row.score_hard)!==result.hard||
+            row.on_time_awarded!==result.onTimeAwarded||row.provenance_seal!==provenanceSeal||
+            row.projection_digest!==projectionDigest({seriesId:result.seriesId,playerId:result.playerId,
+              originalUtcDate:result.originalUtcDate,scoreAll:result.all,provenanceSeal}))return false;
+          const total=(authorizedByPlayer.get(result.playerId)??0)+result.all;
+          if(!Number.isSafeInteger(total))return false;
+          authorizedByPlayer.set(result.playerId,total);
+        }
+      }
+    }else{
+      for (const row of series.rows) {
+        const seriesId = String(row.series_id);
+        const authorized = await authorizePublishedSeries(db as pg.Pool, seriesId, provenanceKey);
+        if (!authorized.authorized) return false;
+        const projected = await db.query(
+          `SELECT 1 FROM league_verified_score_projection WHERE series_id = $1::uuid`,
+          [seriesId],
+        );
+        if (projected.rows.length !== 1) return false;
+        authorizedByPlayer.set(
+          authorized.playerId,
+          (authorizedByPlayer.get(authorized.playerId) ?? 0) + authorized.all,
+        );
+      }
     }
   }
   if (await relationReady(db, 'tournament_f2c_settlement')) {
@@ -820,6 +877,7 @@ export async function settleLeagueAfterTrustedFinal(
   pool: pg.Pool,
   weekStart: string,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<'settled' | 'already_final' | 'skipped'> {
   if (!(await leagueSchemaReady(pool))) return 'skipped';
   const season = await pool.query(
@@ -827,7 +885,7 @@ export async function settleLeagueAfterTrustedFinal(
     [weekStart],
   );
   if (season.rows.length !== 1) return 'skipped';
-  await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
+  await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey,25,testOnlyCertificateAuthorityCandidate);
   if (String(season.rows[0]!.state) === 'FINAL') {
     await awardFinalizedLeagueBadges(pool, {
       seasonId: String(season.rows[0]!.season_id),
@@ -838,8 +896,8 @@ export async function settleLeagueAfterTrustedFinal(
   // verifies every replay and projection. An identical preflight would replay
   // the full week twice without adding a correctness guarantee.
   try {
-    const result = await persistLeagueSettlement(pool, String(season.rows[0]!.season_id), provenanceKey);
-    await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
+    const result = await persistLeagueSettlement(pool, String(season.rows[0]!.season_id), provenanceKey,testOnlyCertificateAuthorityCandidate);
+    await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey,25,testOnlyCertificateAuthorityCandidate);
     return result.alreadyFinal ? 'already_final' : 'settled';
   } catch (error) {
     if (error instanceof LeagueReadError && error.code === 'PROJECTION_PENDING') return 'skipped';
@@ -851,6 +909,7 @@ export async function persistLeagueSettlement(
   pool: pg.Pool,
   seasonId: string,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<{ alreadyFinal: boolean; settlementId: string }> {
   const client = await pool.connect();
   let outcome: { alreadyFinal: boolean; settlementId: string };
@@ -877,7 +936,7 @@ export async function persistLeagueSettlement(
       [weekStart],
     );
     if (f2c.rows.length !== 1) throw new LeagueReadError('WEEK_NOT_FINAL');
-    if (!(await weekLeagueProjectionComplete(client, weekStart, provenanceKey))) {
+    if (!(await weekLeagueProjectionComplete(client, weekStart, provenanceKey,testOnlyCertificateAuthorityCandidate))) {
       throw new LeagueReadError('PROJECTION_PENDING');
     }
     const seed = String(row.lottery_seed_hex ?? '');

@@ -33,6 +33,7 @@ import type { SeriesFenceStore } from '../ingress/series-fence.mts';
 import type pg from 'pg';
 import { OrdinalIntegrityError } from '../claims/active-ordinal.mts';
 import { evaluateLeaderboardReadEligibility } from '../results/f2a-publication-schema.mts';
+import { CertifiedResultAuthorityCandidate } from '../results/verified-evidence-certificate.mts';
 import {
   F2C_CATEGORIES,
   F2C_PAGE_SIZE_LIMIT,
@@ -246,6 +247,8 @@ export interface TournamentHttpDeps {
   rankings?: F2CRankingService;
   /** Server HMAC key. Never read from the request. */
   provenanceKey?: string;
+  /** Test-only server-constructed certificate read authority; never request-configurable. */
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate;
   /** Accepted Practice record identities; absent = legacy `gen-001.v1` only. */
   practiceRecordPolicy?: PracticeRecordIdentityPolicy;
   /** Staging-only durable persistence hook for validated diagnostic events. */
@@ -286,6 +289,11 @@ function celestialWireEnabled(deps: TournamentHttpDeps): boolean {
 type RateBucket = { count: number; resetAt: number };
 
 export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
+  if(deps.testOnlyCertificateAuthorityCandidate &&
+     (!(deps.testOnlyCertificateAuthorityCandidate instanceof CertifiedResultAuthorityCandidate) ||
+       deps.rankedHttpGate?.runtimeProfile!=='test' || !celestialWireEnabled(deps))) {
+    throw new Error('CERTIFICATE_TEST_ONLY_REQUIRED');
+  }
   const buckets = new Map<string, RateBucket>();
   const diagnosticReports = new DiagnosticReportStore(Date.now, deps.diagnosticReportPersist);
   const rate = deps.rateLimit ?? { maxPerWindow: 120, windowMs: 60_000 };
@@ -1318,9 +1326,14 @@ async function sendOwnedResults(
     return;
   }
   const provenanceKey = deps.provenanceKey;
-  const eligibility = await timeAsync('results_authorization', () => evaluateLeaderboardReadEligibility(deps.pool, seriesId, {
-    provenanceKey,
-  }));
+  const certified = deps.testOnlyCertificateAuthorityCandidate
+    ? await timeAsync('results_authorization', () => deps.testOnlyCertificateAuthorityCandidate!.readOne(deps.pool,seriesId))
+    : null;
+  const eligibility = deps.testOnlyCertificateAuthorityCandidate
+    ? certified?.result ?? {authorized:false as const,reason:'F2B_PROVENANCE_SEAL_UNVERIFIED' as const}
+    : await timeAsync('results_authorization', () => evaluateLeaderboardReadEligibility(deps.pool, seriesId, {
+      provenanceKey,
+    }));
   if (!eligibility.authorized) {
     send(res, 409, { error: eligibility.reason });
     return;
@@ -1329,13 +1342,21 @@ async function sendOwnedResults(
     send(res, 404, { error: 'SERIES_NOT_OWNED' });
     return;
   }
-  const games = await timeAsync('results_score_read', () => deps.pool.query(
+  // Candidate already authenticated completion and all six scores in one
+  // statement. Legacy read path deliberately remains unchanged.
+  const games = certified ? certified.subgameScores.map(game=>({
+    ordinal:game.ordinal,label:ORDINAL_LABEL[game.ordinal]??String(game.ordinal),score:game.score,
+  })) : (await timeAsync('results_score_read', () => deps.pool.query(
     `SELECT subgame_ordinal, score
      FROM tournament_verified_subgame_score
      WHERE series_id = $1
      ORDER BY subgame_ordinal`,
     [seriesId],
-  ));
+  ))).rows.map(row=>({
+    ordinal:Number(row.subgame_ordinal),
+    label:ORDINAL_LABEL[Number(row.subgame_ordinal)]??String(row.subgame_ordinal),
+    score:Number(row.score),
+  }));
   let progressionAward: Awaited<ReturnType<typeof progressionAwardWireForOfficialSeries>>;
   try {
     progressionAward = await timeAsync('results_progression_read', () => progressionAwardWireForOfficialSeries(
@@ -1354,11 +1375,7 @@ async function sendOwnedResults(
     hard: eligibility.hard,
     all: eligibility.all,
     onTimeAwarded: eligibility.onTimeAwarded,
-    games: games.rows.map((row) => ({
-      ordinal: Number(row.subgame_ordinal),
-      label: ORDINAL_LABEL[Number(row.subgame_ordinal)] ?? String(row.subgame_ordinal),
-      score: Number(row.score),
-    })),
+    games,
     ...(progressionAward === undefined ? {} : { progressionAward }),
   });
 }

@@ -13,6 +13,7 @@ import type pg from 'pg';
 import { timeAsync, withBackgroundPerformance } from '../../diagnostics/request-performance.mts';
 
 import { awardOfficialSeriesXp } from './progression-awards.mts';
+import type { CertifiedResultAuthorityCandidate } from '../results/verified-evidence-certificate.mts';
 import {
   OFFICIAL_SERIES_SOURCE_TYPE,
   playerProgressionEnabled,
@@ -262,6 +263,7 @@ export async function runOfficialSeriesLiveRecoveryBatch(
     readonly limit?: number;
     readonly nowMs?: number;
     readonly provenanceKey: string;
+    readonly testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate;
     readonly env?: NodeJS.ProcessEnv;
     readonly onDiagnostic?: (d: LiveRecoveryDiagnostic) => void;
   },
@@ -359,6 +361,7 @@ export async function runOfficialSeriesLiveRecoveryBatch(
         provenance: 'live_recovery',
         awardedAtMs: Number(row.completed_at_ms),
         provenanceKey: options.provenanceKey,
+        testOnlyCertificateAuthorityCandidate: options.testOnlyCertificateAuthorityCandidate,
         env,
       }));
       if (!result) {

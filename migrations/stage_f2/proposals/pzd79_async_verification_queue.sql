@@ -16,6 +16,8 @@ CREATE TABLE public.tournament_verification_job (
   certificate_key_id TEXT,
   -- Durable trigger for idempotent badge reconciliation outside weekly locks.
   badge_projection_pending BOOLEAN NOT NULL DEFAULT FALSE,
+  badge_projection_attempts INTEGER NOT NULL DEFAULT 0 CHECK (badge_projection_attempts BETWEEN 0 AND 3),
+  badge_projection_available_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   finished_at TIMESTAMPTZ,
   failure_code TEXT CHECK (failure_code IN ('INVALID_TRANSCRIPT','RETRY_EXHAUSTED')),
   CHECK ((state = 'running') = (lease_id IS NOT NULL AND lease_until IS NOT NULL)),
@@ -34,5 +36,8 @@ CREATE INDEX tournament_verification_job_ready
 CREATE INDEX tournament_verification_job_expired
   ON public.tournament_verification_job(lease_until,series_id)
   WHERE state = 'running';
+CREATE INDEX tournament_verification_job_badge_ready
+  ON public.tournament_verification_job(badge_projection_available_at,series_id)
+  WHERE state='published' AND badge_projection_pending AND badge_projection_attempts<3;
 -- The future registered migration must install narrow grants and enforce immutable
 -- admission binding, canonical lock order, retention and settlement barriers.
