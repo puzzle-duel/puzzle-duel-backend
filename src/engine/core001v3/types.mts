@@ -65,8 +65,20 @@ export function pieceOrNull(slot: OfferSlot): Piece | null {
     : null;
 }
 
+// Exactly twelve immutable values. Sharing these leaves the board and all
+// canonical JSON unchanged, without allocating/freezing a new stone for each
+// copy of every hypothetical board. Unknown runtime values keep the old path.
+const immutablePieces: ReadonlyMap<Shape, ReadonlyMap<Direction, Piece>> = new Map(
+  (['circle', 'diamond', 'triangle'] as const).map((shape): [Shape, ReadonlyMap<Direction, Piece>] => [
+    shape, new Map((['up', 'right', 'down', 'left'] as const).map((direction): [Direction, Piece] => [
+      direction, Object.freeze({ shape, direction }),
+    ])),
+  ]),
+);
+
 export function freezePiece(piece: Piece): Piece {
-  return Object.freeze({ shape: piece.shape, direction: piece.direction });
+  return immutablePieces.get(piece.shape)?.get(piece.direction)
+    ?? Object.freeze({ shape: piece.shape, direction: piece.direction });
 }
 
 export function freezeCoord(row: number, column: number): Coordinate {
@@ -147,3 +159,4 @@ export function stateToJson(state: GameState): Record<string, unknown> {
 export function statesEqual(a: GameState, b: GameState): boolean {
   return JSON.stringify(stateToJson(a)) === JSON.stringify(stateToJson(b));
 }
+

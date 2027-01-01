@@ -109,6 +109,19 @@ function parsePiece(value: unknown, issues: Issues): Piece | null {
     issues.add('malformed_piece');
     return null;
   }
+  // Canonical pieces are the common success case in generated boards.
+  // Both own fields and exactly those two keys are mandatory; every malformed
+  // shape/direction/extra-property case uses the unchanged diagnostic parser.
+  // No external input is allowed to bypass the closed schema.
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    const keys = Object.getOwnPropertyNames(value);
+    if (keys.length === 2 && keys.includes('shape') && keys.includes('direction')) {
+      const input = value as Record<string, unknown>;
+      const shape = parseShape(input.shape);
+      const direction = parseDirection(input.direction);
+      if (shape !== null && direction !== null) return freezePiece({ shape, direction });
+    }
+  }
   const json = asObject(value);
   if (json === null) {
     issues.add('malformed_piece');
@@ -512,3 +525,4 @@ export function tryParseGameState(
     throw error;
   }
 }
+

@@ -69,13 +69,13 @@ export function landingCoordinate(
   piece: Piece,
   tap: Coordinate,
 ): Coordinate {
-  const obstacles = blockedKeys(state.blocked);
+  const obstacles = state.blocked.length === 0 ? null : blockedKeys(state.blocked);
   const [dr, dc] = directionDelta(piece.direction);
   const forwardRow = tap.row + dr;
   const forwardColumn = tap.column + dc;
   if (
     inBounds(state.boardSize, forwardRow, forwardColumn) &&
-    !obstacles.has(blockedKey(forwardRow, forwardColumn)) &&
+    (obstacles === null || !obstacles.has(blockedKey(forwardRow, forwardColumn))) &&
     state.cells[forwardRow]![forwardColumn] === null
   ) {
     return freezeCoord(forwardRow, forwardColumn);
@@ -106,9 +106,8 @@ export function applyPlacement(state: GameState, move: Move): PlacementResult {
   if (state.status !== 'in_progress') {
     return { ok: false, kind: 'rejected', code: 'game_ended', state };
   }
-  const obstacles = blockedKeys(state.blocked);
-  const key = blockedKey(tap.row, tap.column);
-  if (obstacles.has(key)) {
+  const obstacles = state.blocked.length === 0 ? null : blockedKeys(state.blocked);
+  if (obstacles !== null && obstacles.has(blockedKey(tap.row, tap.column))) {
     return { ok: false, kind: 'rejected', code: 'blocked_tap', state };
   }
   if (state.cells[tap.row]![tap.column] !== null) {
@@ -216,3 +215,4 @@ export function deriveTerminalExpectation(args: {
   }
   return { status: 'in_progress', reason: null };
 }
+
