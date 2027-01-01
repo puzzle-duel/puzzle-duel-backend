@@ -18,7 +18,9 @@ import { SystemUtcClock } from '../tournament/ingress/clock.mts';
 import { PostgresAdmissionJournal } from '../tournament/ingress/postgres-journal.mts';
 import { PostgresSeriesFenceStore } from '../tournament/ingress/series-fence.mts';
 import { assertStagingCelestialMigrationReady } from '../tournament/migrations/f2-migrator.mts';
-import { F2BPublicationService } from '../tournament/results/f2b-publication.mts';
+import { StagingVerificationApiAuthority } from '../tournament/verification/staging-verification-api.mts';
+import { readVerificationKeyConfig } from '../tournament/verification/staging-verification-config.mts';
+import { CertifiedResultAuthorityCandidate } from '../tournament/results/verified-evidence-certificate.mts';
 import { F2CRankingService } from '../tournament/results/f2c-rankings.mts';
 import { startAdaptiveLeagueLifecycleLoop } from '../tournament/league/league-lifecycle.mts';
 import { loadUatManifest } from '../tournament/uat/uat-manifest.mts';
@@ -76,13 +78,17 @@ export async function createStagingTournamentHandler(
   }
   if (provenanceKey.length < 32) throw new Error('Staging provenance key required');
   await assertStagingCelestialMigrationReady(pool);
+  const authority = await StagingVerificationApiAuthority.authorize(pool);
+  const { keys, activeKeyId } = readVerificationKeyConfig(process.env.PZD_VERIFICATION_KEY_CONFIG_FILE, provenanceKey);
+  const certificates = new CertifiedResultAuthorityCandidate(provenanceKey,keys,activeKeyId,true);
+  const stagingVerification = Object.freeze({ authority, certificates });
   const verifier = new PinnedRs256JwtVerifier({
     issuer: GUEST_ISSUER, audience: GUEST_AUDIENCE,
     keys: [{ keyId: kid, rsaPublicKeyPem: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString() }],
     maxTokenAgeSeconds: 900, allowStagingGuestClaims: true,
   });
   const manifests = loadUatManifest();
-  const sessions = new PostgresVerifiedIdentitySessionStore(pool);
+  const sessions = new PostgresVerifiedIdentitySessionStore(pool,{canonicalStagingSubject:true});
   const enableRecovery = stagingSameDeviceRecoveryEnabled();
   if (enableRecovery) await assertStagingRecoverySchemaReady(pool);
   const recovery = enableRecovery ? new PostgresSameDeviceRecovery(pool) : undefined;
@@ -90,21 +96,18 @@ export async function createStagingTournamentHandler(
   // already exposes original_device_credential_id on staging (preflight READY).
   const unanchoredWriterReclaim = new PostgresUnanchoredWriterReclaim(pool);
   const claims = new AtomicDailyClaimBootstrap(pool, manifests, {
-    enableUtcDailyManifests: true, anchorOriginalDevice: enableRecovery,
+    enableUtcDailyManifests: true, anchorOriginalDevice: enableRecovery, stagingVerification: authority,
   });
   const writers = new PostgresSeriesWriterStore(pool);
   const fence = new PostgresSeriesFenceStore(pool);
   const journal = new PostgresAdmissionJournal(pool, new SystemUtcClock());
-  const uow = new PostgresTrustedUnitOfWork(pool);
-  uow.setSixGamePublisher(new F2BPublicationService(pool, {
-    provenanceKey, manifests, enableUtcDailyManifests: true,
-  }));
+  const uow = new PostgresTrustedUnitOfWork(pool, authority);
   // Bounded live XP recovery tick (flag-gated inside the loop; no new microservice).
   const { startOfficialSeriesLiveRecoveryLoop } = await import(
     '../tournament/progression/progression-live-recovery.mts'
   );
   startOfficialSeriesLiveRecoveryLoop(pool, {
-    provenanceKey,
+    provenanceKey, stagingVerification,
     intervalMs: 15_000,
     limit: 25,
     diagnosticSink: options?.diagnosticSink,
@@ -119,12 +122,12 @@ export async function createStagingTournamentHandler(
     },
   });
   const diagnosticFiles = new StagingDiagnosticReportFiles();
-  const rankings = new F2CRankingService(pool, { provenanceKey });
-  startAdaptiveLeagueLifecycleLoop(pool, rankings, { provenanceKey, diagnosticSink: options?.diagnosticSink });
+  const rankings = new F2CRankingService(pool, { provenanceKey, stagingVerification });
+  startAdaptiveLeagueLifecycleLoop(pool, rankings, { provenanceKey, stagingVerification, diagnosticSink: options?.diagnosticSink });
   return createTournamentHttpHandler({
     diagnosticReportPersist: (reportId, events) => diagnosticFiles.save(reportId, events),
     ...(options?.diagnosticSink ? { diagnosticSink: options.diagnosticSink } : {}),
-    verifier, sessions, claims, writers, fence, pool, provenanceKey,
+    verifier, sessions, claims, writers, fence, pool, provenanceKey, stagingVerification,
     ...(recovery ? { sameDeviceRecovery: recovery } : {}),
     unanchoredWriterReclaim,
     rankings,
@@ -139,7 +142,7 @@ export async function createStagingTournamentHandler(
       authorization: gateway,
       postgresUow: uow,
       deviceHandoffUow: new AtomicDeviceHandoffUnitOfWork(pool),
-      resolveActiveOrdinal: (seriesKey, playerId) => resolveActiveSubgameOrdinal(pool, seriesKey, playerId),
+      resolveActiveOrdinal: (seriesKey, playerId) => resolveActiveSubgameOrdinal(pool, seriesKey, playerId, true),
     }),
   });
 }

@@ -41,6 +41,10 @@ export const WOMBO_FINAL_RULESET_VERSION = 4 as const;
 export const WOMBO_FINAL_GENERATOR_ID = 'gen-001.wombo.v4' as const;
 export const WOMBO_EXTENDED_RULESET_ID = 'core-001.wombo.v5' as const;
 export const WOMBO_EXTENDED_RULESET_VERSION = 5 as const;
+// PZD-79: preserve v5 replay, make new Wombo games refill the offer stream.
+export const WOMBO_REFILL_RULESET_ID = 'core-001.wombo.v6' as const;
+export const WOMBO_REFILL_RULESET_VERSION = 6 as const;
+export const WOMBO_REFILL_GENERATOR_ID = 'gen-001.wombo.v5' as const;
 export const WOMBO_OFFER_SEED_SALT = 0x9e3779b9;
 export const WOMBO_CANDIDATE_INITIAL_MOVES = 18;
 export const WOMBO_FUTURE_PIECE_COUNT = 96;
@@ -167,9 +171,9 @@ export type WomboWave = Readonly<{
 }>;
 
 export type WomboState = Readonly<{
-  rulesetId: typeof WOMBO_RULESET_ID | typeof WOMBO_SHARED_RULESET_ID | typeof WOMBO_FINAL_RULESET_ID | typeof WOMBO_EXTENDED_RULESET_ID;
-  rulesetVersion: typeof WOMBO_RULESET_VERSION | typeof WOMBO_SHARED_RULESET_VERSION | typeof WOMBO_FINAL_RULESET_VERSION | typeof WOMBO_EXTENDED_RULESET_VERSION;
-  generatorId: typeof WOMBO_GENERATOR_ID | typeof WOMBO_SHARED_GENERATOR_ID | typeof WOMBO_FINAL_GENERATOR_ID;
+  rulesetId: typeof WOMBO_RULESET_ID | typeof WOMBO_SHARED_RULESET_ID | typeof WOMBO_FINAL_RULESET_ID | typeof WOMBO_EXTENDED_RULESET_ID | typeof WOMBO_REFILL_RULESET_ID;
+  rulesetVersion: typeof WOMBO_RULESET_VERSION | typeof WOMBO_SHARED_RULESET_VERSION | typeof WOMBO_FINAL_RULESET_VERSION | typeof WOMBO_EXTENDED_RULESET_VERSION | typeof WOMBO_REFILL_RULESET_VERSION;
+  generatorId: typeof WOMBO_GENERATOR_ID | typeof WOMBO_SHARED_GENERATOR_ID | typeof WOMBO_FINAL_GENERATOR_ID | typeof WOMBO_REFILL_GENERATOR_ID;
   profileId: string;
   seed: number;
   boardSize: 8;
@@ -329,8 +333,14 @@ function scanSharedWombo(cells: readonly (readonly (Piece | null)[])[], matcher:
   return { groups: Object.freeze(groups), clearedCells: Object.freeze(clearedCells) };
 }
 
+function refillIdentity(state: WomboState): boolean {
+  return state.rulesetId === WOMBO_REFILL_RULESET_ID &&
+    state.rulesetVersion === WOMBO_REFILL_RULESET_VERSION &&
+    state.generatorId === WOMBO_REFILL_GENERATOR_ID;
+}
+
 function finalIdentity(state: WomboState): boolean {
-  return ((state.rulesetId === WOMBO_FINAL_RULESET_ID &&
+  return refillIdentity(state) || ((state.rulesetId === WOMBO_FINAL_RULESET_ID &&
     state.rulesetVersion === WOMBO_FINAL_RULESET_VERSION) ||
     (state.rulesetId === WOMBO_EXTENDED_RULESET_ID &&
     state.rulesetVersion === WOMBO_EXTENDED_RULESET_VERSION)) &&
@@ -650,6 +660,39 @@ export function womboOfferStream(seed: number, count: number): Piece[] {
     }
   }
   return pieces;
+}
+
+/**
+ * Each 96-piece refill is independent of earlier batches; batch zero remains the
+ * original 99-piece start (3 visible + 96 future). This is arcade-only, not the
+ * ranked private supply. Each batch preserves one of each shape per shuffled bag.
+ */
+export function womboRefillBatch(seed: number, batchIndex: number): readonly Piece[] {
+  if (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff ||
+      !Number.isSafeInteger(batchIndex) || batchIndex < 1) {
+    throw new Error('invalid_wombo_refill_index');
+  }
+  const batchSeed = createHash('sha256')
+    .update(`pzd.wombo.offer.refill.v1:${seed}:${batchIndex}`)
+    .digest().readUInt32BE(0);
+  return Object.freeze(womboOfferStream(batchSeed, WOMBO_FUTURE_PIECE_COUNT));
+}
+
+/** Refills only before the next accepted placement. No mutation on rejection. */
+function refillBeforeMove(board: WomboState): WomboState {
+  if (!refillIdentity(board) || board.status === 'ended') return board;
+  if (!Number.isSafeInteger(board.turnsUsed) || board.turnsUsed < 0 ||
+      board.offers.some(slot => !isSelectable(slot) || pieceOrNull(slot) == null)) {
+    throw new Error('invalid_wombo_refill_state');
+  }
+  const remainder = board.turnsUsed % WOMBO_FUTURE_PIECE_COUNT;
+  const expected = board.turnsUsed === 0 ? WOMBO_FUTURE_PIECE_COUNT
+    : remainder === 0 ? 0 : WOMBO_FUTURE_PIECE_COUNT - remainder;
+  if (board.futurePieces.length !== expected) throw new Error('invalid_wombo_refill_cursor');
+  if (expected !== 0) return board;
+  return freezeState({ ...board,
+    futurePieces: womboRefillBatch(board.seed, board.turnsUsed / WOMBO_FUTURE_PIECE_COUNT),
+  });
 }
 
 const NEAR_GROUP_TEMPLATES: readonly (readonly (readonly [number, number])[])[] = [
@@ -1334,6 +1377,15 @@ export function startFinalWomboCelestial(seed: number, extendedBonus = false): S
   return freezeSharedEnvelope(board, Array.from({ length: CELESTIAL_QUEUE_DEPTH }, (_, i) => sharedWomboRow(seed, i)), CELESTIAL_QUEUE_DEPTH);
 }
 
+/** New Wombo epoch; initial v5 layout/offers and bonus economy are unchanged. */
+export function startRefillWomboCelestial(seed: number): SharedWomboCelestialState {
+  const prior = startFinalWomboCelestial(seed, true);
+  return freezeSharedEnvelope(freezeState({ ...prior.board,
+    rulesetId: WOMBO_REFILL_RULESET_ID, rulesetVersion: WOMBO_REFILL_RULESET_VERSION,
+    generatorId: WOMBO_REFILL_GENERATOR_ID,
+  }), prior.queue, prior.nextRowIndex);
+}
+
 function resolveSharedSeam(board: WomboState, cells: readonly (readonly (Piece | null)[])[], blocked: readonly Coordinate[]): WomboMoveApplied {
   const sample = freezePiece({ shape: 'circle', direction: 'up' });
   const temporary = freezeState({
@@ -1351,23 +1403,29 @@ function resolveSharedSeam(board: WomboState, cells: readonly (readonly (Piece |
 
 /** Whole placement + all base waves + FIFO row/seam waves. No player identity, no
  * network or XP mutation; bounds reject atomically rather than trim rewards. */
-export function applySharedWomboCelestialMove(state: SharedWomboCelestialState, move: Move): SharedWomboCelestialResult {
+export function applySharedWomboCelestialMove(
+  state:SharedWomboCelestialState,move:Move,
+  // Worker-only optimization: presentation continues to request full trace
+  // by default. The identical resolver/bonus/limits are used in either mode.
+  captureRowTrace=true,
+):SharedWomboCelestialResult {
   const fail = (reason: string): SharedWomboCelestialResult => ({ ok: false, state, reason });
   try {
     freezeSharedEnvelope(state.board, state.queue, state.nextRowIndex);
-    const base = applyWomboCoreMove(state.board, move);
+    const base = applyWomboCoreMove(refillBeforeMove(state.board), move);
     if (!base.ok) return fail(base.reason);
     const before = state.board;
     const after = base.state;
     let cells = after.cells, blocked = after.blocked, queue = state.queue, nextRowIndex = state.nextRowIndex;
     const waves = [...base.waves];
     const rowEvents: SharedWomboRowEvent[] = [];
+    let enteredRows=0;
     let pending = waves.reduce((n, wave) => n + wave.matchedGroups.length, 0);
     let scoreDelta = base.scoreDelta;
     const add = (a: number, b: number) => checkedNonNegAdd(a, b, () => { throw new Error('scoreOverflow'); });
     while (pending > 0) {
-      if (rowEvents.length >= CELESTIAL_MAX_ROWS_PER_TURN ||
-          rowEvents.length + pending > CELESTIAL_MAX_ROWS_PER_TURN) return fail('waveBoundExceeded');
+      if (enteredRows >= CELESTIAL_MAX_ROWS_PER_TURN ||
+          enteredRows + pending > CELESTIAL_MAX_ROWS_PER_TURN) return fail('waveBoundExceeded');
       pending--;
       const entered = queue[0]!;
       const exited = cells[7]!;
@@ -1377,7 +1435,8 @@ export function applySharedWomboCelestialMove(state: SharedWomboCelestialState, 
         .map(coord => freezeCoord(coord.row + 1, coord.column)));
       queue = freezeCells([...queue.slice(1), sharedWomboRow(before.seed, nextRowIndex)]);
       nextRowIndex++;
-      rowEvents.push(Object.freeze({
+      enteredRows++;
+      if(captureRowTrace)rowEvents.push(Object.freeze({
         entered, exited, exitedBlocked: Object.freeze(exitedBlocked),
         after: freezeSharedEnvelope(freezeState({ ...after, cells, blocked }), queue, nextRowIndex),
       }));
@@ -1393,7 +1452,7 @@ export function applySharedWomboCelestialMove(state: SharedWomboCelestialState, 
       cells = seam.state.cells;
     }
     if ((finalIdentity(before) ? scanFinalWomboGroups : scanSharedWomboGroups)(cells).groups.length > 0) return fail('invalidFinalState');
-    const bonus = bonusMovesForWaves(waves.length, before.rulesetId === WOMBO_EXTENDED_RULESET_ID);
+    const bonus = bonusMovesForWaves(waves.length, before.rulesetId === WOMBO_EXTENDED_RULESET_ID || refillIdentity(before));
     const moveLimit = add(before.moveLimit, bonus);
     const probe = freezeState({ ...after, cells, blocked, moveLimit, status: 'in_progress',
       score: add(before.score, scoreDelta), bonusMovesGranted: add(before.bonusMovesGranted, bonus),
@@ -1427,6 +1486,19 @@ export function replaySharedWomboCelestial(seed: number, moves: readonly Move[],
 /** Pure final v4 replay. Legacy v3 proofs retain their original generator. */
 export function replayFinalWomboCelestial(seed: number, moves: readonly Move[], extendedBonus = false) {
   let state = startFinalWomboCelestial(seed, extendedBonus);
+  for (const move of moves) {
+    if (state.board.status === 'ended') return { ok: false as const, reason: 'game_ended', state };
+    const out = applySharedWomboCelestialMove(state, move);
+    if (!out.ok) return out;
+    state = out.state;
+  }
+  return { ok: true as const, state };
+}
+
+
+/** Pure new-epoch replay; a runtime worker must pace long transcripts. */
+export function replayRefillWomboCelestial(seed: number, moves: readonly Move[]) {
+  let state = startRefillWomboCelestial(seed);
   for (const move of moves) {
     if (state.board.status === 'ended') return { ok: false as const, reason: 'game_ended', state };
     const out = applySharedWomboCelestialMove(state, move);

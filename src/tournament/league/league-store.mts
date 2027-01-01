@@ -6,9 +6,14 @@
  * leaderboard JSON remains version-compatible.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readSummitTop20, parseSummitRows, rankValidatedSummitRows, SUMMIT_INDEXED_SEASON_SQL, SUMMIT_LIMIT, SummitProjectionIntegrityError, LEAGUE_OWNED_GROUP_SQL, validateLeagueEvidence, SUMMIT_REVISION_HEADER_SQL, SUMMIT_REVISION_FULL_SQL, LEAGUE_GROUP_REVISION_HEADER_SQL, LEAGUE_GROUP_REVISION_FULL_SQL } from './summit-top20.mts';
+import { nextSummitTier } from './summit-increment.mts';
+import { readRevisionVerifiedLeagueBoard } from './league-evidence-cache.mts';
+import { hasVerifiedLeagueHotPath } from '../verification/staging-verification-api.mts';
 import type pg from 'pg';
 import { utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { authorizePublishedSeries } from '../results/f2b-publication.mts';
+import { CertifiedResultAuthorityCandidate } from '../results/verified-evidence-certificate.mts';
 import {
   assignBalancedGroups,
   settleLeagueSeason,
@@ -61,6 +66,7 @@ export function projectionDigest(input: {
 }
 
 export async function leagueSchemaReady(db: Queryable): Promise<boolean> {
+  if(hasVerifiedLeagueHotPath(db))return true;
   const result = await db.query(`SELECT to_regclass('public.league_season') AS rel`);
   return result.rows[0]?.rel != null;
 }
@@ -94,12 +100,15 @@ export async function writeVerifiedLeagueProjection(
   db: Queryable,
   seriesId: string,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<'written' | 'duplicate' | 'rejected' | 'deferred'> {
-  if (!isPool(db)) return writeVerifiedLeagueProjectionInTx(db, seriesId, provenanceKey);
+  if(testOnlyCertificateAuthorityCandidate &&
+    !(testOnlyCertificateAuthorityCandidate instanceof CertifiedResultAuthorityCandidate))throw new Error('CERTIFICATE_TEST_ONLY_REQUIRED');
+  if (!isPool(db)) return writeVerifiedLeagueProjectionInTx(db, seriesId, provenanceKey,testOnlyCertificateAuthorityCandidate);
   const client = await db.connect();
   try {
     await client.query('BEGIN');
-    const outcome = await writeVerifiedLeagueProjectionInTx(client, seriesId, provenanceKey);
+    const outcome = await writeVerifiedLeagueProjectionInTx(client, seriesId, provenanceKey,testOnlyCertificateAuthorityCandidate);
     await client.query('COMMIT');
     return outcome;
   } catch (error) {
@@ -118,52 +127,64 @@ async function writeVerifiedLeagueProjectionInTx(
   db: Queryable,
   seriesId: string,
   provenanceKey: string,
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<'written' | 'duplicate' | 'rejected' | 'deferred'> {
-  const authorized = await authorizePublishedSeries(db as pg.Pool, seriesId, provenanceKey);
+  const certified=testOnlyCertificateAuthorityCandidate
+    ? await testOnlyCertificateAuthorityCandidate.readOne(db as pg.Pool,seriesId):null;
+  if(testOnlyCertificateAuthorityCandidate&&!certified)return 'rejected';
+  const authorized=testOnlyCertificateAuthorityCandidate
+    ? certified!.result : await authorizePublishedSeries(db as pg.Pool,seriesId,provenanceKey);
   if (!authorized.authorized) return 'rejected';
-  const proof = await db.query(
-    `SELECT c.series_id::text AS series_id,
-            c.player_id,
-            c.original_utc_date::text AS original_utc_date,
-            cat.score AS score_all,
-            easy.score AS score_easy,
-            medium.score AS score_medium,
-            hard.score AS score_hard,
-            COALESCE(b.awarded, FALSE) AS on_time_awarded,
-            p.provenance_seal
-       FROM tournament_daily_claim c
-       JOIN tournament_daily_series_completion done ON done.series_id = c.series_id
-       JOIN tournament_f2b_trusted_provenance p ON p.series_id = c.series_id
-       JOIN tournament_daily_result_category cat
-         ON cat.series_id = c.series_id AND cat.category = 'ALL'
-       JOIN tournament_daily_result_category easy
-         ON easy.series_id = c.series_id AND easy.category = 'EASY'
-       JOIN tournament_daily_result_category medium
-         ON medium.series_id = c.series_id AND medium.category = 'MEDIUM'
-       JOIN tournament_daily_result_category hard
-         ON hard.series_id = c.series_id AND hard.category = 'HARD'
-       LEFT JOIN tournament_on_time_badge b ON b.series_id = c.series_id
-      WHERE c.series_id = $1::uuid
-        AND c.status = 'COMPLETED'`,
-    [seriesId],
-  );
-  if (proof.rows.length !== 1) return 'rejected';
-  const row = proof.rows[0]!;
-  const playerId = authorized.playerId;
-  const originalUtcDate = authorized.originalUtcDate;
-  const weekStart = weekStartUtc(originalUtcDate);
-  const scoreAll = authorized.all;
-  const seal = String(row.provenance_seal);
-  if (
-    String(row.player_id) !== playerId ||
-    String(row.original_utc_date).slice(0, 10) !== originalUtcDate ||
-    Number(row.score_all) !== scoreAll ||
-    Number(row.score_easy) !== authorized.easy ||
-    Number(row.score_medium) !== authorized.medium ||
-    Number(row.score_hard) !== authorized.hard ||
-    (row.on_time_awarded === true) !== authorized.onTimeAwarded
-  ) {
-    return 'rejected';
+  const playerId=authorized.playerId;
+  const originalUtcDate=authorized.originalUtcDate;
+  const weekStart=weekStartUtc(originalUtcDate);
+  const scoreAll=authorized.all;
+  let seal:string;
+  if(certified){
+    // Certificate binds the provenance seal and all six individual scores
+    // in the same SQL snapshot. No full engine replay or second score read.
+    seal=certified.provenanceSeal;
+  }else{
+    const proof = await db.query(
+      `SELECT c.series_id::text AS series_id,
+              c.player_id,
+              c.original_utc_date::text AS original_utc_date,
+              cat.score AS score_all,
+              easy.score AS score_easy,
+              medium.score AS score_medium,
+              hard.score AS score_hard,
+              COALESCE(b.awarded, FALSE) AS on_time_awarded,
+              p.provenance_seal
+         FROM tournament_daily_claim c
+         JOIN tournament_daily_series_completion done ON done.series_id = c.series_id
+         JOIN tournament_f2b_trusted_provenance p ON p.series_id = c.series_id
+         JOIN tournament_daily_result_category cat
+           ON cat.series_id = c.series_id AND cat.category = 'ALL'
+         JOIN tournament_daily_result_category easy
+           ON easy.series_id = c.series_id AND easy.category = 'EASY'
+         JOIN tournament_daily_result_category medium
+           ON medium.series_id = c.series_id AND medium.category = 'MEDIUM'
+         JOIN tournament_daily_result_category hard
+           ON hard.series_id = c.series_id AND hard.category = 'HARD'
+         LEFT JOIN tournament_on_time_badge b ON b.series_id = c.series_id
+        WHERE c.series_id = $1::uuid
+          AND c.status = 'COMPLETED'`,
+      [seriesId],
+    );
+    if (proof.rows.length !== 1) return 'rejected';
+    const row = proof.rows[0]!;
+    seal = String(row.provenance_seal);
+    if (
+      String(row.player_id) !== playerId ||
+      String(row.original_utc_date).slice(0, 10) !== originalUtcDate ||
+      Number(row.score_all) !== scoreAll ||
+      Number(row.score_easy) !== authorized.easy ||
+      Number(row.score_medium) !== authorized.medium ||
+      Number(row.score_hard) !== authorized.hard ||
+      (row.on_time_awarded === true) !== authorized.onTimeAwarded
+    ) {
+      return 'rejected';
+    }
   }
   const digest = projectionDigest({
     seriesId,
@@ -172,13 +193,22 @@ async function writeVerifiedLeagueProjectionInTx(
     scoreAll,
     provenanceSeal: seal,
   });
+  // 0026 pins membership and maintains group capacity transactionally. A
+  // shared season lock blocks FINAL but no longer serializes unrelated
+  // players. Historical schema keeps its former exclusive season lock.
+  const indexed=(await leagueSummitSchema(db)).indexed;
   const season = await db.query(
-    `SELECT season_id, state FROM league_season WHERE week_start = $1::date FOR UPDATE`,
+    indexed ? `SELECT season_id,state FROM league_season WHERE week_start=$1::date FOR SHARE`
+      : `SELECT season_id,state FROM league_season WHERE week_start=$1::date FOR UPDATE`,
     [weekStart],
   );
   if (season.rows.length === 1 && String(season.rows[0]!.state) === 'FINAL') {
     return 'rejected';
   }
+  if(indexed)await db.query(
+    `SELECT pg_advisory_xact_lock(763983,hashtext($1||chr(31)||$2))`,
+    [weekStart,playerId],
+  );
   const existing = await db.query(
     `SELECT projection_digest, score_all, player_id
        FROM league_verified_score_projection WHERE series_id = $1::uuid`,
@@ -235,8 +265,8 @@ async function writeVerifiedLeagueProjectionInTx(
     }
   }
   if (season.rows.length !== 1) return 'deferred';
-  await ensureLateEntrantMembership(db, playerId, weekStart, nowMs);
-  await refreshWeeklyProjection(db, playerId, weekStart, nowMs);
+  await ensureLateEntrantMembership(db, playerId, weekStart, nowMs,indexed);
+  await refreshWeeklyProjection(db, playerId, weekStart, nowMs, String(season.rows[0]!.season_id),indexed);
   const ready = await db.query(
     `SELECT 1
        FROM league_player_membership m
@@ -250,9 +280,15 @@ async function writeVerifiedLeagueProjectionInTx(
   return outcome;
 }
 
+async function leagueSummitSchema(db: Queryable): Promise<{ready:boolean;indexed:boolean;revisioned:boolean}> {
+  if(hasVerifiedLeagueHotPath(db))return {ready:true,indexed:true,revisioned:true};
+  const result = await db.query(`SELECT to_regclass('public.league_summit_tier') AS rel,
+      to_regclass('public.league_weekly_tier_score_idx') IS NOT NULL AS indexed,
+      to_regclass('public.league_evidence_revision') IS NOT NULL AS revisioned`);
+  return {ready:result.rows[0]?.rel != null,indexed:result.rows[0]?.indexed===true,revisioned:result.rows[0]?.revisioned===true};
+}
 async function leagueSummitSchemaReady(db: Queryable): Promise<boolean> {
-  const result = await db.query(`SELECT to_regclass('public.league_summit_tier') AS rel`);
-  return result.rows[0]?.rel != null;
+  return (await leagueSummitSchema(db)).ready;
 }
 
 async function resolveHighestPopulatedTier(
@@ -352,6 +388,7 @@ export async function ensureLateEntrantMembership(
   playerId: string,
   weekStart: string,
   nowMs: number,
+  knownIndexed?:boolean,
 ): Promise<void> {
   if (!(await leagueSchemaReady(db))) return;
   const season = await db.query(
@@ -392,7 +429,20 @@ export async function ensureLateEntrantMembership(
   }
   if (tierIndex < 0 || tierIndex >= loaded.policy.tiers.length) tierIndex = 0;
   const tier = loaded.policy.tiers[tierIndex]!;
-  const openGroup = await db.query(
+  const indexedSeats=knownIndexed??((await db.query(`SELECT to_regclass('public.league_group_seat') IS NOT NULL AS indexed`)).rows[0]?.indexed===true);
+  // Only new membership for the same season/tier contends on allocation.
+  // A deterministic lowest group ID is preserved; no SKIP LOCKED reshuffle.
+  if(indexedSeats)await db.query(
+    `SELECT pg_advisory_xact_lock(763984,hashtext($1||chr(31)||$2::text))`,[seasonId,tierIndex],
+  );
+  // On 0026 the partial index yields only an actually available group.
+  // The existing season lifecycle writer lock pins the available seat until
+  // the AFTER INSERT membership trigger makes the capacity change durable.
+  const openGroup = indexedSeats ? await db.query(
+    `SELECT group_id FROM league_group_seat
+      WHERE season_id=$1 AND tier_index=$2 AND seats_used<capacity
+      ORDER BY group_id ASC LIMIT 1`, [seasonId,tierIndex],
+  ) : await db.query(
     `SELECT g.group_id, COUNT(m.player_id)::int AS n
        FROM league_competition_group g
        LEFT JOIN league_player_membership m
@@ -408,7 +458,10 @@ export async function ensureLateEntrantMembership(
   if (openGroup.rows.length === 1) {
     groupId = String(openGroup.rows[0]!.group_id);
   } else {
-    const count = await db.query(
+    const count = indexedSeats ? await db.query(
+      `SELECT COALESCE((SELECT next_ordinal FROM league_tier_group_cursor
+        WHERE season_id=$1 AND tier_index=$2),0)::int AS n`,[seasonId,tierIndex],
+    ) : await db.query(
       `SELECT COUNT(*)::int AS n FROM league_competition_group
         WHERE season_id = $1 AND tier_index = $2`,
       [seasonId, tierIndex],
@@ -468,51 +521,120 @@ async function refreshWeeklyProjection(
   playerId: string,
   weekStart: string,
   nowMs: number,
+  seasonId: string,
+  indexed:boolean,
 ): Promise<void> {
-  const season = await db.query(
-    `SELECT season_id FROM league_season WHERE week_start = $1::date`,
-    [weekStart],
-  );
-  if (season.rows.length !== 1) return;
-  const seasonId = String(season.rows[0]!.season_id);
+  // Caller holds FINAL fence + per-player lock (or historic exclusive season
+  // lock). One lookup supplies pinned tier and prior eligibility/digest.
   const membership = await db.query(
-    `SELECT group_id FROM league_player_membership WHERE season_id = $1 AND player_id = $2`,
-    [seasonId, playerId],
+    `SELECT m.group_id,m.tier_index,m.league_id,m.division,
+            COALESCE(w.series_count,0) AS before_count,w.projection_digest AS before_digest
+       FROM league_player_membership m LEFT JOIN league_weekly_score_projection w
+         ON w.season_id=m.season_id AND w.player_id=m.player_id
+      WHERE m.season_id=$1 AND m.player_id=$2`,
+    [seasonId,playerId],
   );
-  if (membership.rows.length !== 1) return;
-  const groupId = String(membership.rows[0]!.group_id);
-  const agg = await db.query(
+  if(membership.rows.length!==1)return;
+  const member=membership.rows[0]!;
+  const groupId=String(member.group_id);
+  // At most seven immutable official days, not a cohort-wide calculation.
+  const agg=await db.query(
     `SELECT COALESCE(SUM(score_all),0)::bigint AS total_score,
             COUNT(*)::int AS series_count,
             COALESCE(string_agg(projection_digest, ',' ORDER BY original_utc_date), '') AS digest_src
-       FROM league_verified_score_projection
-      WHERE player_id = $1 AND week_start = $2::date`,
-    [playerId, weekStart],
+       FROM league_verified_score_projection WHERE player_id=$1 AND week_start=$2::date`,
+    [playerId,weekStart],
   );
-  const total = Number(agg.rows[0]!.total_score);
-  const count = Number(agg.rows[0]!.series_count);
-  const digest = createHash('sha256')
-    .update(`${seasonId}|${playerId}|${total}|${count}|${String(agg.rows[0]!.digest_src)}`)
-    .digest('hex');
-  await db.query(
+  const total=Number(agg.rows[0]!.total_score),count=Number(agg.rows[0]!.series_count);
+  const beforeCount=Number(member.before_count);
+  if(!Number.isSafeInteger(total)||total<0||!Number.isSafeInteger(count)||count<1||count>7||beforeCount>count)
+    throw new LeagueReadError('PROJECTION_TAMPERED');
+  const digest=createHash('sha256')
+    .update(`${seasonId}|${playerId}|${total}|${count}|${String(agg.rows[0]!.digest_src)}`).digest('hex');
+  // The upsert is skipped on an exact repeat, including updated_at_ms.
+  const changed=await db.query(
     `INSERT INTO league_weekly_score_projection (
-        season_id, player_id, group_id, total_score, series_count, projection_digest, updated_at_ms
+        season_id,player_id,group_id,total_score,series_count,projection_digest,updated_at_ms
       ) VALUES ($1,$2,$3,$4,$5,$6,$7)
-      ON CONFLICT (season_id, player_id) DO UPDATE
-        SET group_id = EXCLUDED.group_id,
-            total_score = EXCLUDED.total_score,
-            series_count = EXCLUDED.series_count,
-            projection_digest = EXCLUDED.projection_digest,
-            updated_at_ms = EXCLUDED.updated_at_ms`,
-    [seasonId, playerId, groupId, total, count, digest, nowMs],
+      ON CONFLICT (season_id,player_id) DO UPDATE SET
+        group_id=EXCLUDED.group_id,total_score=EXCLUDED.total_score,
+        series_count=EXCLUDED.series_count,projection_digest=EXCLUDED.projection_digest,
+        updated_at_ms=EXCLUDED.updated_at_ms
+      WHERE (league_weekly_score_projection.group_id,league_weekly_score_projection.total_score,
+             league_weekly_score_projection.series_count,league_weekly_score_projection.projection_digest)
+        IS DISTINCT FROM (EXCLUDED.group_id,EXCLUDED.total_score,EXCLUDED.series_count,EXCLUDED.projection_digest)
+      RETURNING player_id`,
+    [seasonId,playerId,groupId,total,count,digest,nowMs],
   );
-  await refreshSummitTier(db, seasonId, nowMs);
+  if(indexed){
+    if(changed.rows.length===1)await applyIndexedSummitChange(db,seasonId,member,beforeCount,nowMs);
+    return;
+  }
+  if(!(await leagueSummitSchemaReady(db)))return;
+  const current=(await db.query(
+    `SELECT tier_index,league_id,division,eligible_count FROM league_summit_tier WHERE season_id=$1`,
+    [seasonId],
+  )).rows[0];
+  let transition;
+  try{
+    transition=nextSummitTier(current?{tierIndex:Number(current.tier_index),leagueId:String(current.league_id),
+      division:Number(current.division),eligibleCount:Number(current.eligible_count)}:null,
+      {tierIndex:Number(member.tier_index),leagueId:String(member.league_id),division:Number(member.division),
+        beforeCount,afterCount:count,changed:changed.rows.length===1});
+  }catch{throw new LeagueReadError('PROJECTION_TAMPERED');}
+  if(transition.kind==='repair'){
+    // One authoritative reconciliation for absent or demonstrably stale
+    // metadata (also supported by existing lifecycle/bootstrap tooling).
+    await refreshSummitTier(db,seasonId,nowMs);return;
+  }
+  if(transition.kind==='unchanged')return;
+  const next=transition.tier;
+  const updated=await db.query(
+    `UPDATE league_summit_tier SET tier_index=$2,league_id=$3,division=$4,
+        eligible_count=$5,revision=revision+1,updated_at_ms=$6
+      WHERE season_id=$1 RETURNING season_id`,
+    [seasonId,next.tierIndex,next.leagueId,next.division,next.eligibleCount,nowMs],
+  );
+  if(updated.rows.length!==1)throw new LeagueReadError('PROJECTION_TAMPERED');
+}
+
+/** Atomic summary update at the END of an independent player transaction.
+ * Only first eligibility or a changed score in the active tier writes this
+ * row. No season-wide scan and no stale read-modify-write. */
+async function applyIndexedSummitChange(db:Queryable,seasonId:string,member:Record<string,unknown>,
+  beforeCount:number,nowMs:number):Promise<void>{
+  const tier=Number(member.tier_index),league=String(member.league_id),division=Number(member.division);
+  if(!Number.isSafeInteger(tier)||tier<0||!Number.isSafeInteger(division)||division<0)
+    throw new LeagueReadError('PROJECTION_TAMPERED');
+  const args=[seasonId,tier,league,division,nowMs];
+  const changed=beforeCount===0 ? await db.query(
+    `INSERT INTO league_summit_tier(season_id,tier_index,league_id,division,eligible_count,revision,updated_at_ms)
+      VALUES($1,$2,$3,$4,1,1,$5)
+      ON CONFLICT(season_id) DO UPDATE SET
+        tier_index=EXCLUDED.tier_index,league_id=EXCLUDED.league_id,division=EXCLUDED.division,
+        eligible_count=CASE WHEN league_summit_tier.tier_index<EXCLUDED.tier_index
+                            THEN 1 ELSE league_summit_tier.eligible_count+1 END,
+        revision=league_summit_tier.revision+1,
+        updated_at_ms=GREATEST(league_summit_tier.updated_at_ms,EXCLUDED.updated_at_ms)
+      WHERE league_summit_tier.tier_index<EXCLUDED.tier_index OR
+        (league_summit_tier.tier_index=EXCLUDED.tier_index AND
+          (league_summit_tier.league_id,league_summit_tier.division)=(EXCLUDED.league_id,EXCLUDED.division))
+      RETURNING season_id`,args)
+    : await db.query(
+    `UPDATE league_summit_tier SET revision=revision+1,updated_at_ms=GREATEST(updated_at_ms,$5)
+      WHERE season_id=$1 AND tier_index=$2 AND league_id=$3 AND division=$4 RETURNING season_id`,args);
+  if(changed.rows.length===1)return;
+  // No mutation for a lower tier. An absent/lower/mismatched summary in the
+  // migrated schema is corruption, not authority to rebuild on each score.
+  const current=(await db.query(`SELECT tier_index FROM league_summit_tier WHERE season_id=$1`,[seasonId])).rows[0];
+  if(!current||Number(current.tier_index)<=tier)throw new LeagueReadError('PROJECTION_TAMPERED');
 }
 
 export async function drainLeagueProjectionOutbox(
   db: Queryable,
   limit = 25,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<number> {
   if (!(await leagueSchemaReady(db))) return 0;
   const pending = (await relationReady(db, 'tournament_daily_claim'))
@@ -536,7 +658,7 @@ export async function drainLeagueProjectionOutbox(
       );
   let written = 0;
   for (const row of pending.rows) {
-    const outcome = await writeVerifiedLeagueProjection(db, String(row.series_id), provenanceKey);
+    const outcome = await writeVerifiedLeagueProjection(db, String(row.series_id), provenanceKey,testOnlyCertificateAuthorityCandidate);
     if (outcome === 'written' || outcome === 'duplicate') written += 1;
   }
   return written;
@@ -546,10 +668,11 @@ export async function drainLeagueProjectionOutboxUntilIdle(
   db: Queryable,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
   batchSize = 25,
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<number> {
   let written = 0;
   for (let i = 0; i < 40; i++) {
-    const batch = await drainLeagueProjectionOutbox(db, batchSize, provenanceKey);
+    const batch = await drainLeagueProjectionOutbox(db, batchSize, provenanceKey,testOnlyCertificateAuthorityCandidate);
     written += batch;
     if (batch < batchSize) break;
   }
@@ -565,7 +688,16 @@ export async function weekLeagueProjectionComplete(
   db: Queryable,
   weekStart: string,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<boolean> {
+  if(testOnlyCertificateAuthorityCandidate &&
+    !(testOnlyCertificateAuthorityCandidate instanceof CertifiedResultAuthorityCandidate))throw new Error('CERTIFICATE_TEST_ONLY_REQUIRED');
+  if(testOnlyCertificateAuthorityCandidate){
+    for(const relation of ['league_score_projection_outbox','tournament_daily_claim',
+      'tournament_daily_series_completion','tournament_f2b_trusted_provenance','league_verified_score_projection']){
+      if(!await relationReady(db,relation))return false;
+    }
+  }
   if (await relationReady(db, 'league_score_projection_outbox') && await relationReady(db, 'tournament_daily_claim')) {
     const pending = await db.query(
       `SELECT 1
@@ -586,26 +718,56 @@ export async function weekLeagueProjectionComplete(
     const series = await db.query(
       `SELECT c.series_id::text AS series_id
          FROM tournament_daily_claim c
-         JOIN tournament_daily_series_completion done ON done.series_id = c.series_id
-         JOIN tournament_f2b_trusted_provenance p ON p.series_id = c.series_id
+         ${testOnlyCertificateAuthorityCandidate?'':`JOIN tournament_daily_series_completion done ON done.series_id = c.series_id
+         JOIN tournament_f2b_trusted_provenance p ON p.series_id = c.series_id`}
         WHERE c.status = 'COMPLETED'
           AND c.original_utc_date >= $1::date
           AND c.original_utc_date < ($1::date + 7)`,
       [weekStart],
     );
-    for (const row of series.rows) {
-      const seriesId = String(row.series_id);
-      const authorized = await authorizePublishedSeries(db as pg.Pool, seriesId, provenanceKey);
-      if (!authorized.authorized) return false;
-      const projected = await db.query(
-        `SELECT 1 FROM league_verified_score_projection WHERE series_id = $1::uuid`,
-        [seriesId],
-      );
-      if (projected.rows.length !== 1) return false;
-      authorizedByPlayer.set(
-        authorized.playerId,
-        (authorizedByPlayer.get(authorized.playerId) ?? 0) + authorized.all,
-      );
+    if(testOnlyCertificateAuthorityCandidate){
+      // Compare complete certificate coverage and projection rows, in bounded
+      // batches instead of replaying each official game under the league lock.
+      const ids=series.rows.map(row=>String(row.series_id));
+      if(new Set(ids).size!==ids.length)return false;
+      for(let offset=0;offset<ids.length;offset+=1000){
+        const batch=ids.slice(offset,offset+1000);
+        const certified=await testOnlyCertificateAuthorityCandidate.readBatch(db as pg.Pool,batch);
+        if(certified.length!==batch.length)return false;
+        const projections=await db.query(
+          `SELECT series_id::text,player_id,to_char(original_utc_date,'YYYY-MM-DD') AS original_utc_date,
+            score_all,score_easy,score_medium,score_hard,on_time_awarded,provenance_seal,projection_digest
+            FROM league_verified_score_projection WHERE series_id=ANY($1::uuid[])`,[batch]);
+        if(projections.rows.length!==batch.length)return false;
+        const byId=new Map(projections.rows.map(row=>[String(row.series_id),row]));
+        for(const {result,provenanceSeal} of certified){
+          const row=byId.get(result.seriesId);
+          if(!row||row.player_id!==result.playerId||row.original_utc_date!==result.originalUtcDate||
+            Number(row.score_all)!==result.all||Number(row.score_easy)!==result.easy||
+            Number(row.score_medium)!==result.medium||Number(row.score_hard)!==result.hard||
+            row.on_time_awarded!==result.onTimeAwarded||row.provenance_seal!==provenanceSeal||
+            row.projection_digest!==projectionDigest({seriesId:result.seriesId,playerId:result.playerId,
+              originalUtcDate:result.originalUtcDate,scoreAll:result.all,provenanceSeal}))return false;
+          const total=(authorizedByPlayer.get(result.playerId)??0)+result.all;
+          if(!Number.isSafeInteger(total))return false;
+          authorizedByPlayer.set(result.playerId,total);
+        }
+      }
+    }else{
+      for (const row of series.rows) {
+        const seriesId = String(row.series_id);
+        const authorized = await authorizePublishedSeries(db as pg.Pool, seriesId, provenanceKey);
+        if (!authorized.authorized) return false;
+        const projected = await db.query(
+          `SELECT 1 FROM league_verified_score_projection WHERE series_id = $1::uuid`,
+          [seriesId],
+        );
+        if (projected.rows.length !== 1) return false;
+        authorizedByPlayer.set(
+          authorized.playerId,
+          (authorizedByPlayer.get(authorized.playerId) ?? 0) + authorized.all,
+        );
+      }
     }
   }
   if (await relationReady(db, 'tournament_f2c_settlement')) {
@@ -649,125 +811,55 @@ export async function readLeagueStandings(
   db: Queryable,
   playerId: string,
 ): Promise<Record<string, unknown>> {
-  if (!(await leagueSchemaReady(db))) throw new LeagueReadError('SCHEMA_NOT_READY');
-  const season = await db.query(
-    `SELECT s.season_id, s.week_start::text AS week_start, s.state, s.policy_id,
-            p.open_main_leagues, p.subdivision_count, p.nothingness_open, p.nothingness_quota
-       FROM league_season s
-       JOIN league_policy_version p ON p.policy_id = s.policy_id
-      ORDER BY s.week_start DESC LIMIT 1`,
-  );
-  if (season.rows.length !== 1) throw new LeagueReadError('LEAGUE_SEASON_MISSING');
-  const seasonRow = season.rows[0]!;
-  const seasonId = String(seasonRow.season_id);
-  const membership = await db.query(
-    `SELECT tier_index, group_id, league_id, division, inactive_streak
-       FROM league_player_membership
-      WHERE season_id = $1 AND player_id = $2`,
-    [seasonId, playerId],
-  );
-  if (membership.rows.length !== 1) {
-    return {
-      state: String(seasonRow.state),
-      weekStart: String(seasonRow.week_start).slice(0, 10),
-      membership: null,
-      rows: [],
-      self: null,
-    };
+  const schema=hasVerifiedLeagueHotPath(db)?{rel:true,revisioned:true}:(await db.query(
+    `SELECT to_regclass('public.league_season') AS rel,
+        to_regclass('public.league_evidence_revision') IS NOT NULL AS revisioned`)).rows[0];
+  if(schema?.rel==null)throw new LeagueReadError('SCHEMA_NOT_READY');
+  const revisioned=schema.revisioned===true&&isPool(db);
+  let result:{rows:Record<string,unknown>[]};
+  try{
+    result=revisioned?{rows:await readRevisionVerifiedLeagueBoard(db,{
+      header:LEAGUE_GROUP_REVISION_HEADER_SQL,full:LEAGUE_GROUP_REVISION_FULL_SQL,
+    },[playerId,LEAGUE_GROUP_ROW_LIMIT+1],projectionDigest,true,LEAGUE_GROUP_ROW_LIMIT+1)}:
+      await db.query(LEAGUE_OWNED_GROUP_SQL,[playerId,LEAGUE_GROUP_ROW_LIMIT+1]);
+  }catch(error){
+    if(error instanceof SummitProjectionIntegrityError)throw new LeagueReadError('PROJECTION_TAMPERED');
+    throw error;
   }
-  const groupId = String(membership.rows[0]!.group_id);
-  const ranked = await db.query(
-    `SELECT m.player_id,
-            COALESCE(w.total_score, 0)::bigint AS total_score,
-            COALESCE(w.series_count, 0)::int AS series_count,
-            w.projection_digest
-       FROM league_player_membership m
-       LEFT JOIN league_weekly_score_projection w
-         ON w.season_id = m.season_id AND w.player_id = m.player_id
-      WHERE m.season_id = $1 AND m.group_id = $2
-      ORDER BY COALESCE(w.total_score, 0) DESC, m.player_id ASC
-      LIMIT $3`,
-    [seasonId, groupId, LEAGUE_GROUP_ROW_LIMIT],
-  );
-  if (ranked.rows.length > LEAGUE_GROUP_ROW_LIMIT) {
-    throw new LeagueReadError('GROUP_BOUND_EXCEEDED');
-  }
-  for (const row of ranked.rows) {
-        if (Number(row.series_count) > 0) {
-      const check = await db.query(
-        `SELECT series_id::text AS series_id, projection_digest, score_all, provenance_seal,
-                original_utc_date::text AS original_utc_date, player_id
-           FROM league_verified_score_projection
-          WHERE player_id = $1 AND week_start = $2::date`,
-        [String(row.player_id), String(seasonRow.week_start).slice(0, 10)],
-      );
-      if (check.rows.length !== Number(row.series_count)) {
-        throw new LeagueReadError('PROJECTION_TAMPERED');
-      }
-      let recomputed = 0;
-      for (const series of check.rows) {
-        const digest = projectionDigest({
-          seriesId: String(series.series_id),
-          playerId: String(series.player_id),
-          originalUtcDate: String(series.original_utc_date).slice(0, 10),
-          scoreAll: Number(series.score_all),
-          provenanceSeal: String(series.provenance_seal),
-        });
-        if (digest !== String(series.projection_digest)) {
-          throw new LeagueReadError('PROJECTION_TAMPERED');
-        }
-        recomputed += Number(series.score_all);
-      }
-      if (recomputed !== Number(row.total_score)) {
-        throw new LeagueReadError('PROJECTION_TAMPERED');
-      }
+  const season=result.rows[0];
+  if(!season)throw new LeagueReadError('LEAGUE_SEASON_MISSING');
+  const weekStart=String(season.week_start),state=String(season.state);
+  if(season.group_id===null)return {state,weekStart,membership:null,rows:[],self:null};
+  if(result.rows.length>LEAGUE_GROUP_ROW_LIMIT)throw new LeagueReadError('GROUP_BOUND_EXCEEDED');
+  const seen=new Set<string>();
+  try{
+    for(const row of result.rows){
+      if(row.player_id===null||seen.has(String(row.player_id)))throw new SummitProjectionIntegrityError();
+      seen.add(String(row.player_id));if(!revisioned)validateLeagueEvidence(row,projectionDigest,true);
     }
+  }catch(error){
+    if(error instanceof SummitProjectionIntegrityError)throw new LeagueReadError('PROJECTION_TAMPERED');
+    throw error;
   }
-  const scores = ranked.rows.map((row) => ({
-    playerId: String(row.player_id),
-    score: Number(row.total_score),
-  }));
-  const groupSize = ranked.rows.length;
-  const zoneCap = groupSize <= 1 ? 0 : Math.floor(groupSize / 2);
-  const rows = [];
-  for (let i = 0; i < scores.length; i++) {
-    const score = scores[i]!.score;
-    const rank = 1 + scores.filter((item) => item.score > score).length;
-    let zone = 'stay';
-    if (String(seasonRow.state) !== 'FINAL' && zoneCap > 0 && Number(ranked.rows[i]!.series_count) > 0) {
-      if (rank <= zoneCap) zone = 'promote';
-      else if (rank > groupSize - zoneCap) zone = 'relegate';
+  if(!seen.has(playerId))throw new LeagueReadError('PROJECTION_TAMPERED');
+  const groupSize=result.rows.length,zoneCap=groupSize<=1?0:Math.floor(groupSize/2);
+  let previousScore:number|undefined,rank=0;
+  const rows=result.rows.map((row,i)=>{
+    const score=Number(row.total_score);
+    if(previousScore!==undefined&&score>previousScore)throw new LeagueReadError('PROJECTION_TAMPERED');
+    if(score!==previousScore)rank=i+1;
+    previousScore=score;
+    let zone='stay';
+    if(state!=='FINAL'&&zoneCap>0&&Number(row.series_count)>0){
+      if(rank<=zoneCap)zone='promote';
+      else if(rank>groupSize-zoneCap)zone='relegate';
     }
-    rows.push({
-      playerId: scores[i]!.playerId,
-      score,
-      rank,
-      displayPosition: i + 1,
-      self: scores[i]!.playerId === playerId,
-      zone,
-    });
-  }
-  const self = rows.find((row) => row.self) ?? null;
-  const result = await db.query(
-    `SELECT zone, movement_kind, from_tier_index, to_tier_index, competition_rank, weekly_score
-       FROM league_season_result WHERE season_id = $1 AND player_id = $2`,
-    [seasonId, playerId],
-  );
-  return {
-    state: String(seasonRow.state),
-    weekStart: String(seasonRow.week_start).slice(0, 10),
-    membership: {
-      leagueId: String(membership.rows[0]!.league_id),
-      division: Number(membership.rows[0]!.division),
-      groupId,
-      tierIndex: Number(membership.rows[0]!.tier_index),
-    },
-    rows,
-    self,
-    finalResult: result.rows[0] ?? null,
-    weekEndUtc: addUtcDays(String(seasonRow.week_start).slice(0, 10), 7),
-    engineReplayCount: 0,
-  };
+    return {playerId:String(row.player_id),score,rank,displayPosition:i+1,self:row.player_id===playerId,zone};
+  });
+  return {state,weekStart,membership:{leagueId:String(season.league_id),division:Number(season.division),
+    groupId:String(season.group_id),tierIndex:Number(season.tier_index)},rows,
+    self:rows.find(row=>row.self)??null,finalResult:season.final_result??null,
+    weekEndUtc:addUtcDays(weekStart,7),engineReplayCount:0};
 }
 
 export async function readLeagueToday(
@@ -820,6 +912,7 @@ export async function settleLeagueAfterTrustedFinal(
   pool: pg.Pool,
   weekStart: string,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<'settled' | 'already_final' | 'skipped'> {
   if (!(await leagueSchemaReady(pool))) return 'skipped';
   const season = await pool.query(
@@ -827,7 +920,7 @@ export async function settleLeagueAfterTrustedFinal(
     [weekStart],
   );
   if (season.rows.length !== 1) return 'skipped';
-  await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
+  await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey,25,testOnlyCertificateAuthorityCandidate);
   if (String(season.rows[0]!.state) === 'FINAL') {
     await awardFinalizedLeagueBadges(pool, {
       seasonId: String(season.rows[0]!.season_id),
@@ -838,8 +931,8 @@ export async function settleLeagueAfterTrustedFinal(
   // verifies every replay and projection. An identical preflight would replay
   // the full week twice without adding a correctness guarantee.
   try {
-    const result = await persistLeagueSettlement(pool, String(season.rows[0]!.season_id), provenanceKey);
-    await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
+    const result = await persistLeagueSettlement(pool, String(season.rows[0]!.season_id), provenanceKey,testOnlyCertificateAuthorityCandidate);
+    await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey,25,testOnlyCertificateAuthorityCandidate);
     return result.alreadyFinal ? 'already_final' : 'settled';
   } catch (error) {
     if (error instanceof LeagueReadError && error.code === 'PROJECTION_PENDING') return 'skipped';
@@ -851,6 +944,7 @@ export async function persistLeagueSettlement(
   pool: pg.Pool,
   seasonId: string,
   provenanceKey: string = process.env.PZD_F2B_PROVENANCE_KEY ?? '',
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate,
 ): Promise<{ alreadyFinal: boolean; settlementId: string }> {
   const client = await pool.connect();
   let outcome: { alreadyFinal: boolean; settlementId: string };
@@ -877,7 +971,7 @@ export async function persistLeagueSettlement(
       [weekStart],
     );
     if (f2c.rows.length !== 1) throw new LeagueReadError('WEEK_NOT_FINAL');
-    if (!(await weekLeagueProjectionComplete(client, weekStart, provenanceKey))) {
+    if (!(await weekLeagueProjectionComplete(client, weekStart, provenanceKey,testOnlyCertificateAuthorityCandidate))) {
       throw new LeagueReadError('PROJECTION_PENDING');
     }
     const seed = String(row.lottery_seed_hex ?? '');
@@ -937,6 +1031,10 @@ export async function persistLeagueSettlement(
     const nowMs = Date.now();
     // A delayed FINAL must not advertise a promotion/demotion which cannot
     // be applied to already pinned next-week members (or award Rising Star).
+    // Existing next-week writers use FOR SHARE; pin that row exclusively
+    // before deciding whether movements can still be applied. The global
+    // lifecycle lock order remains previous season -> next season.
+    await client.query(`SELECT 1 FROM league_season WHERE week_start=$1::date FOR UPDATE`,[addUtcDays(weekStart,7)]);
     const frozenNext = await client.query(
       `SELECT 1 FROM league_season s
         WHERE s.week_start = $1::date AND (
@@ -1097,7 +1195,7 @@ async function persistNextSeasonMemberships(
 ): Promise<void> {
   const nextWeek = addUtcDays(input.previousWeekStart, 7);
   const existing = await client.query(
-    `SELECT season_id FROM league_season WHERE week_start = $1::date`,
+    `SELECT season_id FROM league_season WHERE week_start = $1::date FOR UPDATE`,
     [nextWeek],
   );
   if (existing.rows.length === 1) {
@@ -1167,106 +1265,12 @@ async function persistNextSeasonMemberships(
   await refreshSummitTier(client, nextSeasonId, input.nowMs);
 }
 
-const SUMMIT_PAGE_LIMIT = 20;
 const SUMMIT_FORBIDDEN_QUERY = [
-  'league',
-  'leagueId',
-  'tier',
-  'tierIndex',
-  'division',
-  'groupId',
+  'league','leagueId','tier','tierIndex','division','groupId','cursor',
 ] as const;
 
 export function summitQueryRejected(url: URL): boolean {
   return SUMMIT_FORBIDDEN_QUERY.some((key) => url.searchParams.has(key));
-}
-
-function encodeSummitCursor(body: {
-  seasonId: string;
-  tierIndex: number;
-  revision: number;
-  score: number;
-  playerId: string;
-}): string {
-  return Buffer.from(
-    JSON.stringify({
-      v: 1,
-      board: 'summit',
-      seasonId: body.seasonId,
-      tierIndex: body.tierIndex,
-      revision: body.revision,
-      score: body.score,
-      playerId: body.playerId,
-    }),
-    'utf8',
-  ).toString('base64url');
-}
-
-function decodeSummitCursor(token: string): {
-  seasonId: string;
-  tierIndex: number;
-  revision: number;
-  score: number;
-  playerId: string;
-} | null {
-  try {
-    const parsed = JSON.parse(Buffer.from(token, 'base64url').toString('utf8')) as Record<
-      string,
-      unknown
-    >;
-    if (parsed.v !== 1 || parsed.board !== 'summit') return null;
-    if (typeof parsed.seasonId !== 'string' || parsed.seasonId.length < 1) return null;
-    if (!Number.isSafeInteger(parsed.tierIndex) || Number(parsed.tierIndex) < 0) return null;
-    if (!Number.isSafeInteger(parsed.revision) || Number(parsed.revision) < 1) return null;
-    if (!Number.isSafeInteger(parsed.score) || Number(parsed.score) < 0) return null;
-    if (typeof parsed.playerId !== 'string' || parsed.playerId.length < 1) return null;
-    return {
-      seasonId: parsed.seasonId,
-      tierIndex: Number(parsed.tierIndex),
-      revision: Number(parsed.revision),
-      score: Number(parsed.score),
-      playerId: parsed.playerId,
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function assertWeeklyProjectionIntegrity(
-  db: Queryable,
-  weekStart: string,
-  playerId: string,
-  seriesCount: number,
-  totalScore: number,
-): Promise<void> {
-  if (seriesCount <= 0) return;
-  const check = await db.query(
-    `SELECT series_id::text AS series_id, projection_digest, score_all, provenance_seal,
-            original_utc_date::text AS original_utc_date, player_id
-       FROM league_verified_score_projection
-      WHERE player_id = $1 AND week_start = $2::date`,
-    [playerId, weekStart],
-  );
-  if (check.rows.length !== seriesCount) {
-    throw new LeagueReadError('PROJECTION_TAMPERED');
-  }
-  let recomputed = 0;
-  for (const series of check.rows) {
-    const digest = projectionDigest({
-      seriesId: String(series.series_id),
-      playerId: String(series.player_id),
-      originalUtcDate: String(series.original_utc_date).slice(0, 10),
-      scoreAll: Number(series.score_all),
-      provenanceSeal: String(series.provenance_seal),
-    });
-    if (digest !== String(series.projection_digest)) {
-      throw new LeagueReadError('PROJECTION_TAMPERED');
-    }
-    recomputed += Number(series.score_all);
-  }
-  if (recomputed !== totalScore) {
-    throw new LeagueReadError('PROJECTION_TAMPERED');
-  }
 }
 
 export async function readLeagueSummit(
@@ -1274,8 +1278,10 @@ export async function readLeagueSummit(
   playerId: string,
   cursorToken: string | null,
 ): Promise<Record<string, unknown>> {
-  if (!(await leagueSchemaReady(db))) throw new LeagueReadError('SCHEMA_NOT_READY');
-  if (!(await leagueSummitSchemaReady(db))) throw new LeagueReadError('SCHEMA_NOT_READY');
+  if (cursorToken !== null) throw new LeagueReadError('MALFORMED_REQUEST');
+  const summitSchema=await leagueSummitSchema(db);
+  if (!summitSchema.ready) throw new LeagueReadError('SCHEMA_NOT_READY');
+  if(summitSchema.indexed) return readIndexedSummit(db,playerId,summitSchema.revisioned&&isPool(db));
   const season = await db.query(
     `SELECT s.season_id, s.week_start::text AS week_start, s.state
        FROM league_season s
@@ -1314,89 +1320,13 @@ export async function readLeagueSummit(
       engineReplayCount: 0,
     };
   }
-  let cursorScore: number | null = null;
-  let cursorPlayer: string | null = null;
-  if (cursorToken) {
-    const cursor = decodeSummitCursor(cursorToken);
-    if (!cursor) throw new LeagueReadError('MALFORMED_REQUEST');
-    if (
-      cursor.seasonId !== seasonId ||
-      cursor.tierIndex !== resolved.tierIndex ||
-      cursor.revision !== resolved.revision
-    ) {
-      throw new LeagueReadError('SNAPSHOT_CHANGED');
-    }
-    cursorScore = cursor.score;
-    cursorPlayer = cursor.playerId;
+  let rows;
+  try {
+    rows=await readSummitTop20(db,{seasonId,tierIndex:resolved.tierIndex,weekStart,playerId},projectionDigest);
+  } catch(error) {
+    if(error instanceof SummitProjectionIntegrityError)throw new LeagueReadError('PROJECTION_TAMPERED');
+    throw error;
   }
-  const ranked = await db.query(
-    `SELECT m.player_id, m.league_id, m.division,
-            w.total_score, w.series_count
-       FROM league_player_membership m
-       JOIN league_weekly_score_projection w
-         ON w.season_id = m.season_id AND w.player_id = m.player_id
-      WHERE m.season_id = $1
-        AND m.tier_index = $2
-        AND w.series_count > 0
-        AND (
-          $3::bigint IS NULL
-          OR w.total_score < $3
-          OR (w.total_score = $3 AND m.player_id > $4)
-        )
-      ORDER BY w.total_score DESC, m.player_id ASC
-      LIMIT $5`,
-    [seasonId, resolved.tierIndex, cursorScore, cursorPlayer, SUMMIT_PAGE_LIMIT + 1],
-  );
-  const page = ranked.rows.slice(0, SUMMIT_PAGE_LIMIT);
-  for (const row of page) {
-    await assertWeeklyProjectionIntegrity(
-      db,
-      weekStart,
-      String(row.player_id),
-      Number(row.series_count),
-      Number(row.total_score),
-    );
-  }
-  const pageScores = [...new Set(page.map((row) => Number(row.total_score)))];
-  const higherByScore = new Map<number, number>();
-  for (const score of pageScores) {
-    const higher = await db.query(
-      `SELECT COUNT(*)::int AS n
-         FROM league_player_membership m
-         JOIN league_weekly_score_projection w
-           ON w.season_id = m.season_id AND w.player_id = m.player_id
-        WHERE m.season_id = $1
-          AND m.tier_index = $2
-          AND w.series_count > 0
-          AND w.total_score > $3`,
-      [seasonId, resolved.tierIndex, score],
-    );
-    higherByScore.set(score, Number(higher.rows[0]?.n ?? 0));
-  }
-  const higherThan = (score: number) => higherByScore.get(score) ?? 0;
-  const rows = page.map((row, index) => {
-    const score = Number(row.total_score);
-    return {
-      playerId: String(row.player_id),
-      score,
-      rank: 1 + higherThan(score),
-      displayPosition: 1 + higherThan(score),
-      self: String(row.player_id) === playerId,
-      leagueId: String(row.league_id),
-      division: Number(row.division),
-    };
-  });
-  const last = page[page.length - 1];
-  const nextCursor =
-    ranked.rows.length > SUMMIT_PAGE_LIMIT && last
-      ? encodeSummitCursor({
-          seasonId,
-          tierIndex: resolved.tierIndex,
-          revision: resolved.revision,
-          score: Number(last.total_score),
-          playerId: String(last.player_id),
-        })
-      : null;
   return {
     state: String(seasonRow.state),
     weekStart,
@@ -1408,9 +1338,42 @@ export async function readLeagueSummit(
       revision: resolved.revision,
     },
     rows,
-    nextCursor,
+    nextCursor: null,
     engineReplayCount: 0,
   };
+}
+
+async function readIndexedSummit(db:Queryable,playerId:string,revisioned:boolean):Promise<Record<string,unknown>>{
+  let result:{rows:Record<string,unknown>[]};
+  try{
+    result=revisioned?{rows:await readRevisionVerifiedLeagueBoard(db,{
+      header:SUMMIT_REVISION_HEADER_SQL,full:SUMMIT_REVISION_FULL_SQL,
+    },[SUMMIT_LIMIT],projectionDigest,false,SUMMIT_LIMIT)}:
+      await db.query(SUMMIT_INDEXED_SEASON_SQL,[SUMMIT_LIMIT]);
+  }catch(error){
+    if(error instanceof SummitProjectionIntegrityError)throw new LeagueReadError('PROJECTION_TAMPERED');
+    throw error;
+  }
+  const first=result.rows[0];
+  if(!first)throw new LeagueReadError('LEAGUE_SEASON_MISSING');
+  const weekStart=String(first.week_start),state=String(first.state);
+  if(first.actual_tier===null&&first.tier_index===null&&first.player_id===null)
+    return {state,weekStart,summit:null,rows:[],nextCursor:null,engineReplayCount:0};
+  const tierIndex=Number(first.tier_index),eligibleCount=Number(first.eligible_count),revision=Number(first.revision);
+  if(first.actual_tier===null||first.tier_index===null||tierIndex!==Number(first.actual_tier)||
+    !Number.isSafeInteger(tierIndex)||tierIndex<0||!Number.isSafeInteger(eligibleCount)||eligibleCount<1||
+    !Number.isSafeInteger(revision)||revision<1||result.rows.length!==Math.min(SUMMIT_LIMIT,eligibleCount)||
+    result.rows.some(row=>row.player_id===null||row.league_id!==first.summit_league_id||
+      Number(row.division)!==Number(first.summit_division)))
+    throw new LeagueReadError('PROJECTION_TAMPERED');
+  try{
+    const rows=revisioned?rankValidatedSummitRows(result.rows,playerId):parseSummitRows(result.rows,playerId,projectionDigest);
+    return {state,weekStart,summit:{tierIndex,eligibleCount,revision,leagueId:String(first.summit_league_id),
+      division:Number(first.summit_division)},rows,nextCursor:null,engineReplayCount:0};
+  }catch(error){
+    if(error instanceof SummitProjectionIntegrityError)throw new LeagueReadError('PROJECTION_TAMPERED');
+    throw error;
+  }
 }
 
 export type PublicLeagueCompetition = {
@@ -1478,7 +1441,8 @@ export async function readPublicLeagueCompetition(
   );
   const leagueRank = Number(leagueRankRow.rows[0]?.rank ?? 1);
   let summitRank: number | null = null;
-  if (seriesCount > 0 && (await leagueSummitSchemaReady(db))) {
+  const summitSchema=seriesCount>0 ? await leagueSummitSchema(db) : {ready:false,indexed:false};
+  if (seriesCount > 0 && summitSchema.ready) {
     const maintained = await db.query(
       `SELECT tier_index FROM league_summit_tier WHERE season_id = $1`,
       [seasonId],
@@ -1488,6 +1452,9 @@ export async function readPublicLeagueCompetition(
       : (await resolveHighestPopulatedTier(db, seasonId))?.tierIndex ?? null;
     if (summitTier != null && summitTier === tierIndex) {
       const summitRankRow = await db.query(
+        summitSchema.indexed ? `SELECT 1+COUNT(*)::int AS rank
+          FROM league_weekly_score_projection
+          WHERE season_id=$1 AND tier_index=$2 AND series_count>0 AND total_score>$3` :
         `SELECT 1 + COUNT(*)::int AS rank
            FROM league_player_membership m
            JOIN league_weekly_score_projection w

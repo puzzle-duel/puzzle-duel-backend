@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { LeagueLoadPacer } from '../verification/league-load-pacing.mts';
+import { leagueEvidenceCacheMetrics, withFullLeagueEvidenceBenchmark } from '../../../src/tournament/league/league-evidence-cache.mts';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createRequestPerformance, withRequestPerformance, finishRequestPerformance } from '../../../src/diagnostics/request-performance.mts';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -10,7 +15,7 @@ import { generateKeyPairSync, sign, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { ControllableClock, SystemUtcClock } from '../../../src/tournament/ingress/clock.mts';
 import { PostgresAdmissionJournal } from '../../../src/tournament/ingress/postgres-journal.mts';
-import { PostgresSeriesFenceStore } from '../../../src/tournament/ingress/series-fence.mts';
+import { PostgresSeriesFenceStore, lockWeeklySettlement, lockSeriesForTransaction } from '../../../src/tournament/ingress/series-fence.mts';
 import { PinnedRs256JwtVerifier } from '../../../src/tournament/auth/pinned-jwt-verifier.mts';
 import { PostgresVerifiedIdentitySessionStore } from '../../../src/tournament/auth/postgres-verified-sessions.mts';
 import { PostgresSeriesWriterStore } from '../../../src/tournament/auth/series-writer-binding.mts';
@@ -31,7 +36,8 @@ import {
 import { AtomicDeviceHandoffUnitOfWork } from '../../../src/tournament/adjudication/atomic-device-handoff.mts';
 import type { SessionAuthorizationGateway } from '../../../src/tournament/auth/session-authorization-gateway.mts';
 import { applyMigrations, loadMigrationFiles, assertMigrationStartupReady, assertCertificateMigrationCandidateReady, assertRotationMigrationCandidateReady, parseMigration, MigrationRefusal } from '../../../src/tournament/migrations/f2-migrator.mts';
-import { publishCelestialManifest } from '../../../src/tournament/uat/celestial-manifest-store.mts';
+import { publishCelestialManifest,loadCelestialEnginesForProof } from '../../../src/tournament/uat/celestial-manifest-store.mts';
+import { parseStored } from '../../../src/tournament/uat/postgres-utc-daily-manifests.mts';
 import { loadBoundCelestialEngine } from '../../../src/tournament/adjudication/celestial-plan-binding.mts';
 import { replayRanked, applyRankedMove, parseRankedInitial, rankedHash } from '../../../src/tournament/ruleset/ranked-ruleset.mts';
 import { CELESTIAL_RANKED_RULES, CELESTIAL_RANKED_GENERATOR, FINAL_CELESTIAL_RANKED_RULES, FINAL_CELESTIAL_RANKED_GENERATOR } from '../../../src/engine/dynamic-fun/celestial-ranked.mts';
@@ -39,13 +45,84 @@ import { F2CRankingService, formatUtcDate } from '../../../src/tournament/result
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
 import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
-import { assertEvidenceQueryParityCandidate, explainVerifiedEvidenceCandidate, issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate, persistRotatedCertificateCandidate, readRotatedCertificateBatchCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
+import { enqueueCommittedVerificationCandidate } from '../../../src/tournament/verification/committed-evidence.mts';
+import { claimVerification } from '../../../src/tournament/verification/verification-queue.mts';
+import { drainCertifiedBadgeProjectionCandidate } from '../../../src/tournament/verification/certified-badge-recovery-candidate.mts';
+import { assertEvidenceQueryParityCandidate, issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate, persistRotatedCertificateCandidate, readRotatedCertificateBatchCandidate, CertifiedResultAuthorityCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
 import { CertificateKeyPolicy, type CertificateKeyConfig } from '../../../src/tournament/results/certificate-key-policy.mts';
 import { backfillCertificateBatchCandidate, auditCertificateCoverageCandidate } from '../../../src/tournament/results/certificate-backfill-candidate.mts';
 import { resolveActiveSubgameOrdinal } from '../../../src/tournament/claims/active-ordinal.mts';
 import { runOfficialSeriesLiveRecoveryBatch } from '../../../src/tournament/progression/progression-live-recovery.mts';
 import { awardOfficialSeriesXp, progressionAwardWireForOfficialSeries } from '../../../src/tournament/progression/progression-awards.mts';
 import { reconcileLoyaltyAndUnstoppable } from '../../../src/tournament/badges/badge-evaluators.mts';
+import { readLeagueStandings, readLeagueSummit } from '../../../src/tournament/league/league-store.mts';
+import { bootstrapInitialLeagueSeason } from '../../../src/tournament/league/league-activation.mts';
+import { drainLeagueProjectionOutbox,weekLeagueProjectionComplete,writeVerifiedLeagueProjection } from '../../../src/tournament/league/league-store.mts';
+
+// Disposable CI database counters. Shared DB activity is not exclusive
+// service CPU; lock samples are point-in-time, not cumulative wait duration.
+async function pgLoadSample(pool:pg.Pool){
+  const result=await pool.query(`SELECT xact_commit::text,xact_rollback::text,
+    blks_read::text,blks_hit::text,temp_bytes::text,deadlocks::text,
+    (SELECT count(*)::int FROM pg_stat_activity
+      WHERE datname=current_database() AND wait_event_type='Lock') AS lock_waiters
+    FROM pg_stat_database WHERE datname=current_database()`);
+  assert.equal(result.rows.length,1);
+  return result.rows[0];
+}
+
+// CI's postgres service is an isolated Docker container. Its cgroup CPU is
+// distinct from Node HTTP/test and verification-worker process CPU.
+async function pgContainerCpuUsec():Promise<number|null>{
+  const container=process.env.PZD79_PG_CONTAINER_ID;
+  if(!container)return null;
+  assert.match(container,/^[a-f0-9]{12,64}$/);
+  const {stdout}=await promisify(execFile)('docker',['exec',container,'cat','/sys/fs/cgroup/cpu.stat'],
+    {timeout:10_000,maxBuffer:4096});
+  const match=/^usage_usec (\d+)$/m.exec(stdout);
+  assert.ok(match,'PG container cgroup v2 usage counter unavailable');
+  const value=Number(match[1]);
+  assert.ok(Number.isSafeInteger(value)&&value>=0);
+  return value;
+}
+function cpuDeltaMs(before:number|null,after:number|null):number|null{
+  if(before===null||after===null){assert.equal(before,after);return null;}
+  assert.ok(after>=before,'PG cgroup CPU counter regressed');
+  return (after-before)/1000;
+}
+function latencySummary(samples:number[]){
+  assert.ok(samples.length>0);
+  samples.sort((a,b)=>a-b);
+  const percentile=(p:number)=>samples[Math.ceil(samples.length*p)-1]!;
+  return {n:samples.length,p50Ms:percentile(.5),p95Ms:percentile(.95),p99Ms:percentile(.99),maxMs:samples.at(-1)!};
+}
+async function withPgLockSamples<T>(pool:pg.Pool,operation:()=>Promise<T>){
+  const totals={samples:0,lockWaiterSamples:0,maxLockWaiters:0};
+  let finished=false, failure:unknown, pending:Promise<void>=Promise.resolve();
+  const sample=async()=>{
+    const result=await pool.query(`SELECT count(*)::int AS waiters FROM pg_stat_activity
+      WHERE datname=current_database() AND wait_event_type='Lock'`);
+    const waiters=Number(result.rows[0]?.waiters);
+    assert.ok(Number.isSafeInteger(waiters)&&waiters>=0);
+    totals.samples++;
+    totals.lockWaiterSamples+=waiters;
+    totals.maxLockWaiters=Math.max(totals.maxLockWaiters,waiters);
+  };
+  await sample();
+  let inFlight=false;
+  const timer=setInterval(()=>{
+    if(finished||inFlight)return;
+    inFlight=true;
+    pending=sample().catch(error=>{failure=error;}).finally(()=>{inFlight=false;});
+  },5000);
+  try{
+    const result=await operation();
+    finished=true;clearInterval(timer);await pending;
+    if(failure)throw failure;
+    await sample();
+    return {result,lockSamples:totals};
+  }finally{finished=true;clearInterval(timer);await pending;}
+}
 
 const url = process.env.PZD_INGRESS_DATABASE_URL;
 assert.ok(url, 'PostgreSQL required for tournament HTTP E2E');
@@ -77,7 +154,7 @@ function buildManifest() {
   );
 }
 
-async function boot(celestial = false, finalEpoch = false) {
+async function boot(celestial = false, finalEpoch = false, testOnlyCertificateAuthorityCandidate?:CertifiedResultAuthorityCandidate) {
   // A real migrated DB for Celestial; do not drop the shared HTTP test schema
   // or mutate an existing pinned day.
   const dbName = celestial ? 'pzd_celestial_http_' + randomUUID().replaceAll('-', '') : null;
@@ -232,7 +309,7 @@ async function boot(celestial = false, finalEpoch = false) {
     pool,
     // Candidate ranked HTTP enabled only via explicit test gate — never production.
     rankedHttpGate: explicitTestRankedHttpGateConfig(),
-    ...(celestial ? { celestialWireTestEnabled: true, provenanceKey,
+    ...(celestial ? { celestialWireTestEnabled: true, provenanceKey, testOnlyCertificateAuthorityCandidate,
       rateLimit: { maxPerWindow: 1000, windowMs: 60_000 } } : {}),
     actualRuntimeEnv: { NODE_ENV: 'test' } as NodeJS.ProcessEnv,
     gameplayForSession: (gateway: SessionAuthorizationGateway) =>
@@ -247,24 +324,43 @@ async function boot(celestial = false, finalEpoch = false) {
         postgresUow: uow,
         deviceHandoffUow: handoffUow,
         resolveActiveOrdinal: (seriesKey, playerId) =>
-          resolveActiveSubgameOrdinal(pool, seriesKey, playerId),
+          resolveActiveSubgameOrdinal(pool, seriesKey, playerId, !!testOnlyCertificateAuthorityCandidate),
       }),
   });
 
   // Test-only measurement: fixed categories and numeric timings, never URLs,
   // player IDs, request bodies, keys or SQL. No production handler changes.
   const profiles: { kind: 'command' | 'board' | 'results'; elapsedMs: number; stages: ReturnType<typeof finishRequestPerformance> }[] = [];
+  const leagueReadMetrics={standings:{requests:0,replays:0,readStages:0,errors:0},summit:{requests:0,replays:0,readStages:0,errors:0}};
+  let fullLeagueEvidenceControl=false;
   const server = createServer((req, res) => {
     const path = (req.url ?? '').split('?')[0]!;
     const kind = req.method === 'POST' && path.endsWith('/commands') ? 'command' :
       req.method === 'GET' && path.endsWith('/board') ? 'board' :
       req.method === 'GET' && path.endsWith('/results') ? 'results' : null;
+    const leagueKind=req.method==='GET'&&path==='/v1/tournament/league/standings'?'standings':
+      req.method==='GET'&&path==='/v1/tournament/league/summit'?'summit':null;
+    if(celestial&&leagueKind){
+      const context=createRequestPerformance();
+      // The outer league_read timing is complete only after the awaited
+      // handler returns (response finish can occur before that finally).
+      void withRequestPerformance(context,()=>fullLeagueEvidenceControl
+        ?withFullLeagueEvidenceBenchmark(pool,()=>handler(req,res)):handler(req,res)).then(()=>{
+        const stages=finishRequestPerformance(context),metrics=leagueReadMetrics[leagueKind];
+        metrics.requests++;metrics.replays+=stages.publication_proof?.count??0;
+        metrics.readStages+=stages.league_read?.count??0;
+        if(res.statusCode!==200)metrics.errors++;
+      });return;
+    }
     if (!celestial || !kind) { void handler(req, res); return; }
     const context = createRequestPerformance();
     const start = performance.now();
     res.once('finish', () => {
       const stages = finishRequestPerformance(context);
-      if (res.statusCode === 200) profiles.push({ kind, elapsedMs: performance.now() - start, stages });
+      if (res.statusCode === 200) {
+        profiles.push({kind,elapsedMs:performance.now()-start,stages});
+        if(process.env.PZD79_ASYNC_LOAD==='1' && profiles.length>6000) profiles.splice(0,1000);
+      }
     });
     void withRequestPerformance(context, () => handler(req, res));
   });
@@ -275,9 +371,12 @@ async function boot(celestial = false, finalEpoch = false) {
   return {
     pool,
     base,
+    disposableDbUrl: dbName ? connection.toString() : undefined,
     bearer,
     today,
     profiles,
+    leagueReadMetrics,
+    setFullLeagueEvidenceControl:(enabled:boolean)=>{fullLeagueEvidenceControl=enabled;},
     uow,
     setCandidatePublisher,
     close: async () => {
@@ -398,17 +497,25 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.equal(rank.rows[0]!.playerId,session.playerId);assert.equal(rank.rows[0]!.score,results.all);
     }finally{await env.close();}
   });
-  for (const scenario of ['historical','concurrent','forced'] as const) it(scenario==='forced'
+  for (const scenario of ['historical','concurrent','forced','deferred'] as const) it(scenario==='deferred'
+    ? 'PZD-79 Celestial: committed H1 stays pending, deferred replay and certificate publish atomically'
+    : scenario==='forced'
     ? 'PZD-66 Celestial: forced RR conflict and post-commit response loss recover the exact H1 command'
     : scenario==='concurrent'
       ? 'PZD-66 Celestial: overlapping H1 finalizations and same-command retry preserve exactly-once publication'
       : 'Celestial: two authenticated players complete all six shared boards and publish equal replay-verified scores', async () => {
-    const concurrentFinalization=scenario!=='historical';
-    const env = await boot(true);
-    const previousProgressionFlag=process.env.PZD_PLAYER_PROGRESSION_ENABLED;
+    const concurrentFinalization=scenario==='concurrent'||scenario==='forced';
     const atomicRotation=[{id:'cert-v1',state:'active',secretHex:'11'.repeat(32)}] as const;
+    const certificateAuthority=scenario==='deferred'
+      ?new CertifiedResultAuthorityCandidate('test-only-celestial-http-publication-key',atomicRotation,atomicRotation[0].id)
+      :undefined;
+    const scenarioRules=scenario==='deferred'?FINAL_CELESTIAL_RANKED_RULES:CELESTIAL_RANKED_RULES;
+    const env = await boot(true,scenario==='deferred',certificateAuthority);
+    const previousProgressionFlag=process.env.PZD_PLAYER_PROGRESSION_ENABLED;
+    const previousProfileFlag=process.env.PZD_PUBLIC_PROFILE_ENABLED;
+    const previousVisibilityTerms=process.env.PZD_VISIBILITY_TERMS_VERSION;
     try {
-      if(scenario==='forced'){
+      if(scenario==='forced'||scenario==='deferred'){
         const rotationIdentity=await env.pool.query<{name:string}>('SELECT current_database() AS name');
         assert.match(rotationIdentity.rows[0]!.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
         await env.pool.query(readFileSync(join(__dirname,'../../../migrations/stage_f2/proposals/0017_rotatable_evidence_certificate.sql'),'utf8'));
@@ -418,7 +525,9 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         const identity=await env.pool.query<{name:string}>('SELECT current_database() AS name');
         const name=identity.rows[0]?.name;
         assert.ok(name && /^pzd_celestial_http_[0-9a-f]{32}$/.test(name));
-        for(const file of ['0011_player_badge_awards.sql','0014_player_progression.sql']){
+        for(const file of (scenario==='deferred'
+          ? ['0010_player_personal_best.sql','0011_player_badge_awards.sql','0012_player_public_profile.sql','0013_provider_photo_url.sql','0014_player_progression.sql','0018_adaptive_league_engine.sql']
+          : ['0011_player_badge_awards.sql','0014_player_progression.sql'])){
           const original=readFileSync(join(__dirname,'../../../migrations/staging',file),'utf8');
           const guard="current_database() <> 'pzd_staging'";
           assert.equal(original.split(guard).length,2);
@@ -434,6 +543,29 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         `);
         assert.equal(ready.rows[0]?.ready,true);
         process.env.PZD_PLAYER_PROGRESSION_ENABLED='true';
+        if(scenario==='deferred') {
+          await env.pool.query(readFileSync(join(__dirname,'../../../migrations/stage_f2/proposals/pzd79_async_verification_queue.sql'),'utf8'));
+          // Test-only role/DB substitution in this exact UUID-named disposable
+          // PG18 database. The separate role PG test runs the full owner/role
+          // guard too; benchmark must exercise actual 0026 indexed paths.
+          const identity=await env.pool.query<{name:string;role:string;version:number}>(`SELECT current_database() AS name,
+              current_user AS role,current_setting('server_version_num')::int AS version`);
+          const owner=identity.rows[0]!;
+          assert.equal(owner.name,name);assert.match(owner.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
+          assert.match(owner.role,/^[a-z][a-z0-9_]{0,62}$/);
+          assert.ok(owner.version>=180000&&owner.version<190000);
+          const isolatedHotPath=(id:string,suffix:string)=>{
+            const original=readFileSync(join(__dirname,'../../../migrations/staging/'+id+suffix),'utf8');
+            assert.ok(original.includes("current_database() <> 'pzd_staging'"));
+            return original.replaceAll("current_database() <> 'pzd_staging'",`current_database() <> '${owner.name}'`)
+              .replaceAll('pzd_migration_owner',owner.role);
+          };
+          for(const id of ['0026_league_indexed_hot_path','0029_league_evidence_revision']){
+            await env.pool.query(isolatedHotPath(id,'.sql'));
+            const indexedCheck=await env.pool.query(isolatedHotPath(id,'.verify.sql'));
+            assert.ok(Array.isArray(indexedCheck)&&indexedCheck.some(result=>result.rows[0]?.['?column?']==='PASS'));
+          }
+        }
       }
       async function open(sub: string) {
         const authorization = env.bearer(sub);
@@ -444,8 +576,9 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         const session = await response.json() as {playerId:string;sessionSecret:string};
         return {
           playerId: session.playerId,
+          subject: sub,
           headers: { authorization, 'x-pzd-session-secret': session.sessionSecret,
-            'content-type': 'application/json', 'x-pzd-ranked-rules': CELESTIAL_RANKED_RULES },
+            'content-type': 'application/json', 'x-pzd-ranked-rules': scenarioRules },
         };
       }
       const a = await open('celestial-http-a');
@@ -475,8 +608,8 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.equal(other.status,404);
       assert.equal((await fetch(path(players[0]!,'/board'),{headers:legacyHeaders})).status,426);
       type WireBoard = {ordinal:number;boardRevision:number;writerGeneration:number;stateHash:string;
-        resultsPublished:boolean;awaitAdvance:boolean;seriesScore:number;state:{cursor:number;preview:unknown[];board:{turnsUsed:number;score:number;status:string;boardSize:number;moveLimit:number}}};
-      type WireMove = {decision:string;stateHash:string;scoreDelta:number;duplicateReplay:boolean;terminal:boolean;authoritativeBoard?:WireBoard;
+        resultsPublished:boolean;awaitAdvance:boolean;verificationState?:'pending'|'delayed'|'rejected';seriesScore:number;state:{cursor:number;preview:unknown[];board:{turnsUsed:number;score:number;status:string;boardSize:number;moveLimit:number}}};
+      type WireMove = {decision:string;stateHash:string;scoreDelta:number;duplicateReplay:boolean;terminal:boolean;awaitAdvance:boolean;authoritativeBoard?:WireBoard;
         admissionResult:{celestialPresentation:{snapshot:WireBoard['state'];comboCount:number;events:unknown[]}}};
       function assertPublic(value:unknown) {
         const json=JSON.stringify(value);
@@ -506,6 +639,31 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.deepEqual(initialCheckpoint, { count: 0, last: null });
       const scores:number[]=[];
       const loadMoves: {ordinal:number;move:{offerIndex:0|1|2;tap:{row:number;column:number}}}[]=[];
+      const runIsolatedWorker=async(expected:number,waitForArrivals=false)=>{
+        assert.ok(env.disposableDbUrl);
+        const docker=process.env.PZD79_ASYNC_DOCKER_WORKER==='1';
+        const result=await promisify(execFile)(docker?'docker':process.execPath,docker?[
+          'run','--rm','--network','host','--cpus','0.25','--memory','512m',
+          '--cap-drop','ALL','--security-opt','no-new-privileges','--read-only',
+          '-v',process.cwd()+':/workspace:ro','-w','/workspace',
+          '-e','PZD_ASYNC_TEST_DB_URL','-e','PZD_ASYNC_REQUIRE_CPU_QUOTA=1',
+          '-e','PZD_PLAYER_PROGRESSION_ENABLED',
+          '-e','PZD_ASYNC_TEST_EXPECTED_ARRIVALS',
+          'node:26-bookworm','node','--experimental-strip-types',
+          'test/tournament/verification/isolated-worker-harness.mts',
+        ]:['--experimental-strip-types',join(__dirname,'../verification/isolated-worker-harness.mts')],
+        {env:{...process.env,PZD_ASYNC_TEST_DB_URL:env.disposableDbUrl,
+          PZD_ASYNC_TEST_EXPECTED_ARRIVALS:waitForArrivals?String(expected):''},
+          timeout:waitForArrivals?180_000:120*60_000,maxBuffer:64*1024});
+        const lines=result.stdout.split('\n').filter(line=>line.startsWith('PZD79_WORKER_SUMMARY '));
+        assert.equal(lines.length,1);
+        const metrics=JSON.parse(lines[0]!.slice('PZD79_WORKER_SUMMARY '.length)) as {
+          jobs:number;proofs:number;errors:number;cpuMs:number;elapsedMs:number;maxJobMs:number;quotaCores:number|null;first25:{count:number;cpuMs:number;elapsedMs:number};last25:{count:number;cpuMs:number;elapsedMs:number};};
+        assert.equal(metrics.jobs,expected);assert.equal(metrics.proofs,expected);assert.equal(metrics.errors,0);
+        assert.ok(metrics.cpuMs>=0&&metrics.elapsedMs>0&&metrics.maxJobMs>0);
+        if(docker)assert.ok(metrics.quotaCores!==null&&metrics.quotaCores<=0.25);
+        return metrics;
+      };
       let acceptedMoves=0;
       let totalRows=0;
       for(let ordinal=1;ordinal<=6;ordinal++){
@@ -513,6 +671,32 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         const binding=await store.get(first.seriesId,first.playerId,ordinal);
         assert.ok(binding?.rankedInitialJson);
         const engine=await loadBoundCelestialEngine(env.pool,binding);
+        if(scenario==='deferred'&&ordinal===1){
+          // Real disposable PG: warm both caches then verify fresh ownership
+          // and persisted-byte checks still fail closed. The test transaction
+          // rolls back the deliberately corrupted private row.
+          const client=await env.pool.connect();
+          try{
+            await client.query('BEGIN');
+            const {rows}=await client.query<{manifest_digest:string;manifest_text:string;content_version:string}>(`
+              SELECT m.manifest_digest,m.manifest_text,m.content_version FROM public.tournament_daily_claim c
+                JOIN public.tournament_utc_daily_manifest m ON m.manifest_digest=c.manifest_digest
+                WHERE c.series_id=$1::uuid AND c.player_id=$2`,[first.seriesId,first.playerId]);
+            assert.equal(rows.length,1);
+            const manifest=parseStored(rows[0]!.manifest_text,rows[0]!.manifest_digest.trim(),rows[0]!.content_version);
+            assert.equal((await loadCelestialEnginesForProof(client,manifest)).length,6);
+            assert.equal(await loadBoundCelestialEngine(client,binding),engine);
+            await assert.rejects(loadBoundCelestialEngine(client,{...binding,playerId:'not-the-claim-owner'}),/CELESTIAL_PLAN_BINDING_INVALID/);
+            await client.query("SET LOCAL session_replication_role = 'replica'");
+            const changed=await client.query(`UPDATE public.tournament_celestial_row_plan
+              SET row_payload=set_byte(row_payload,0,255) WHERE manifest_digest=$1 AND subgame_ordinal=1`,[manifest.digest]);
+            assert.equal(changed.rowCount,1);
+            await assert.rejects(loadBoundCelestialEngine(client,binding));
+            await assert.rejects(loadCelestialEnginesForProof(client,manifest));
+          }finally{await client.query('ROLLBACK');client.release();}
+          const restored=await loadBoundCelestialEngine(env.pool,binding);
+          assert.deepEqual(restored.restore(binding.rankedInitialJson,true),engine.restore(binding.rankedInitialJson,true));
+        }
         let state=engine.restore(binding.rankedInitialJson,true);
         let boards=await Promise.all(players.map(read));
         assert.equal(boards[0]!.ordinal,ordinal);
@@ -538,14 +722,255 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           }
           assert.ok(chosen && best && best.result.kind==='applied','at least one safe move');
           const move=chosen;
-          if(scenario==='historical') loadMoves.push({ordinal,move});
+          if(scenario==='deferred') loadMoves.push({ordinal,move});
           const before=boards;
           const bodies=boards.map(view=>({commandType:'move',
             idempotencyKey:'celestial-'+ordinal+'-'+state.board.turnsUsed,
             move:{offerIndex:move.offerIndex,tap:[move.tap.row,move.tap.column],
               expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}}));
           let receipts: WireMove[];
-          if (ordinal===6 && best.state.board.status==='ended' && concurrentFinalization) {
+          if (ordinal===6 && best.state.board.status==='ended' && scenario==='deferred') {
+            // Test-only H1 atomically stores the receipt + queue job.
+            // No full publication proof or rewards on its HTTP request.
+            env.uow.setSixGamePublisher(null);
+            env.uow.setTestOnlyDeferredVerificationCandidate(true);
+            env.uow.setFaultHooks({inject:point=>{
+              if(point==='before_commit')throw new Error('deferred ingress commit fault');
+            }});
+            try{
+              const failed=await fetch(path(players[0]!,'/commands'),{method:'POST',headers:players[0]!.headers,body:JSON.stringify(bodies[0])});
+              assert.equal(failed.status,503,await failed.clone().text());
+              await failed.text();
+            }finally{env.uow.clearFaultHooks();}
+            const rolledBack=await env.pool.query(`
+              SELECT j.outcome,j.result_json,
+                (SELECT count(*)::int FROM tournament_verification_job) AS jobs
+              FROM command_admission_journal j WHERE j.series_key=$1 AND j.idempotency_key=$2
+            `,[players[0]!.seriesId,bodies[0]!.idempotencyKey]);
+            assert.deepEqual(rolledBack.rows,[{outcome:'pending',result_json:null,jobs:0}]);
+            receipts=await Promise.all(players.map((p,i)=>command(p,bodies[i])));
+            const duplicate=await command(players[0]!,bodies[0]);
+            assert.equal(duplicate.duplicateReplay,true);
+            assert.deepEqual(duplicate.admissionResult,receipts[0]!.admissionResult);
+            for(const receipt of receipts){
+              assert.equal(receipt.terminal,true);
+              assert.equal(receipt.awaitAdvance,true);
+              if(receipt.authoritativeBoard)assert.equal(receipt.authoritativeBoard.resultsPublished,false);
+            }
+            for(const player of players){
+              const pending=await fetch(path(player,'/results'),{headers:player.headers});
+              assert.equal(pending.status,202,await pending.clone().text());
+              assert.deepEqual(await pending.json(),{seriesId:player.seriesId,verificationState:'pending'});
+              const pendingBoard=await read(player);
+              assert.equal(pendingBoard.verificationState,'pending');
+              assert.equal(pendingBoard.ordinal,6);
+              assert.equal(pendingBoard.resultsPublished,false);
+              const calendar=await fetch(env.base+'/v1/tournament/calendar',{headers:player.headers});
+              assert.equal(calendar.status,200,await calendar.clone().text());
+              const overview=await calendar.json() as {days:{date:string;canResume:boolean;canViewResults:boolean;status:string;verificationState?:string;verifiedScore:number|null}[]};
+              const day=overview.days.find(entry=>entry.date===env.today);
+              assert.ok(day);
+              assert.equal(day.status,'IN_PROGRESS');
+              assert.equal(day.canResume,false);
+              assert.equal(day.canViewResults,true);
+              assert.equal(day.verificationState,'pending');
+              assert.equal(day.verifiedScore,null);
+            }
+            for(const profile of env.profiles.filter(p=>p.kind==='command').slice(-2)){
+              assert.equal(profile.stages.publication,undefined);
+              assert.equal(profile.stages.publication_proof,undefined);
+            }
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,0);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_progression_award')).rows[0].n,0);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_personal_best')).rows[0].n,0);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM league_score_projection_outbox')).rows[0].n,0);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_badge_award')).rows[0].n,0);
+            for(const [i,player] of players.entries()){
+              const tx=await env.pool.connect();
+              try {
+                await tx.query('BEGIN');
+                await lockWeeklySettlement(tx);
+                await lockSeriesForTransaction(tx,player.seriesId);
+                const row=await tx.query('SELECT admission_id FROM command_admission_journal WHERE series_key=$1 AND player_id=$2 AND idempotency_key=$3 AND outcome=$4',
+                  [player.seriesId,player.playerId,bodies[i]!.idempotencyKey,'applied']);
+                assert.equal(row.rowCount,1);
+                // The H1 transaction already inserted the job; this must
+                // never create a missing queue row even during reconciliation.
+                const queued=await tx.query('SELECT final_admission_id,state FROM tournament_verification_job WHERE series_id=$1::uuid',[player.seriesId]);
+                assert.deepEqual(queued.rows,[{final_admission_id:row.rows[0].admission_id,state:'pending'}]);
+                assert.equal(await enqueueCommittedVerificationCandidate(tx,player.seriesId,row.rows[0].admission_id),'existing');
+                await tx.query('COMMIT');
+              } finally {try{await tx.query('ROLLBACK');}finally{tx.release();}}
+            }
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM tournament_verification_job WHERE state='pending'")).rows[0].n,2);
+            const key='test-only-celestial-http-publication-key';
+            const workerPublisher=new F2BPublicationService(env.pool,{
+              provenanceKey:key,manifests:buildManifest(),enableUtcDailyManifests:true,
+              testOnlyAtomicCertificateCandidate:true,testOnlyRotation:atomicRotation,
+            });
+            const lease=await claimVerification(env.pool);
+            assert.ok(lease);
+            // A change to any sealed input must prevent using a stale proof.
+            await env.pool.query('UPDATE series_fence_state SET score=score+1 WHERE series_key=$1',[lease.seriesId]);
+            try {
+              await assert.rejects(workerPublisher.verifyAndPublishCommittedCandidate(lease),/VERIFICATION_EVIDENCE_CHANGED/);
+              assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,0);
+            } finally {
+              await env.pool.query('UPDATE series_fence_state SET score=score-1 WHERE series_key=$1',[lease.seriesId]);
+            }
+            // Publication transaction fault: no certificate/XP intent/league
+            // intent or record may escape the rollback. Reusing the still-live
+            // lease here is a deliberate fault test, not the normal worker loop.
+            const rollbackPublisher=new F2BPublicationService(env.pool,{
+              provenanceKey:key,manifests:buildManifest(),enableUtcDailyManifests:true,
+              testOnlyAtomicCertificateCandidate:true,testOnlyRotation:atomicRotation,
+              hooks:{inject:point=>{if(point==='before_commit')throw new Error('deferred commit fault');}},
+            });
+            await assert.rejects(rollbackPublisher.verifyAndPublishCommittedCandidate(lease),/deferred commit fault/);
+            const empty=await env.pool.query(`
+              SELECT (SELECT count(*)::int FROM tournament_daily_series_completion) AS publications,
+                (SELECT count(*)::int FROM tournament_rotatable_evidence_certificate) AS certificates,
+                (SELECT count(*)::int FROM player_progression_live_recovery) AS xp_intents,
+                (SELECT count(*)::int FROM league_score_projection_outbox) AS league_intents,
+                (SELECT count(*)::int FROM player_personal_best) AS records`);
+            assert.deepEqual(empty.rows[0],{publications:0,certificates:0,xp_intents:0,league_intents:0,records:0});
+            const perf=createRequestPerformance();
+            await withRequestPerformance(perf,()=>workerPublisher.verifyAndPublishCommittedCandidate(lease));
+            assert.equal(finishRequestPerformance(perf).publication_proof?.count,1);
+            await assert.rejects(workerPublisher.verifyAndPublishCommittedCandidate(lease),/VERIFICATION_LEASE_LOST/);
+            const childMetrics=await runIsolatedWorker(1);
+            assert.equal(childMetrics.proofs,1);
+            assert.equal(await claimVerification(env.pool),null);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM tournament_verification_job WHERE state='published' AND badge_projection_pending")).rows[0].n,2);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_progression_award')).rows[0].n,0);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_progression_live_recovery')).rows[0].n,2);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM league_score_projection_outbox')).rows[0].n,2);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_personal_best WHERE source='tournament'")).rows[0].n,6);
+            assert.ok(certificateAuthority);
+            const deniedAuthority=new CertifiedResultAuthorityCandidate(key,[
+              {id:'cert-v2',state:'active',secretHex:'22'.repeat(32)},{id:'cert-v1',state:'revoked'},
+            ],'cert-v1');
+            assert.equal(await deniedAuthority.readOne(env.pool,first.seriesId),null);
+            // A rotation may retire a key without invalidating existing
+            // verified results. Queue-bound reading uses the publication's
+            // immutable key ID, not the currently active signing key.
+            const rotatedAuthority=new CertifiedResultAuthorityCandidate(key,[
+              {id:'cert-v2',state:'active',secretHex:'22'.repeat(32)},
+              {id:'cert-v1',state:'retired',secretHex:'11'.repeat(32)},
+            ],'cert-v2',true);
+            const revokedQueueAuthority=new CertifiedResultAuthorityCandidate(key,[
+              {id:'cert-v2',state:'active',secretHex:'22'.repeat(32)},{id:'cert-v1',state:'revoked'},
+            ],'cert-v2',true);
+            assert.equal((await rotatedAuthority.readBatch(env.pool,players.map(p=>p.seriesId))).length,2);
+            assert.equal(await revokedQueueAuthority.readOne(env.pool,first.seriesId),null);
+            // Revocation must not fall back to strict replay to mint XP/league.
+            const recoveryEnv={PZD_PLAYER_PROGRESSION_ENABLED:'true'};
+            const denied=await awardOfficialSeriesXp(env.pool,first.playerId,first.seriesId,{
+              env:recoveryEnv,provenanceKey:key,testOnlyCertificateAuthorityCandidate:deniedAuthority});
+            assert.equal(denied?.trustRejected,true);
+            assert.equal(await writeVerifiedLeagueProjection(env.pool,first.seriesId,key,deniedAuthority),'rejected');
+            assert.equal(await drainCertifiedBadgeProjectionCandidate(env.pool,deniedAuthority),'deferred');
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_badge_award')).rows[0].n,0);
+            // Isolated fixture only: make the persisted retry due without sleeping.
+            await env.pool.query("UPDATE tournament_verification_job SET badge_projection_available_at=clock_timestamp() WHERE badge_projection_pending");
+            const badgePerf=createRequestPerformance();
+            const badgeOutcomes=await withRequestPerformance(badgePerf,()=>Promise.all([
+              drainCertifiedBadgeProjectionCandidate(env.pool,certificateAuthority),
+              drainCertifiedBadgeProjectionCandidate(env.pool,certificateAuthority),
+            ]));
+            assert.deepEqual(badgeOutcomes,['projected','projected']);
+            assert.equal(await drainCertifiedBadgeProjectionCandidate(env.pool,certificateAuthority),'idle');
+            assert.equal(finishRequestPerformance(badgePerf).publication_proof,undefined);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM tournament_verification_job WHERE badge_projection_pending")).rows[0].n,0);
+            for(const player of players)assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_badge_award WHERE player_id=$1 AND badge_id='loyalty'",[player.playerId])).rows[0].n,1);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_progression_award')).rows[0].n,0);
+            const wrongOwner=await awardOfficialSeriesXp(env.pool,players[1]!.playerId,first.seriesId,{
+              env:recoveryEnv,provenanceKey:key,testOnlyCertificateAuthorityCandidate:certificateAuthority});
+            assert.equal(wrongOwner?.ownershipRejected,true);
+            const options={env:recoveryEnv,provenanceKey:key,nowMs:Date.now()+1000,
+              testOnlyCertificateAuthorityCandidate:certificateAuthority};
+            const recoveryPerf=createRequestPerformance();
+            await withRequestPerformance(recoveryPerf,()=>Promise.all([
+              runOfficialSeriesLiveRecoveryBatch(env.pool,options),runOfficialSeriesLiveRecoveryBatch(env.pool,options),
+            ]));
+            assert.equal(finishRequestPerformance(recoveryPerf).publication_proof,undefined);
+            for(const player of players){
+              const receipt=await progressionAwardWireForOfficialSeries(env.pool,player.playerId,player.seriesId,recoveryEnv);
+              assert.equal(receipt?.xpDelta,100);
+              assert.equal(receipt?.awardedTotalXP,100);
+              const xp=await env.pool.query('SELECT xp::int,revision::int FROM player_progression WHERE player_id=$1',[player.playerId]);
+              assert.deepEqual(xp.rows,[{xp:100,revision:1}]);
+            }
+            const reader=await env.pool.connect();
+            try{
+              await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+              const verified=await readRotatedCertificateBatchCandidate(reader,players.map(p=>p.seriesId),new CertificateKeyPolicy(atomicRotation,key),atomicRotation[0].id);
+              assert.equal(verified.length,2);
+              assert.ok(verified.every(result=>result.all===scores.reduce((a,b)=>a+b,0)+best!.state.board.score));
+              await reader.query('COMMIT');
+            }finally{try{await reader.query('ROLLBACK');}finally{reader.release();}}
+            // Certificate-based league projection and ranking reads reuse the
+            // exact F2-B evidence without another engine replay.
+            const weekStart=formatUtcDate(utcWeekMondayMs(Date.parse(env.today+'T00:00:00Z')));
+            await bootstrapInitialLeagueSeason(env.pool,{weekStart,nowMs:Date.now()});
+            const leaguePerf=createRequestPerformance();
+            await withRequestPerformance(leaguePerf,async()=>{
+              // The immutable 0026 membership/seat/projection path can write
+              // unrelated players concurrently while FINAL remains fenced.
+              const shared=await env.pool.connect();
+              let inFlight:Promise<unknown>|undefined;
+              let timeout:ReturnType<typeof setTimeout>|undefined;
+              try{
+                await shared.query('BEGIN');
+                await shared.query('SELECT 1 FROM league_season WHERE week_start=$1::date FOR SHARE',[weekStart]);
+                const writes=Promise.all([
+                  writeVerifiedLeagueProjection(env.pool,players[0]!.seriesId,key,certificateAuthority),
+                  writeVerifiedLeagueProjection(env.pool,players[1]!.seriesId,key,certificateAuthority),
+                  writeVerifiedLeagueProjection(env.pool,players[0]!.seriesId,key,certificateAuthority),
+                ]);
+                inFlight=writes;
+                const outcomes=await Promise.race([writes,new Promise<never>((_,reject)=>{
+                  timeout=setTimeout(()=>reject(new Error('LEAGUE_SHARED_SEASON_LOCK_REGRESSION')),15000);
+                })]);
+                assert.deepEqual(outcomes.sort(),['duplicate','written','written']);
+              }finally{
+                if(timeout)clearTimeout(timeout);
+                await shared.query('ROLLBACK').catch(()=>undefined);shared.release();
+                await inFlight?.catch(()=>undefined);
+              }
+              assert.equal(await drainLeagueProjectionOutbox(env.pool,25,key,certificateAuthority),0);
+              assert.equal(await weekLeagueProjectionComplete(env.pool,weekStart,key,certificateAuthority),true);
+              const summaryBefore=await env.pool.query(
+                'SELECT season_id,tier_index,eligible_count,revision,updated_at_ms FROM league_summit_tier ORDER BY season_id');
+              assert.equal(summaryBefore.rows.length,1);
+              assert.equal(Number(summaryBefore.rows[0].eligible_count),2);
+              const weeklyBefore=await env.pool.query(
+                'SELECT * FROM league_weekly_score_projection ORDER BY season_id,player_id');
+              assert.equal(await writeVerifiedLeagueProjection(env.pool,players[0]!.seriesId,key,certificateAuthority),'duplicate');
+              assert.deepEqual((await env.pool.query(
+                'SELECT season_id,tier_index,eligible_count,revision,updated_at_ms FROM league_summit_tier ORDER BY season_id')).rows,summaryBefore.rows);
+              assert.deepEqual((await env.pool.query(
+                'SELECT * FROM league_weekly_score_projection ORDER BY season_id,player_id')).rows,weeklyBefore.rows);
+              for(const readBoard of [
+                ()=>readLeagueStandings(env.pool,players[0]!.playerId),
+                ()=>readLeagueSummit(env.pool,players[0]!.playerId,null),
+              ]){
+                const ranked=await readBoard();
+                const rows=ranked.rows as Array<{score:number;rank:number}>;
+                assert.equal(rows.length,2);
+                assert.ok(rows.every(row=>row.rank===1&&row.score===scores.reduce((a,b)=>a+b,0)+best!.state.board.score));
+                assert.equal(ranked.engineReplayCount,0);
+              }
+            });
+            assert.equal(finishRequestPerformance(leaguePerf).publication_proof,undefined);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM league_verified_score_projection')).rows[0].n,2);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM league_score_projection_outbox')).rows[0].n,0);
+            // Existing owned GET /board can recover the supplementary board
+            // omitted on an H1 which was still pending. Its receipt is immutable.
+            env.uow.setTestOnlyDeferredVerificationCandidate(false);
+            env.setCandidatePublisher(false);
+            console.log('PZD79_DEFERRED_CANDIDATE '+JSON.stringify({atomicIngress:true,duplicateIngress:true,pendingNoRewards:true,staleEvidence:'denied',rollback:'atomic',published:2,certificates:2,xpPerSeries:100,leagueIntents:2,badgeIntents:2,certifiedXp:'no replay',certifiedLeague:'no replay'}));
+          } else if (ordinal===6 && best.state.board.status==='ended' && concurrentFinalization) {
             env.setCandidatePublisher(true,scenario==='forced'?atomicRotation:undefined);
             const certTable=scenario==='forced'?'tournament_rotatable_evidence_certificate':'tournament_verified_evidence_certificate';
             // Same immutable command is sent twice for player A, while B
@@ -741,6 +1166,16 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           assert.deepEqual(boards[0]!.state,presentation.snapshot);
           for (let i = 0; i < receipts.length; i++) {
             const projected = receipts[i]!.authoritativeBoard;
+            if(!projected && scenario==='deferred' && ordinal===6 && result.terminal){
+              // Original response precedes publication. The supplementary
+              // board is optional in that specific pending-H1 case; the
+              // immutable presentation/score and owned GET /board above are
+              // still mandatory and compared for exact equality.
+              assert.equal(receipts[i]!.awaitAdvance,true);
+              assert.deepEqual(receipts[i]!.admissionResult.celestialPresentation.snapshot,boards[i]!.state);
+              assert.equal(boards[i]!.stateHash,receipts[i]!.stateHash);
+              continue;
+            }
             assert.ok(projected, 'committed move must include its owned projection in this isolated test');
             assert.equal(projected.boardRevision, boards[i]!.boardRevision);
             assert.equal(projected.stateHash, boards[i]!.stateHash);
@@ -761,9 +1196,9 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           const last = full[full.length - 1]!;
           assert.equal(checkpoint.count, full.length);
           const moves = full.map(entry => entry.move);
-          const replay = replayRanked(CELESTIAL_RANKED_RULES, binding.rankedInitialJson, moves, engine);
+          const replay = replayRanked(scenarioRules, binding.rankedInitialJson, moves, engine);
           assert.ok(replay.ok);
-          let reference = parseRankedInitial(CELESTIAL_RANKED_RULES, binding.rankedInitialJson);
+          let reference = parseRankedInitial(scenarioRules, binding.rankedInitialJson);
           for (let i = 0; i < moves.length; i++) {
             const before = rankedHash(reference);
             const step = applyRankedMove(reference, moves[i]!, engine);
@@ -802,6 +1237,459 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       }
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,2);
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_celestial_row_plan')).rows[0].n,6);
+      if(scenario==='deferred'){
+        const resultProfiles=env.profiles.filter(p=>p.kind==='results').slice(-2);
+        assert.equal(resultProfiles.length,2);
+        for(const profile of resultProfiles){
+          assert.equal(profile.stages.publication_proof,undefined);
+          assert.equal(profile.stages.results_authorization?.count,1);
+          assert.equal(profile.stages.results_score_read,undefined);
+        }
+        // Real PostgreSQL: old correlated digest and new set-oriented digest
+        // must agree for published rows, singleton, empty input and a missing
+        // UUID. No mocked evidence or disabled verification.
+        const checkEvidenceParity=async(ids:string[])=>{
+          const connection=await env.pool.connect();
+          try{
+            await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+            await assertEvidenceQueryParityCandidate(connection,ids);
+            await connection.query('COMMIT');
+          }catch(error){await connection.query('ROLLBACK');throw error;}
+          finally{connection.release();}
+        };
+        const initialIds=players.map(p=>p.seriesId);
+        await checkEvidenceParity([]);
+        await checkEvidenceParity([initialIds[0]!]);
+        await checkEvidenceParity([...initialIds,randomUUID()]);
+        // CI load gates exercise independent real HTTP series, durable
+        // H1 enqueue, separate worker and certificate reads. No cloned seal
+        // or fake completion row. Current geometry remains pinned.
+        if(process.env.PZD79_ASYNC_LOAD==='1'){
+          assert.ok(certificateAuthority);
+          process.env.PZD_PUBLIC_PROFILE_ENABLED='true';
+          process.env.PZD_VISIBILITY_TERMS_VERSION='pzd-61-provider-photo-visibility-v1';
+          env.uow.setSixGamePublisher(null);
+          env.uow.setTestOnlyDeferredVerificationCandidate(true);
+          const allPlayers=[...players];
+          const leagueLoadPacer=new LeagueLoadPacer(()=>performance.now(),ms=>sleep(ms));
+          const total=scores.reduce((sum,score)=>sum+score,0);
+          const key='test-only-celestial-http-publication-key';
+          const weekStart=formatUtcDate(utcWeekMondayMs(Date.parse(env.today+'T00:00:00Z')));
+          const prepare=async(index:number)=>{
+            const player=await claim(await open('pzd79-async-load-'+index));
+            for(let ordinal=1;ordinal<=6;ordinal++){
+              let view=await read(player);
+              assert.equal(view.ordinal,ordinal);
+              let turn=0;
+              const moves=loadMoves.filter(m=>m.ordinal===ordinal);
+              for(const step of moves){
+                const body={commandType:'move',idempotencyKey:'async-'+ordinal+'-'+turn++,
+                  move:{offerIndex:step.move.offerIndex,tap:[step.move.tap.row,step.move.tap.column],
+                    expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}};
+                if(ordinal===6&&turn===moves.length)return {player,body};
+                await command(player,body);
+                view=await read(player);
+              }
+              if(ordinal<6)await command(player,{commandType:'advance',idempotencyKey:'async-advance-'+ordinal});
+            }
+            throw new Error('PZD79_FINAL_MOVE_MISSING');
+          };
+          const finish=async({player,body}:Awaited<ReturnType<typeof prepare>>,parallelWorker=false)=>{
+            await command(player,body);
+            if(!parallelWorker)assert.equal((await read(player)).verificationState,'pending');
+            const receipt=await fetch(path(player,'/results'),{headers:player.headers});
+            if(parallelWorker&&receipt.status===200){
+              // A fast concurrently running verifier may already have committed.
+              const result=await receipt.json() as {games:{score:number}[];all:number};
+              assert.deepEqual(result.games.map(game=>game.score),scores);assert.equal(result.all,total);
+            }else{
+              assert.equal(receipt.status,202);
+              assert.deepEqual(await receipt.json(),{seriesId:player.seriesId,verificationState:'pending'});
+            }
+            return player;
+          };
+          const add=async(index:number)=>finish(await prepare(index));
+          for(const target of process.env.PZD66_SCALE_LOAD==='1'?[500,1000]:[25,100]){
+            const previous=allPlayers.length;
+            const pgBefore=await pgLoadSample(env.pool);
+            const pgCpuBefore=await pgContainerCpuUsec();
+            const cpu=process.cpuUsage(),start=performance.now();
+            while(allPlayers.length<target){
+              const offset=allPlayers.length;
+              allPlayers.push(...await Promise.all(Array.from({length:Math.min(4,target-offset)},(_,i)=>add(offset+i))));
+            }
+            const httpElapsedMs=performance.now()-start;
+            const usage=process.cpuUsage(cpu);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM tournament_verification_job WHERE state='pending'")).rows[0].n,target-previous);
+            const pgAfterIngress=await pgLoadSample(env.pool);
+            const pgCpuAfterIngress=await pgContainerCpuUsec();
+            const queueBefore=await env.pool.query(`SELECT count(*)::int AS pending,
+              COALESCE(EXTRACT(EPOCH FROM (clock_timestamp()-min(enqueued_at)))*1000,0)::bigint::text AS oldest_pending_ms
+              FROM tournament_verification_job WHERE state='pending'`);
+            const {result:metrics,lockSamples}=await withPgLockSamples(env.pool,()=>runIsolatedWorker(target-previous));
+            const pgAfterWorker=await pgLoadSample(env.pool);
+            const pgCpuAfterWorker=await pgContainerCpuUsec();
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM tournament_verification_job WHERE state='published'")).rows[0].n,target);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,target);
+            const rewardPerf=createRequestPerformance();
+            await withRequestPerformance(rewardPerf,async()=>{
+              for(let i=0;i<Math.ceil((target-previous)/25)+1;i++){
+                const reward=await runOfficialSeriesLiveRecoveryBatch(env.pool,{
+                  limit:25,env:{PZD_PLAYER_PROGRESSION_ENABLED:'true'},provenanceKey:key,
+                  testOnlyCertificateAuthorityCandidate:certificateAuthority,
+                });
+                assert.equal(reward.quarantined,0);assert.equal(reward.deferred,0);
+                if(reward.scanned===0)break;
+              }
+              for(let i=0;i<Math.ceil((target-previous)/25)+1;i++){
+                if(await drainLeagueProjectionOutbox(env.pool,25,key,certificateAuthority)===0)break;
+              }
+              for(let i=0;i<target-previous;i++){
+                assert.equal(await drainCertifiedBadgeProjectionCandidate(env.pool,certificateAuthority),'projected');
+              }
+              assert.equal(await drainCertifiedBadgeProjectionCandidate(env.pool,certificateAuthority),'idle');
+            });
+            assert.equal(finishRequestPerformance(rewardPerf).publication_proof,undefined);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_progression_award WHERE source_type='official_series'")).rows[0].n,target);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_progression WHERE xp=100 AND revision=1")).rows[0].n,target);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM league_verified_score_projection')).rows[0].n,target);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_badge_award WHERE badge_id='loyalty'")).rows[0].n,target);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_progression_live_recovery')).rows[0].n,0);
+            // Include the entire real cohort in the exact-byte parity gate.
+            // Run outside the measured ranking interval.
+            await checkEvidenceParity(allPlayers.map(p=>p.seriesId));
+            // Product read workload: real authenticated league/standings and
+            // league/summit HTTP endpoints. One season, all real completed
+            // players, independently check unique membership and rewards.
+            const membership=await env.pool.query<{
+              player_id:string;group_id:string;tier_index:number;total_score:string;series_count:number;capacity:number;
+            }>(`SELECT m.player_id,m.group_id,m.tier_index,w.total_score,w.series_count,g.capacity
+                  FROM league_player_membership m JOIN league_season s ON s.season_id=m.season_id
+                  JOIN league_weekly_score_projection w ON w.season_id=m.season_id AND w.player_id=m.player_id
+                  JOIN league_competition_group g ON g.season_id=m.season_id AND g.group_id=m.group_id
+                 WHERE s.week_start=$1::date ORDER BY w.total_score DESC,m.player_id ASC`,[weekStart]);
+            assert.equal(membership.rows.length,target);
+            assert.deepEqual(new Set(membership.rows.map(r=>r.player_id)),new Set(allPlayers.map(p=>p.playerId)));
+            assert.ok(membership.rows.every(r=>Number(r.total_score)===total&&r.series_count===1));
+            // Actual profile table and one confirmed profile per real test
+            // account. No mocked profile joins or consent bypass at read time.
+            await env.pool.query(`INSERT INTO public.player_public_profile
+              (player_id,public_id,nickname,nickname_key,avatar_kind,avatar_key,terms_version)
+              SELECT player_id,gen_random_uuid(),'Fixture-'||player_id,'fixture-'||player_id,'bundled','avatar_01',$2
+                FROM unnest($1::text[]) AS p(player_id)
+              ON CONFLICT(player_id) DO UPDATE SET terms_version=EXCLUDED.terms_version`,
+              [allPlayers.map(p=>p.playerId),process.env.PZD_VISIBILITY_TERMS_VERSION]);
+            const publicRows=await env.pool.query<{player_id:string;public_id:string}>(`SELECT player_id,public_id::text
+              FROM public.player_public_profile WHERE player_id=ANY($1::text[])`,[allPlayers.map(p=>p.playerId)]);
+            assert.equal(publicRows.rows.length,target);
+            const publicIds=new Map(publicRows.rows.map(r=>[r.player_id,r.public_id]));
+            const groups=new Map<string,typeof membership.rows>();
+            for(const row of membership.rows){
+              const group=groups.get(row.group_id)??[];
+              group.push(row);groups.set(row.group_id,group);
+              assert.ok(group.length<=row.capacity&&row.capacity<=20);
+            }
+            const topTier=Math.max(...membership.rows.map(r=>r.tier_index));
+            const eligible=membership.rows.filter(r=>r.tier_index===topTier);
+            const top20=eligible.slice(0,20);
+            const maintainedTier=await env.pool.query(
+              `SELECT t.tier_index,t.eligible_count FROM league_summit_tier t
+                JOIN league_season s ON s.season_id=t.season_id WHERE s.week_start=$1::date`,[weekStart]);
+            assert.equal(maintainedTier.rows.length,1);
+            assert.equal(Number(maintainedTier.rows[0].tier_index),topTier);
+            assert.equal(Number(maintainedTier.rows[0].eligible_count),eligible.length);
+            const expectedTop=await readLeagueSummit(env.pool,allPlayers[0]!.playerId,null);
+            assert.deepEqual((expectedTop.rows as Array<{playerId:string}>).map(r=>r.playerId),top20.map(r=>r.player_id));
+            assert.equal(expectedTop.nextCursor,null);
+            const byId=new Map(allPlayers.map(p=>[p.playerId,p]));
+            const memberById=new Map(membership.rows.map(r=>[r.player_id,r]));
+            const getFresh=(id:string)=>{
+              const original=byId.get(id);assert.ok(original);
+              // League reads are account-scoped: a fresh fixture-signed
+              // bearer, resolved by real issuer/subject mapping, not an
+              // expired gameplay session or authentication bypass.
+              return {playerId:id,headers:{authorization:env.bearer(original.subject)}};
+            };
+            const fetchBoard=async(board:'standings'|'summit',viewer:ReturnType<typeof getFresh>)=>{
+              const response=await fetch(env.base+'/v1/tournament/league/'+board,{headers:viewer.headers});
+              assert.equal(response.status,200);
+              const payload=await response.json() as {rows:Array<{score:number;rank:number;self:boolean;publicId?:string;level?:number;frameTier?:string;totalXP?:number}>;membership?:{groupId:string};summit?:{tierIndex:number;eligibleCount:number};nextCursor?:string|null;engineReplayCount:number};
+              const group=memberById.get(viewer.playerId)!;
+              const expected=board==='standings'?groups.get(group.group_id)!:top20;
+              assert.equal(payload.rows.length,expected.length);
+              assert.ok(payload.rows.length<=20);
+              assert.equal(payload.engineReplayCount,0);
+              assert.deepEqual(payload.rows.map(r=>({score:r.score,rank:r.rank,self:r.self})),
+                expected.map(r=>({score:Number(r.total_score),rank:1,self:r.player_id===viewer.playerId})));
+              assert.deepEqual(payload.rows.map(r=>r.publicId),expected.map(r=>publicIds.get(r.player_id)));
+              assert.ok(payload.rows.every(r=>Number.isSafeInteger(r.level)&&r.level!>=1&&typeof r.frameTier==='string'&&r.totalXP===undefined));
+              if(board==='standings')assert.equal(payload.membership?.groupId,group.group_id);
+              else{
+                assert.equal(payload.summit?.tierIndex,topTier);
+                assert.equal(payload.summit?.eligibleCount,eligible.length);
+                assert.equal(payload.nextCursor,null);
+              }
+              return payload;
+            };
+            // Verify each real competition group using its own authorized
+            // viewer; verify inclusion/exclusion at the Summit boundary.
+            const indexedIntegrity=await env.pool.query(`SELECT
+              NOT EXISTS(SELECT 1 FROM league_group_seat s WHERE s.seats_used<>
+                (SELECT count(*) FROM league_player_membership m WHERE (m.season_id,m.group_id)=(s.season_id,s.group_id)))
+              AND NOT EXISTS(SELECT 1 FROM league_weekly_score_projection w JOIN league_player_membership m USING(season_id,player_id)
+                WHERE w.tier_index<>m.tier_index OR w.group_id<>m.group_id)
+              AND to_regclass('public.league_weekly_tier_score_idx') IS NOT NULL
+              AND to_regclass('public.league_open_seat_idx') IS NOT NULL AS ready`);
+            assert.equal(indexedIntegrity.rows[0]?.ready,true);
+            for(const group of groups.values()){
+              await leagueLoadPacer.beforeRequest(group[0]!.player_id);
+              await fetchBoard('standings',getFresh(group[0]!.player_id));
+            }
+            await leagueLoadPacer.beforeRequest(top20[0]!.player_id);
+            await fetchBoard('summit',getFresh(top20[0]!.player_id));
+            // A hot neutral proof cache must not cache viewer-specific identity.
+            const blocker=top20[0]!.player_id,blocked=top20[1]!.player_id;
+            const hotBeforeBlock=leagueEvidenceCacheMetrics(env.pool);
+            await env.pool.query('INSERT INTO player_block(blocker_player_id,blocked_player_id) VALUES($1,$2)',[blocker,blocked]);
+            try{
+              await leagueLoadPacer.beforeRequest(blocker);
+              const hidden=await fetch(env.base+'/v1/tournament/league/summit',{headers:getFresh(blocker).headers});
+              assert.equal(hidden.status,200);
+              const hiddenPayload=await hidden.json() as {rows:Array<{score:number;publicId?:string;level?:number;frameTier?:string}>};
+              assert.equal(hiddenPayload.rows[1]?.score,Number(top20[1]!.total_score));
+              assert.equal(hiddenPayload.rows[1]?.publicId,undefined);
+              assert.equal(hiddenPayload.rows[1]?.level,undefined);
+              assert.equal(hiddenPayload.rows[1]?.frameTier,undefined);
+              await leagueLoadPacer.beforeRequest(top20[2]!.player_id);
+              await fetchBoard('summit',getFresh(top20[2]!.player_id));
+              const hotAfterBlock=leagueEvidenceCacheMetrics(env.pool);
+              assert.equal(hotAfterBlock.fullReads,hotBeforeBlock.fullReads);
+              assert.equal(hotAfterBlock.headerHits,hotBeforeBlock.headerHits+2);
+            }finally{
+              await env.pool.query('DELETE FROM player_block WHERE blocker_player_id=$1 AND blocked_player_id=$2',[blocker,blocked]);
+            }
+            await leagueLoadPacer.beforeRequest(blocker);
+            await fetchBoard('summit',getFresh(blocker));
+            await leagueLoadPacer.beforeRequest(top20[0]!.player_id);
+            const rejectedCursor=await fetch(env.base+'/v1/tournament/league/summit?cursor=old',
+              {headers:getFresh(top20[0]!.player_id).headers});
+            assert.equal(rejectedCursor.status,400);
+            assert.deepEqual(await rejectedCursor.json(),{error:'MALFORMED_REQUEST'});
+            await new Promise<void>(resolve=>setImmediate(resolve));
+            const outside=membership.rows.find(r=>!top20.some(t=>t.player_id===r.player_id));
+            if(outside){await leagueLoadPacer.beforeRequest(outside.player_id);await fetchBoard('summit',getFresh(outside.player_id));}
+            const concurrency=target===25?5:10;
+            // Spread load over real accounts and competition groups, keep
+            // all sessions fresh for the 30-second measured interval.
+            const coverage=[...groups.values()].map(g=>g[0]!.player_id);
+            const viewerIds=[...new Set([...coverage,...membership.rows.map(r=>r.player_id)])];
+            assert.equal(viewerIds.length,target);
+            assert.ok(viewerIds.length>=concurrency);
+            for(const board of ['standings','summit'] as const){
+              const viewers=viewerIds.map(getFresh);
+              const pgBeforeRead=await pgLoadSample(env.pool);
+              const pgCpuBeforeRead=await pgContainerCpuUsec();
+              const before={...env.leagueReadMetrics[board]};
+              const cacheBefore=leagueEvidenceCacheMetrics(env.pool);
+              const readCpu=process.cpuUsage(),begin=performance.now();
+              let requests=0,pacingWaitMs=0;
+              const seenViewers=new Set<string>();
+              const latencySamples:number[]=[];
+              await Promise.all(Array.from({length:concurrency},async(_,lane)=>{
+                let i=lane;
+                do{
+                  const viewer=viewers[i]!;
+                  pacingWaitMs+=await leagueLoadPacer.beforeRequest(viewer.playerId);
+                  const requestStart=performance.now();
+                  await fetchBoard(board,viewer);
+                  seenViewers.add(viewer.playerId);
+                  assert.ok(latencySamples.length<100_000,'request latency sample bound exceeded');
+                  latencySamples.push(performance.now()-requestStart);
+                  requests++;i+=concurrency;if(i>=viewers.length)i=lane;
+                }
+                while(performance.now()-begin<30000);
+              }));
+              const elapsedMs=performance.now()-begin,readUsage=process.cpuUsage(readCpu);
+              await new Promise<void>(resolve=>setImmediate(resolve));
+              const after=env.leagueReadMetrics[board];
+              assert.equal(after.requests-before.requests,requests);
+              assert.equal(after.errors-before.errors,0);
+              assert.equal(after.replays-before.replays,0);
+              assert.equal(after.readStages-before.readStages,requests);
+              const cacheAfter=leagueEvidenceCacheMetrics(env.pool);
+              const evidenceCache={headerHits:cacheAfter.headerHits-cacheBefore.headerHits,
+                headerMisses:cacheAfter.headerMisses-cacheBefore.headerMisses,
+                fullReads:cacheAfter.fullReads-cacheBefore.fullReads,
+                rowsValidated:cacheAfter.rowsValidated-cacheBefore.rowsValidated};
+              assert.equal(evidenceCache.headerHits+evidenceCache.headerMisses,requests);
+              assert.equal(evidenceCache.fullReads,evidenceCache.headerMisses);
+              assert.ok(evidenceCache.headerHits>=requests*.95,'unchanged verified boards must reuse evidence');
+              const pgCpuAfterRead=await pgContainerCpuUsec();
+              const latency=latencySummary(latencySamples);
+              assert.equal(latency.n,requests);
+              console.log('PZD79_ASYNC_LOAD '+JSON.stringify({players:target,board,leagueIndexedMigrationVerified:true,leagueProfileSnapshotVerified:true,leagueEvidenceRevisionVerified:true,leagueEvidenceCache:evidenceCache,eligiblePlayers:eligible.length,groups:groups.size,
+                summitRows:top20.length,jobs:metrics.jobs,proofs:metrics.proofs,workerQuotaCores:metrics.quotaCores,workerCpuMs:metrics.cpuMs,workerElapsedMs:metrics.elapsedMs,
+                workerFirst25:metrics.first25,workerLast25:metrics.last25,
+                pgSamples:{before:pgBefore,afterIngress:pgAfterIngress,afterWorker:pgAfterWorker,beforeRead:pgBeforeRead,afterRead:await pgLoadSample(env.pool)},
+                queueBefore:queueBefore.rows[0],lockSamples,latency,pacingWaitMs,actualViewerCount:seenViewers.size,configuredViewers:viewerIds.length,
+                pgContainerCpuMs:{ingress:cpuDeltaMs(pgCpuBefore,pgCpuAfterIngress),
+                  worker:cpuDeltaMs(pgCpuAfterIngress,pgCpuAfterWorker),read:cpuDeltaMs(pgCpuBeforeRead,pgCpuAfterRead)},
+                httpCpuMs:(usage.user+usage.system)/1000,httpElapsedMs,readCpuMs:(readUsage.user+readUsage.system)/1000,elapsedMs,requests,concurrency,
+                leagueReads:after.readStages-before.readStages,errors:0,parity:'exact',readReplays:after.replays-before.replays,
+                xpAwards:target,leagueProjections:target,loyaltyAwards:target}));
+            }
+            // Matched same-runner A/B: identical 1000 authenticated requests,
+            // same viewers/order, at a planned 100 RPS in five-request batches.
+            // ABBA counterbalances drift; full evidence control never skips
+            // validation or populates cache. Keep existing 30s stress above.
+            for(const board of ['standings','summit'] as const){
+              const reference=new Map<string,Awaited<ReturnType<typeof fetchBoard>>>();
+              for(const [phase,mode] of (['full','cached','cached','full'] as const).entries()){
+                env.setFullLeagueEvidenceControl(mode==='full');
+                try{
+                  const before={...env.leagueReadMetrics[board]},cacheBefore=leagueEvidenceCacheMetrics(env.pool);
+                  const pgBefore=await pgLoadSample(env.pool),cpuBefore=await pgContainerCpuUsec();
+                  const begin=performance.now(),samples:number[]=[];
+                  let maxScheduleLagMs=0;
+                  for(let i=0;i<1000;i+=5){
+                    const due=begin+i*10;
+                    if(due>performance.now())await sleep(Math.ceil(due-performance.now()));
+                    maxScheduleLagMs=Math.max(maxScheduleLagMs,performance.now()-due);
+                    await Promise.all(Array.from({length:5},async(_,lane)=>{
+                      const id=viewerIds[(i+lane)%viewerIds.length]!;
+                      await leagueLoadPacer.beforeRequest(id);
+                      const start=performance.now(),payload=await fetchBoard(board,getFresh(id));
+                      samples.push(performance.now()-start);
+                      const prior=reference.get(id);
+                      if(prior)assert.deepEqual(payload,prior);else reference.set(id,payload);
+                    }));
+                  }
+                  const elapsedMs=performance.now()-begin;
+                  await new Promise<void>(resolve=>setImmediate(resolve));
+                  const cpuAfter=await pgContainerCpuUsec(),pgAfter=await pgLoadSample(env.pool);
+                  const after=env.leagueReadMetrics[board],cacheAfter=leagueEvidenceCacheMetrics(env.pool);
+                  const hits=cacheAfter.headerHits-cacheBefore.headerHits,fullReads=cacheAfter.fullReads-cacheBefore.fullReads;
+                  assert.equal(after.requests-before.requests,1000);assert.equal(after.readStages-before.readStages,1000);
+                  assert.equal(after.errors-before.errors,0);assert.equal(after.replays-before.replays,0);
+                  assert.equal(hits,mode==='cached'?1000:0);assert.equal(fullReads,mode==='full'?1000:0);
+                  assert.equal(cacheAfter.headerMisses-cacheBefore.headerMisses,0);
+                  const pgCpuMs=cpuDeltaMs(cpuBefore,cpuAfter);
+                  console.log('PZD79_LEAGUE_AB '+JSON.stringify({players:target,board,phase,mode,requests:1000,
+                    concurrency:5,offeredRps:100,actualRps:1_000_000/elapsedMs,elapsedMs,maxScheduleLagMs,
+                    pgCpuMs,pgCpuPerRequestMs:pgCpuMs===null?null:pgCpuMs/1000,
+                    pgBefore,pgAfter,latency:latencySummary(samples),hits,fullReads,errors:0,readReplays:0,parity:'exact'}));
+                }finally{env.setFullLeagueEvidenceControl(false);}
+              }
+            }
+          }
+          // Separate from the mandatory bulk enqueue/drain cohorts: stage real
+          // games one move before completion, then start a continuously polling
+          // 0.25-core worker BEFORE the first final move. 1 and 3 finishes/sec
+          // are explicit hypothetical traffic rates, not observed production.
+          const arrivalCount=60,arrivalPlayers:Awaited<ReturnType<typeof prepare>>[]=[];
+          while(arrivalPlayers.length<arrivalCount){
+            const offset=arrivalPlayers.length;
+            arrivalPlayers.push(...await Promise.all(Array.from({length:Math.min(4,arrivalCount-offset)},(_,i)=>
+              prepare(allPlayers.length+offset+i))));
+          }
+          const arrivalIds=arrivalPlayers.map(entry=>entry.player.seriesId);
+          const sampleQueue=async()=>{
+            const row=(await env.pool.query<{pending:number;running:number;published:number;oldest_ms:number}>(`
+              SELECT count(*) FILTER(WHERE state='pending')::int AS pending,
+                count(*) FILTER(WHERE state='running')::int AS running,
+                count(*) FILTER(WHERE state='published')::int AS published,
+                COALESCE(EXTRACT(EPOCH FROM (clock_timestamp()-min(enqueued_at)
+                  FILTER(WHERE state IN ('pending','running'))))*1000,0)::float8 AS oldest_ms
+              FROM tournament_verification_job WHERE series_id=ANY($1::uuid[])`,[arrivalIds])).rows[0]!;
+            return row;
+          };
+          assert.deepEqual(await sampleQueue(),{pending:0,running:0,published:0,oldest_ms:0});
+          let finished=false,backgroundReads=0,maxOpen=0,maxOldestMs=0,samples=0;
+          const phaseEnds:Array<Awaited<ReturnType<typeof sampleQueue>>>=[];
+          const measure=async()=>{const q=await sampleQueue();samples++;maxOpen=Math.max(maxOpen,q.pending+q.running);maxOldestMs=Math.max(maxOldestMs,q.oldest_ms);};
+          const pgCpuBefore=await pgContainerCpuUsec();
+          const worker=runIsolatedWorker(arrivalCount,true).finally(()=>{finished=true;});
+          // Hold the rejection until joined, including a failed readiness check.
+          void worker.catch(()=>{});
+          const traffic=async()=>{
+            const readyUntil=performance.now()+30_000;
+            while(true){
+              assert.ok(!finished,'paced worker exited before arrivals');
+              const ready=await env.pool.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                WHERE datname=current_database() AND application_name='pzd79-paced-verification-test') AS ready`);
+              if(ready.rows[0]?.ready===true)break;
+              assert.ok(performance.now()<readyUntil,'paced worker startup timeout');await sleep(100);
+            }
+            const arrivals=async()=>{
+              const phases=[{count:30,rate:1},{count:30,rate:3}];
+              let index=0;
+              for(const phase of phases){
+                const start=performance.now();
+                for(let i=0;i<phase.count;i++){
+                  const due=start+i*1000/phase.rate;
+                  if(due>performance.now())await sleep(Math.ceil(due-performance.now()));
+                  await finish(arrivalPlayers[index++]!,true);
+                  await measure();
+                }
+                phaseEnds.push(await sampleQueue());
+              }
+            };
+            const readTraffic=async()=>{
+              while(!finished){
+                const start=performance.now(),viewer=allPlayers[backgroundReads%allPlayers.length]!;
+                const board=backgroundReads%2===0?'standings':'summit';
+                const response=await fetch(env.base+'/v1/tournament/league/'+board,
+                  {headers:{authorization:env.bearer(viewer.subject)}});
+                assert.equal(response.status,200);
+                const result=await response.json() as {rows:unknown[];engineReplayCount:number;nextCursor?:string|null};
+                assert.ok(result.rows.length<=20);assert.equal(result.engineReplayCount,0);
+                if(board==='summit')assert.equal(result.nextCursor,null);
+                backgroundReads++;
+                if(backgroundReads%10===0)await measure();
+                const delay=100-(performance.now()-start);if(delay>0&&!finished)await sleep(Math.ceil(delay));
+              }
+            };
+            const settled=await Promise.allSettled([arrivals(),readTraffic()]);
+            for(const result of settled)if(result.status==='rejected')throw result.reason;
+          };
+          const settled=await Promise.allSettled([worker,traffic()]);
+          if(settled[0].status==='rejected')throw settled[0].reason;
+          if(settled[1].status==='rejected')throw settled[1].reason;
+          const pacedWorker=settled[0].value;
+          const pgCpuAfter=await pgContainerCpuUsec();
+          const completions=await env.pool.query<{state:string;attempts:number;duration_ms:number;enqueued_ms:number;finished_ms:number}>(`
+            SELECT state,attempts,EXTRACT(EPOCH FROM (finished_at-enqueued_at))*1000::float8 AS duration_ms,
+              EXTRACT(EPOCH FROM enqueued_at)*1000::float8 AS enqueued_ms,
+              EXTRACT(EPOCH FROM finished_at)*1000::float8 AS finished_ms
+              FROM tournament_verification_job WHERE series_id=ANY($1::uuid[]) ORDER BY enqueued_at,series_id`,[arrivalIds]);
+          assert.equal(completions.rows.length,arrivalCount);
+          assert.ok(completions.rows.every(r=>r.state==='published'&&r.attempts===1&&Number(r.duration_ms)>0));
+          const terminal=await sampleQueue();assert.deepEqual(terminal,{pending:0,running:0,published:arrivalCount,oldest_ms:0});
+          const durations=completions.rows.map(r=>Number(r.duration_ms));
+          const actualArrivalRps=(start:number,end:number)=>(end-start)/(Number(completions.rows[end]!.enqueued_ms)-Number(completions.rows[start]!.enqueued_ms))*1000;
+          const drainMs=Math.max(...completions.rows.map(r=>Number(r.finished_ms)))-Number(completions.rows.at(-1)!.enqueued_ms);
+          for(let i=0;i<Math.ceil(arrivalCount/25)+1;i++){
+            const reward=await runOfficialSeriesLiveRecoveryBatch(env.pool,{limit:25,env:{PZD_PLAYER_PROGRESSION_ENABLED:'true'},provenanceKey:key,testOnlyCertificateAuthorityCandidate:certificateAuthority});
+            assert.equal(reward.quarantined,0);assert.equal(reward.deferred,0);if(reward.scanned===0)break;
+          }
+          for(let i=0;i<Math.ceil(arrivalCount/25)+1;i++){if(await drainLeagueProjectionOutbox(env.pool,25,key,certificateAuthority)===0)break;}
+          for(let i=0;i<arrivalCount;i++)assert.equal(await drainCertifiedBadgeProjectionCandidate(env.pool,certificateAuthority),'projected');
+          assert.equal(await drainCertifiedBadgeProjectionCandidate(env.pool,certificateAuthority),'idle');
+          const expectedTotal=allPlayers.length+arrivalCount;
+          assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_progression_award WHERE source_type='official_series'")).rows[0].n,expectedTotal);
+          assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM league_verified_score_projection')).rows[0].n,expectedTotal);
+          assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_badge_award WHERE badge_id='loyalty'")).rows[0].n,expectedTotal);
+          await checkEvidenceParity(arrivalIds);
+          assert.ok(backgroundReads>0&&samples>=arrivalCount);
+          console.log('PZD79_PACED_QUEUE '+JSON.stringify({basePlayers:allPlayers.length,arrivals:arrivalCount,
+            offeredFinishRps:[1,3],actualFinishRps:[actualArrivalRps(0,29),actualArrivalRps(30,59)],backgroundReads,
+            samples,maxOpen,maxOldestMs,phaseEnds,drainMs,terminal,completionLatency:latencySummary([...durations]),
+            completionLatencyByPhase:[latencySummary(durations.slice(0,30)),latencySummary(durations.slice(30))],worker:pacedWorker,
+            pgCpuMs:cpuDeltaMs(pgCpuBefore,pgCpuAfter),xpAwards:expectedTotal,leagueProjections:expectedTotal,loyaltyAwards:expectedTotal,parity:'exact'}));
+          env.uow.setTestOnlyDeferredVerificationCandidate(false);
+        }
+        return;
+      }
       if(concurrentFinalization){
         const reader=await env.pool.connect();
         try{
@@ -1346,10 +2234,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         .readWeekly({weekStart,category:'ALL',pageSize:10});
       assert.deepEqual(fastDenied,{ok:false,reason:'INCOMPLETE_SNAPSHOT'});
       console.log('PZD66_CERTIFIED_RANKING_CANDIDATE '+JSON.stringify(timing));
-      // Bounded CI load ladder on the real HTTP/ledger/publication path.
-      // All extra players independently replay the shared daily move plan.
-      // Measure the rotation-aware candidate, not the prototype signer.
-      const loadPlayers=[...players];
+      // Historical read integrity regression only, not product load.
       const loadRanks=new F2CRankingService(env.pool,{provenanceKey:certificateKey,
         testOnlyCertifiedProvisionalCandidate:true,testOnlyRotation:{config:rotatedConfig,keyId:newKey.id}});
       // Real committed mutation while an older authorization is in flight.
@@ -1422,165 +2307,9 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         try{if(oldRead)await oldRead.catch(()=>{});if(changed)await mutate(-1);}
         finally{isolationWriter.release();}
       }
-      const addLoadPlayer=async(index:number)=>{
-        const player=await claim(await open('celestial-load-'+index));
-        for(let ordinal=1;ordinal<=6;ordinal++){
-          let view=await read(player);
-          assert.equal(view.ordinal,ordinal);
-          let turn=0;
-          for(const step of loadMoves.filter(m=>m.ordinal===ordinal)){
-            await command(player,{commandType:'move',idempotencyKey:'load-'+ordinal+'-'+turn++,
-              move:{offerIndex:step.move.offerIndex,tap:[step.move.tap.row,step.move.tap.column],
-                expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}});
-            view=await read(player);
-          }
-          if(ordinal<6) await command(player,{commandType:'advance',idempotencyKey:'load-advance-'+ordinal});
-          else assert.equal(view.resultsPublished,true);
-        }
-        assert.equal(await persistRotatedCertificateCandidate(env.pool,player.seriesId,certificateKey,rotatedConfig),'inserted');
-        return player;
-      };
-      for(const target of [2,4,8]){
-        while(loadPlayers.length<target){
-          const index=loadPlayers.length;
-          loadPlayers.push(await addLoadPlayer(index));
-        }
-        const counts=await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion');
-        assert.equal(counts.rows[0].n,target);
-        for(const board of ['daily','weekly'] as const){
-          const readLoad=(service:F2CRankingService)=>board==='daily'
-            ?service.readDaily({date:env.today,category:'ALL',pageSize:50})
-            :service.readWeekly({weekStart,category:'ALL',pageSize:50});
-          const expected=await readLoad(strictRanks);
-          assert.ok(expected.ok);
-          assert.equal(expected.rows.length,target);
-          assert.deepEqual(new Set(expected.rows.map(row=>row.playerId)),new Set(loadPlayers.map(p=>p.playerId)));
-          assert.ok(expected.rows.every(row=>row.rank===1 && row.score===scores.reduce((sum,score)=>sum+score,0)));
-          assert.deepEqual(await readLoad(loadRanks),expected);
-          const strictSamples:number[]=[],candidateSamples:number[]=[],concurrentSamples:number[]=[];
-          for(let sample=0;sample<3;sample++){
-            let started=performance.now();
-            assert.deepEqual(await readLoad(strictRanks),expected);
-            strictSamples.push(performance.now()-started);
-            started=performance.now();
-            assert.deepEqual(await readLoad(loadRanks),expected);
-            candidateSamples.push(performance.now()-started);
-          }
-          const burstStart=performance.now();
-          await Promise.all(Array.from({length:4},async()=>{
-            const started=performance.now();
-            assert.deepEqual(await readLoad(loadRanks),expected);
-            concurrentSamples.push(performance.now()-started);
-          }));
-          console.log('PZD66_LOAD_LADDER '+JSON.stringify({players:target,board,
-            strict:summarize(strictSamples),candidate:summarize(candidateSamples),
-            concurrentCandidate:summarize(concurrentSamples),concurrency:4,
-            burstMs:Math.round(performance.now()-burstStart),parity:'exact',epoch:newKey.id}));
-        }
-      }
-
-      // Opt-in extended run: real independent HTTP completions, no cloned seals.
-      // Keep mandatory PR regression bounded; dedicated CI job runs this ladder.
-      if(process.env.PZD66_EXTENDED_LOAD==='1'){
-        for(const target of (process.env.PZD66_SCALE_LOAD==='1'?[500,1000]:[25,100])){
-          while(loadPlayers.length<target){
-            const start=loadPlayers.length;
-            const batch=await Promise.all(Array.from({length:Math.min(4,target-start)},(_,i)=>addLoadPlayer(start+i)));
-            loadPlayers.push(...batch);
-          }
-          const count=await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion');
-          assert.equal(count.rows[0].n,target);
-          const diagnostic=await env.pool.connect();
-          try{
-            await diagnostic.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-            const ids=loadPlayers.map(p=>p.seriesId);
-            await assertEvidenceQueryParityCandidate(diagnostic,ids);
-            const plan=await explainVerifiedEvidenceCandidate(diagnostic,ids);
-            assert.ok(Array.isArray(plan)&&plan.length===1);
-            const root=plan[0];
-            const nodes:Record<string,unknown>[]=[];
-            const walk=(node:Record<string,unknown>)=>{
-              nodes.push(Object.fromEntries(['Node Type','Relation Name','Index Name','Actual Rows','Actual Loops','Shared Hit Blocks','Shared Read Blocks','Temp Read Blocks','Temp Written Blocks','Rows Removed by Filter'].map(k=>[k,node[k]])));
-              if(Array.isArray(node.Plans))for(const child of node.Plans)walk(child);
-            };
-            walk(root.Plan);
-            console.log('PZD66_DIGEST_EXPLAIN '+JSON.stringify({players:target,executionMs:root['Execution Time'],planningMs:root['Planning Time'],tempReadBlocks:root.Plan['Temp Read Blocks'],tempWrittenBlocks:root.Plan['Temp Written Blocks'],nodes}));
-          }finally{try{await diagnostic.query('ROLLBACK');}finally{diagnostic.release();}}
-          // A long real-HTTP ladder can cross UTC midnight. Every completion
-          // must count in the weekly board, but retrospective claims are
-          // intentionally excluded from the daily board. Derive the daily
-          // oracle independently from immutable claim timestamps, not from
-          // the ranked service or its publication badge.
-          const dayStart=Date.parse(env.today+'T00:00:00.000Z');
-          const claimTimes=await env.pool.query<{player_id:string;started_at_ms:string}>(
-            "SELECT player_id, started_at_ms FROM tournament_daily_claim WHERE original_utc_date=$1::date AND status='COMPLETED'",
-            [env.today],
-          );
-          const allExpectedIds=new Set(loadPlayers.map(p=>p.playerId));
-          assert.equal(claimTimes.rows.length,target);
-          assert.deepEqual(new Set(claimTimes.rows.map(row=>row.player_id)),allExpectedIds);
-          const dailyExpectedIds=new Set(claimTimes.rows.filter(row=>{
-            const started=Number(row.started_at_ms);
-            assert.ok(Number.isSafeInteger(started));
-            return started>=dayStart&&started<dayStart+86_400_000;
-          }).map(row=>row.player_id));
-          assert.ok(dailyExpectedIds.size>0);
-          console.log('PZD66_LOAD_CLAIM_EPOCH '+JSON.stringify({players:target,onTime:dailyExpectedIds.size,retrospective:target-dailyExpectedIds.size}));
-          for(const board of ['daily','weekly'] as const){
-            const expectedIds=board==='daily'?dailyExpectedIds:allExpectedIds;
-            const readPage=(service:F2CRankingService,cursor?:string)=>board==='daily'
-              ?service.readDaily({date:env.today,category:'ALL',pageSize:50,cursor})
-              :service.readWeekly({weekStart,category:'ALL',pageSize:50,cursor});
-            // Large ladder: strict full-board oracle once, then compare every
-            // candidate page to its exact ordered slice (no repeated strict replay).
-            const fullOracle=target>=500?await (board==='daily'
-              ?strictRanks.readDaily({date:env.today,category:'ALL',pageSize:1000})
-              :strictRanks.readWeekly({weekStart,category:'ALL',pageSize:1000})):undefined;
-            if(fullOracle){assert.ok(fullOracle.ok);assert.equal(fullOracle.rows.length,expectedIds.size);assert.deepEqual(new Set(fullOracle.rows.map(row=>row.playerId)),expectedIds);assert.ok(!fullOracle.nextCursor);}
-            const expectedPages:Awaited<ReturnType<typeof readPage>>[]=[];
-            const ids=new Set<string>();
-            let cursor:string|undefined;
-            do{
-              const page=await readPage(fullOracle?loadRanks:strictRanks,cursor);
-              assert.ok(page.ok);
-              if(fullOracle?.ok)assert.deepEqual(page.rows,fullOracle.rows.slice(expectedPages.length*50,(expectedPages.length+1)*50));
-              expectedPages.push(page);
-              for(const row of page.rows){
-                assert.equal(row.rank,1);
-                assert.equal(row.score,scores.reduce((sum,score)=>sum+score,0));
-                assert.ok(!ids.has(row.playerId));
-                ids.add(row.playerId);
-              }
-              if(!fullOracle)assert.deepEqual(await readPage(loadRanks,cursor),page);
-              cursor=page.nextCursor??undefined;
-            }while(cursor);
-            assert.deepEqual(ids,expectedIds);
-            const samples:number[]=[];
-            const cpuStart=process.cpuUsage();
-            const rssStart=process.memoryUsage().rss;
-            let rssPeak=rssStart;
-            const started=performance.now();
-            const concurrency=target===25?5:10;
-            await Promise.all(Array.from({length:concurrency},async()=>{
-              do{
-                const before=performance.now();
-                assert.deepEqual(await readPage(loadRanks),expectedPages[0]);
-                samples.push(performance.now()-before);
-                rssPeak=Math.max(rssPeak,process.memoryUsage().rss);
-              }while(performance.now()-started<30000);
-            }));
-            const elapsedMs=performance.now()-started;
-            const cpu=process.cpuUsage(cpuStart);
-            console.log('PZD66_SUSTAINED_LOAD '+JSON.stringify({players:target,eligiblePlayers:expectedIds.size,board,concurrency,
-              elapsedMs:Math.round(elapsedMs),requests:samples.length,requestsPerSecond:samples.length*1000/elapsedMs,
-              latency:summarize(samples),errors:0,parity:'exact',pages:expectedPages.length,
-              cpuUserMicros:cpu.user,cpuSystemMicros:cpu.system,rssStart,rssPeak,
-              pool:{total:env.pool.totalCount,idle:env.pool.idleCount,waiting:env.pool.waitingCount}}));
-          }
-        }
-      }
-
-
+      // Historical ranking correctness/security checks above remain.
+      // Product load is exercised exclusively by the deferred HTTP League +
+      // Summit cohort (25/100 and 500/1000), never old leaderboard timing.
       for (const player of players) {
         const snapshot = await loadPersonalRecordsSnapshot(env.pool,player.playerId);
         const records = snapshot.records.filter(row=>row.source==='tournament');
@@ -1594,6 +2323,10 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
     }finally{
       if(previousProgressionFlag===undefined)delete process.env.PZD_PLAYER_PROGRESSION_ENABLED;
       else process.env.PZD_PLAYER_PROGRESSION_ENABLED=previousProgressionFlag;
+      if(previousProfileFlag===undefined)delete process.env.PZD_PUBLIC_PROFILE_ENABLED;
+      else process.env.PZD_PUBLIC_PROFILE_ENABLED=previousProfileFlag;
+      if(previousVisibilityTerms===undefined)delete process.env.PZD_VISIBILITY_TERMS_VERSION;
+      else process.env.PZD_VISIBILITY_TERMS_VERSION=previousVisibilityTerms;
       await env.close();
     }
   });

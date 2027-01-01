@@ -6,6 +6,7 @@
 import type pg from 'pg';
 
 import { authorizePublishedSeries } from '../results/f2b-publication.mts';
+import { CertifiedResultAuthorityCandidate } from '../results/verified-evidence-certificate.mts';
 
 export type OfficialSeriesTrustOutcome =
   | {
@@ -29,6 +30,7 @@ export interface OfficialSeriesTrustOptions {
   readonly alreadyTrustedPublication?: boolean;
   /** Required unless alreadyTrustedPublication. */
   readonly provenanceKey?: string;
+  readonly testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate;
 }
 
 /**
@@ -44,6 +46,16 @@ export async function verifyOfficialSeriesTrustedForXp(
 ): Promise<OfficialSeriesTrustOutcome> {
   if (!claimedPlayerId) {
     return { ok: false, reason: 'OWNERSHIP_MISMATCH' };
+  }
+
+  if(options.testOnlyCertificateAuthorityCandidate){
+    if(!(options.testOnlyCertificateAuthorityCandidate instanceof CertifiedResultAuthorityCandidate) ||
+      options.alreadyTrustedPublication===true)throw new Error('CERTIFICATE_TEST_ONLY_REQUIRED');
+    const certified=await options.testOnlyCertificateAuthorityCandidate.readOne(db,seriesId);
+    if(!certified)return {ok:false,reason:'TRUST_UNVERIFIED'};
+    if(certified.result.playerId!==claimedPlayerId)
+      return {ok:false,reason:'OWNERSHIP_MISMATCH',ownerPlayerId:certified.result.playerId};
+    return {ok:true,playerId:certified.result.playerId,seriesId:certified.result.seriesId,completedAtMs:certified.completedAtMs};
   }
 
   if (options.alreadyTrustedPublication === true) {

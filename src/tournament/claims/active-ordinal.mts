@@ -22,6 +22,7 @@ export async function resolveActiveSubgameOrdinal(
   db: pg.Pool | pg.PoolClient,
   seriesKey: string,
   playerId: string,
+  testOnlyDeferredVerificationCandidate=false,
 ): Promise<number> {
   const fence = await db.query(
     `SELECT status FROM series_fence_state WHERE series_key = $1`,
@@ -112,6 +113,21 @@ export async function resolveActiveSubgameOrdinal(
   if (status === 'AWAIT_ADVANCE') {
     if (inProgress.length !== 0) {
       throw new OrdinalIntegrityError('await_advance_with_in_progress');
+    }
+    if(ended.length===6 && snaps.rowCount===6 && testOnlyDeferredVerificationCandidate){
+      // Only an actually enqueued H1 receipt permits this state. Without
+      // this explicit candidate, six ended snapshots under AWAIT_ADVANCE
+      // remain an integrity error. No new move/Advance may follow H1.
+      const job=await db.query(`
+        SELECT 1 FROM public.tournament_verification_job q
+        JOIN public.tournament_daily_claim c ON c.series_id=q.series_id
+        JOIN public.series_fence_state f ON f.series_key=c.series_id::text
+        WHERE c.series_id=$1::uuid AND c.player_id=$2
+          AND q.final_admission_id=f.last_applied_admission_id::text
+          AND ((q.state IN ('pending','running','quarantined') AND f.status='AWAIT_ADVANCE' AND NOT f.results_published)
+            OR(q.state='published' AND f.status='COMPLETED' AND f.results_published))`,[seriesKey,playerId]);
+      if(job.rowCount!==1)throw new OrdinalIntegrityError('final_pending_job_missing');
+      return 6;
     }
     if (ended.length < 1 || ended.length > 5) {
       throw new OrdinalIntegrityError('await_advance_ended_bounds');

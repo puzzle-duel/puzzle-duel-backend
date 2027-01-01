@@ -59,6 +59,10 @@ import { onTournamentSeriesCompleted } from '../badges/badge-evaluators.mts';
 import { awardOfficialSeriesXp } from '../progression/progression-awards.mts';
 import { enqueueOfficialSeriesLiveRecoveryInTx } from '../progression/progression-live-recovery.mts';
 import { enqueueLeagueProjectionInTx } from '../league/league-store.mts';
+import { assertCommittedEvidenceMatches, readCommittedVerificationEvidence } from '../verification/committed-evidence.mts';
+import { markVerificationPublished, renewVerification, type VerificationLease } from '../verification/verification-queue.mts';
+import { readOwnedVerificationProtocol } from '../verification/claim-verification-protocol.mts';
+import { StagingVerificationWorkerAuthority } from '../verification/staging-verification-authority.mts';
 
 export const F2B_PROVENANCE_KEY_MIN_LENGTH = 32;
 
@@ -944,6 +948,8 @@ export class F2BPublicationService {
   readonly #enableUtcDailyManifests: boolean;
   readonly #hooks: F2BHooks;
   readonly testOnlyAtomicCertificateCandidate: boolean;
+  readonly #stagingWorker:StagingVerificationWorkerAuthority|null;
+  get dedicatedVerificationPublisher():boolean { return this.testOnlyAtomicCertificateCandidate || this.#stagingWorker!==null; }
   readonly #rotation: Readonly<{keyId:string;secret:Buffer}> | null;
 
   constructor(
@@ -955,6 +961,7 @@ export class F2BPublicationService {
       readonly hooks?: F2BHooks;
       readonly testOnlyAtomicCertificateCandidate?: boolean;
       readonly testOnlyRotation?: readonly CertificateKeyConfig[];
+      readonly stagingVerification?: Readonly<{authority:StagingVerificationWorkerAuthority;rotation:readonly CertificateKeyConfig[]}>;
     },
   ) {
     if (
@@ -969,10 +976,19 @@ export class F2BPublicationService {
     this.#enableUtcDailyManifests = options.enableUtcDailyManifests === true;
     this.#hooks = options.hooks ?? {};
     this.testOnlyAtomicCertificateCandidate = options.testOnlyAtomicCertificateCandidate === true;
+    this.#stagingWorker=null;
+    if(options.stagingVerification){
+      if(this.testOnlyAtomicCertificateCandidate||options.testOnlyRotation||options.hooks||
+         !(options.stagingVerification.authority instanceof StagingVerificationWorkerAuthority)||
+         !this.#enableUtcDailyManifests)throw new Error('VERIFICATION_RUNTIME_AUTHORITY_REQUIRED');
+      options.stagingVerification.authority.assertFor(pool);
+      this.#stagingWorker=options.stagingVerification.authority;
+    }
     this.#rotation=null;
-    if(options.testOnlyRotation){
-      if(!this.testOnlyAtomicCertificateCandidate)throw new Error('CERTIFICATE_ROTATION_CONFIG_INVALID');
-      const config=options.testOnlyRotation.map(k=>({...k}));
+    const rotation=options.stagingVerification?.rotation??options.testOnlyRotation;
+    if(rotation){
+      if(!this.dedicatedVerificationPublisher)throw new Error('CERTIFICATE_ROTATION_CONFIG_INVALID');
+      const config=rotation.map(k=>({...k}));
       const policy=new CertificateKeyPolicy(config,this.#key);
       this.#rotation=Object.freeze({keyId:policy.activeKeyId,secret:Buffer.from(config.find(k=>k.id===policy.activeKeyId)!.secretHex!,'hex')});
     }
@@ -984,7 +1000,7 @@ export class F2BPublicationService {
   }
 
   async publish(input: F2BPublishInput): Promise<F2BPublishResult> {
-    if (this.testOnlyAtomicCertificateCandidate) throw new Error('CERTIFICATE_UOW_REQUIRED');
+    if (this.dedicatedVerificationPublisher) throw new Error('CERTIFICATE_UOW_REQUIRED');
     const prepared = this.#prepare(input);
     if ('outcome' in prepared) return prepared;
     const client = await this.#pool.connect();
@@ -1080,6 +1096,7 @@ export class F2BPublicationService {
     input: F2BPublishInput,
     registerCertificateFinalizer?: (finalize: () => Promise<void>) => void,
   ): Promise<F2BPublishResult> {
+    if(this.#stagingWorker)throw new Error('VERIFICATION_WORKER_ONLY');
     if (this.testOnlyAtomicCertificateCandidate && !registerCertificateFinalizer) throw new Error('CERTIFICATE_UOW_REQUIRED');
     const prepared = this.#prepare(input);
     if ('outcome' in prepared) return prepared;
@@ -1094,6 +1111,65 @@ export class F2BPublicationService {
       }
       throw err;
     }
+  }
+
+  /**
+   * PZD-79 test-only bridge. A dedicated worker may replay already committed
+   * Celestial evidence outside weekly/series write locks, then publish with
+   * the existing private issuer. No client-first admission/runtime wiring here.
+   * All failures remain operational retries; this bridge cannot declare cheat.
+   */
+  async verifyAndPublishCommittedCandidate(lease: VerificationLease): Promise<F2BPublishedBody> {
+    if (!this.dedicatedVerificationPublisher || !this.#rotation || !this.#enableUtcDailyManifests) {
+      throw new Error('VERIFICATION_DEFERRED_CANDIDATE_REQUIRED');
+    }
+    this.#stagingWorker?.assertFor(this.#pool);
+    if (!await renewVerification(this.#pool,lease)) throw new Error('VERIFICATION_LEASE_LOST');
+    const readClient=await this.#pool.connect();
+    let destroyReader=false;
+    let proof: SeriesProof;
+    let generation: number;
+    try {
+      await readClient.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const evidence=await readCommittedVerificationEvidence(readClient,lease.seriesId,lease.finalAdmissionId);
+      assertCommittedEvidenceMatches(lease,evidence);
+      if (this.#stagingWorker && await readOwnedVerificationProtocol(readClient,lease.seriesId,evidence.playerId) !== 'deferred_v1')
+        throw new Error('VERIFICATION_PROTOCOL_INVALID');
+      generation=evidence.writerGeneration;
+      proof=await timeAsync('publication_proof',()=>loadProof(readClient,lease.seriesId,this.#manifests,{
+        playerId:evidence.playerId,writerGeneration:evidence.writerGeneration,
+      },true));
+      if(proof.h1AdmissionId!==lease.finalAdmissionId ||
+        proof.subgames.some(game=>!isCelestialRankedRules(game.rulesVersion))) throw new Error('VERIFICATION_DEFERRED_EVIDENCE_INVALID');
+      await readClient.query('COMMIT');
+    } catch(error) {
+      try { await readClient.query('ROLLBACK'); } catch { destroyReader=true; }
+      throw error;
+    } finally { readClient.release(destroyReader); }
+    // Long proof cannot extend an expired/stolen lease. No replay in final TX.
+    if (!await renewVerification(this.#pool,lease)) throw new Error('VERIFICATION_LEASE_LOST');
+    const client=await this.#pool.connect();
+    let destroy=false;
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      await lockWeeklySettlement(client);
+      const finalizers: (()=>Promise<void>)[]=[];
+      const result=await this.#writeVerified(client,{
+        seriesId:lease.seriesId,playerId:proof.playerId,writerGeneration:generation,
+        commandIdempotencyKey:`h1:${lease.finalAdmissionId}`,event:'h1_terminal_move',
+      },()=>undefined,finalize=>finalizers.push(finalize),{lease,proof});
+      if(result.outcome!=='published' || finalizers.length!==1) throw new Error('VERIFICATION_DEFERRED_PUBLICATION_FAILED');
+      await finalizers[0]!();
+      // Certificate, publication, durable XP/league intents and badge recovery
+      // marker are committed together; stale lease rolls the whole thing back.
+      await markVerificationPublished(client,lease,this.#rotation.keyId);
+      await this.#step('before_commit',client);
+      await client.query('COMMIT');
+      return result;
+    } catch(error) {
+      try { await client.query('ROLLBACK'); } catch { destroy=true; }
+      throw error;
+    } finally { client.release(destroy); }
   }
 
   #prepare(input: F2BPublishInput): F2BPublishInput | F2BPublishResult {
@@ -1134,6 +1210,7 @@ export class F2BPublicationService {
     input: F2BPublishInput,
     onBeforeWrite: () => void,
     registerCertificateFinalizer?: (finalize: () => Promise<void>) => void,
+    deferred?: Readonly<{lease:VerificationLease;proof:SeriesProof}>,
   ): Promise<F2BPublishResult> {
     await lockSeriesForTransaction(client, input.seriesId);
     await this.#step('after_lock', client);
@@ -1143,6 +1220,9 @@ export class F2BPublicationService {
       [input.seriesId],
     );
     if ((existing.rowCount ?? 0) > 0) {
+      // A successful deferred job publishes and marks its queue atomically.
+      // A divergent preexisting publication requires investigation; do not replay.
+      if(deferred) throw new Error('VERIFICATION_PUBLICATION_ALREADY_EXISTS');
       const body = await readCommittedBody(client, input.seriesId, this.#key, this.#manifests, this.#enableUtcDailyManifests);
       return { outcome: 'duplicate', ...body };
     }
@@ -1150,10 +1230,15 @@ export class F2BPublicationService {
     await client.query(`SELECT 1 FROM series_fence_state WHERE series_key = $1 FOR UPDATE`, [
       input.seriesId,
     ]);
-    await client.query(
-      `SELECT 1 FROM tournament_series_writer WHERE series_key = $1 FOR UPDATE`,
-      [input.seriesId],
-    );
+    if(this.#stagingWorker){
+      // Worker cannot mutate writer identity. The narrow SQL function takes
+      // the same writer row lock after the weekly/series/fence locks.
+      const locked=await client.query<{locked:boolean}>(
+        'SELECT public.pzd_verification_lock_writer($1::uuid) AS locked',[input.seriesId]);
+      if(locked.rows[0]?.locked!==true)fail('WRITER_UNBOUND');
+    }else{
+      await client.query(`SELECT 1 FROM tournament_series_writer WHERE series_key = $1 FOR UPDATE`,[input.seriesId]);
+    }
     await client.query(`SELECT 1 FROM tournament_daily_claim WHERE series_id = $1 FOR UPDATE`, [
       input.seriesId,
     ]);
@@ -1172,15 +1257,25 @@ export class F2BPublicationService {
     }
 
     let certificateTransactionId: string | null = null;
-    if (this.testOnlyAtomicCertificateCandidate) {
+    if (this.dedicatedVerificationPublisher) {
       const tx = await client.query("SELECT pg_current_xact_id()::text AS xid, current_setting('transaction_isolation') AS isolation");
       if (tx.rows[0]?.isolation !== 'repeatable read' || typeof tx.rows[0]?.xid !== 'string') throw new Error('CERTIFICATE_SNAPSHOT_REQUIRED');
       certificateTransactionId = tx.rows[0].xid;
     }
-    const proof = await timeAsync('publication_proof', () => loadProof(client, input.seriesId, this.#manifests, {
-      playerId: input.playerId,
-      writerGeneration: input.writerGeneration,
-    }, this.#enableUtcDailyManifests));
+    let proof:SeriesProof;
+    if(deferred) {
+      const evidence=await readCommittedVerificationEvidence(client,input.seriesId,deferred.lease.finalAdmissionId);
+      assertCommittedEvidenceMatches(deferred.lease,evidence);
+      if(evidence.playerId!==input.playerId || evidence.writerGeneration!==input.writerGeneration ||
+        deferred.proof.seriesId!==input.seriesId || deferred.proof.playerId!==input.playerId ||
+        deferred.proof.h1AdmissionId!==evidence.finalAdmissionId) throw new Error('VERIFICATION_EVIDENCE_CHANGED');
+      proof=deferred.proof;
+    } else {
+      proof = await timeAsync('publication_proof', () => loadProof(client, input.seriesId, this.#manifests, {
+        playerId: input.playerId,
+        writerGeneration: input.writerGeneration,
+      }, this.#enableUtcDailyManifests));
+    }
     const seal = sealProof(this.#key, proof, 1, input.commandIdempotencyKey);
     const idempotencyKey = publicationIdempotencyKey(input.seriesId);
     onBeforeWrite();
@@ -1225,7 +1320,7 @@ export class F2BPublicationService {
       // verified_subgame_score insert above is never inside this SAVEPOINT.
       // Recoverable projection failures emit a privacy-safe diagnostic and
       // continue; connection/transaction failures rethrow.
-      await projectTournamentBoardPersonalBestIsolated(client, {
+      const recordProjection=await projectTournamentBoardPersonalBestIsolated(client, {
         playerId: proof.playerId,
         seriesId: proof.seriesId,
         subgameOrdinal: game.ordinal,
@@ -1236,6 +1331,8 @@ export class F2BPublicationService {
           ? { rulesVersion: game.rulesVersion, generatorVersion: game.generatorVersion }
           : { rulesVersion: TOURNAMENT_RULES_VERSION, generatorVersion: TOURNAMENT_GENERATOR_VERSION }),
       });
+      // Deferred publication must not silently omit a verified personal best.
+      if(deferred && recordProjection!=='projected')throw new Error('VERIFICATION_RECORD_PROJECTION_REQUIRED');
       await this.#step(`after_subgame_${game.ordinal}` as F2BFaultPoint, client);
     }
 
@@ -1291,12 +1388,14 @@ export class F2BPublicationService {
 
     // Publication-linked XP outbox INSIDE the same TX (savepoint-fenced).
     // Flag OFF / schema missing → no progression write. Failure never aborts F2-B.
-    await enqueueOfficialSeriesLiveRecoveryInTx(
+    const xpIntent=await enqueueOfficialSeriesLiveRecoveryInTx(
       client,
       proof.seriesId,
       proof.playerId,
       proof.completedAtMs,
     );
+    // Deferred staging candidate cannot silently disable approved XP.
+    if(deferred && xpIntent!=='enqueued') throw new Error('VERIFICATION_XP_INTENT_REQUIRED');
 
     // PZD-71: publication-linked league projection outbox. Flag OFF / schema
     // missing → no write. Failure never aborts trusted F2-B publication.
@@ -1306,6 +1405,13 @@ export class F2BPublicationService {
       proof.playerId,
       proof.completedAtMs,
     );
+    if(deferred) {
+      const xp=await client.query('SELECT 1 FROM public.player_progression_live_recovery WHERE series_id=$1 AND player_id=$2',
+        [proof.seriesId,proof.playerId]);
+      const league=await client.query('SELECT 1 FROM public.league_score_projection_outbox WHERE series_id=$1 AND player_id=$2',
+        [proof.seriesId,proof.playerId]);
+      if(xp.rowCount!==1 || league.rowCount!==1) throw new Error('VERIFICATION_AWARD_INTENT_REQUIRED');
+    }
 
     if (certificateTransactionId !== null) {
       if (!registerCertificateFinalizer || proof.subgames.some(game=>!isCelestialRankedRules(game.rulesVersion))) throw new Error('CERTIFICATE_CELESTIAL_UOW_REQUIRED');

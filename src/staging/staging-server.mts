@@ -5,6 +5,7 @@
 import { createServer } from 'node:http';
 import { createRequestPerformance, finishRequestPerformance, withRequestPerformance } from '../diagnostics/request-performance.mts';
 import { buildHttpDiagnostic, diagnosticRoute, resolveRequestId } from '../diagnostics/http-correlation.mts';
+import { StagingPerformanceMonitor } from '../diagnostics/staging-performance-monitor.mts';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { createGuestAuthHttpHandler, guestAuthDiagnosticReason } from './guest-auth-http.mts';
@@ -14,6 +15,7 @@ import { PostgresProviderIdentityAuth } from './provider-identity-service.mts';
 import { ProviderJwks } from './provider-jwks.mts';
 import {
   assertExactActiveFamily,
+  resolveCanonicalStagingPlayer,
   detectAccountClassColumn,
   detectIdentityImmutabilityReady,
   detectProviderSchemaReady,
@@ -21,7 +23,8 @@ import {
 import { PinnedRs256JwtVerifier } from '../tournament/auth/pinned-jwt-verifier.mts';
 import { PostgresVerifiedIdentitySessionStore } from '../tournament/auth/postgres-verified-sessions.mts';
 import { createStagingTournamentHandler } from './staging-tournament.mts';
-import { createWomboReplayHandler } from '../wombo/wombo-replay.mts';
+import { isAccountScopedReadPath } from '../tournament/auth/tournament-http.mts';
+import { assertWomboProofApiSchema,createWomboProofHandler } from '../wombo/wombo-proof-http.mts';
 import { writerDenialDiagnostic } from '../tournament/auth/tournament-http.mts';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
@@ -173,18 +176,24 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
         keys: [{ keyId: config.keyId!, rsaPublicKeyPem: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString() }],
         maxTokenAgeSeconds: 900, allowStagingGuestClaims: true,
       });
-      const replayWombo = createWomboReplayHandler({ pool });
-      womboHandler = async (req, res) => {
-        let identity;
-        try { identity = verifier.verifyAuthorizationHeader(req.headers.authorization); }
-        catch { res.writeHead(401); res.end(JSON.stringify({ error: 'UNAUTHENTICATED' })); return; }
-        const accountType = identity.accountType;
-        if (!accountType ||
-            !(await authorizeExactFamily(identity.subject, identity.familyId, accountType))) {
-          res.writeHead(401); res.end(JSON.stringify({ error: 'UNAUTHENTICATED' })); return;
-        }
-        await replayWombo(req, res, identity.subject);
-      };
+      // Only the isolated tournament runtime opens the new proof inbox.
+      // Guest-only auth verification does not expose a legacy XP fallback.
+      if (env.PZD_STAGING_TOURNAMENT_ENABLED === 'true') {
+        await assertWomboProofApiSchema(pool);
+        const replayWombo = createWomboProofHandler(pool,{pendingPerPlayer:4,pendingGlobal:256,openGlobal:1024});
+        womboHandler = async (req,res)=>{
+          let playerId:string;
+          try{
+            const identity=verifier.verifyAuthorizationHeader(req.headers.authorization);
+            if(identity.accountType!=='verified'||!identity.familyId)throw new Error('UNAUTHENTICATED');
+            playerId=await resolveCanonicalStagingPlayer({pool,playerId:identity.subject,
+              familyId:identity.familyId,expectedAccountType:'verified'});
+          }catch{
+            res.writeHead(401);res.end(JSON.stringify({error:'UNAUTHENTICATED'}));return;
+          }
+          await replayWombo(req,res,playerId);
+        };
+      }
       const authorizeExactFamily = async (
         playerId: string,
         familyId: string | undefined,
@@ -223,7 +232,7 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
             authorizeExactFamily(playerId, familyId, 'guest'),
         });
       }
-      const sessions = new PostgresVerifiedIdentitySessionStore(pool);
+      const sessions = new PostgresVerifiedIdentitySessionStore(pool,{canonicalStagingSubject:env.PZD_STAGING_TOURNAMENT_ENABLED==='true'});
       for (const table of ['tournament_verified_identity', 'tournament_auth_session']) {
         const result = await pool.query<{ exists: string | null }>('SELECT to_regclass($1) AS exists', [table]);
         if (!result.rows[0]?.exists) throw new Error('Tournament session schema is not ready');
@@ -238,6 +247,11 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
           { diagnosticSink: appendStagingDiagnostic },
         );
         tournamentHandler = async (req, res) => {
+          // The guarded inner handler verifies JWT + exact family + mapping
+          // for these paths. Avoid a duplicate JWT and DB auth before it.
+          if(isAccountScopedReadPath(new URL(req.url??'/','http://127.0.0.1').pathname)){
+            await rankedHandler(req,res);return;
+          }
           let identity;
           try { identity = verifier.verifyAuthorizationHeader(req.headers.authorization); }
           catch { res.writeHead(401); res.end(JSON.stringify({ error: 'UNAUTHENTICATED' })); return; }
@@ -311,6 +325,9 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
       };
 
     }
+    const monitor = new StagingPerformanceMonitor('api', () => ({
+      total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount,
+    }));
     const server = createServer((req, res) => {
       // Staging-only: correlate iOS x-request-id with backend responses.
       // Store only allowlisted status/method/duration metadata, never headers or URLs.
@@ -334,6 +351,7 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
             durationMs: Number(process.hrtime.bigint() - started) / 1_000_000,
           });
           const performance = finishRequestPerformance(perf);
+          monitor.recordHttp(entry.route, entry.status, entry.durationMs, entry.errorCode);
           appendStagingDiagnostic(JSON.stringify({ ...entry, ...(Object.keys(performance).length ? { performance } : {}) }));
         });
       }
@@ -418,6 +436,12 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
     } catch (error) {
       throw error;
     }
+    // Optional one-time local PG service discovery; no periodic DB queries,
+    // no startup dependency and no additional per-request SQL.
+    monitor.start();
+    void pool.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+      .then(result => monitor.identifyPostgres(result.rows[0]?.pid ?? 0)).catch(() => {});
+    server.once('close', () => { void monitor.stop(); });
     const shutdown = () => {
       server.close(() => { void pool.end(); });
     };
@@ -437,3 +461,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exitCode = 1;
   });
 }
+

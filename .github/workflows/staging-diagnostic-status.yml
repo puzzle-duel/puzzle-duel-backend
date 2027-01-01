@@ -225,6 +225,138 @@ jobs:
               print('Mode: exact requestId/reportId correlation; no unrelated accounts.')
           print('Sanitized metadata only: no identifiers, timestamps, secrets, payloads, IPs or raw events.')
           print()
+          # PZD-79: bounded operational summaries, never raw performance lines.
+          # Exact request/report mode must not disclose unrelated activity.
+          def performance_rows(service, now):
+              limit=4*1024*1024
+              rows=[]
+              for suffix in ('.1',''):
+                  path=root+'/performance-'+service+'.jsonl'+suffix
+                  try:
+                      fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+                      with os.fdopen(fd,'rb') as f:
+                          st=os.fstat(f.fileno())
+                          if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_mode&0o077 or st.st_size>limit:
+                              continue
+                          data=f.read(limit+1)
+                      if len(data)>limit: continue
+                  except OSError: continue
+                  for line in data.splitlines():
+                      if len(line)>16384: continue
+                      try: r=json.loads(line)
+                      except (ValueError,UnicodeError,RecursionError): continue
+                      if not isinstance(r,dict) or r.get('version')!=1 or r.get('service')!=service: continue
+                      ts=r.get('atMs')
+                      if type(ts) is int and now-172800000<=ts<=now:
+                          rows.append(r)
+              return sorted(rows,key=lambda r:r['atMs'])
+          def perf_num(v, upper=1000000000):
+              return v if type(v) in (int,float) and 0<=v<=upper else None
+          def perf_obj(v):
+              return v if isinstance(v,dict) else {}
+          def perf_field(r,key,child=None):
+              return perf_num(r.get(key) if child is None else perf_obj(r.get(key)).get(child))
+          def perf_fmt(v):
+              return 'n/a' if v is None else ('%.1f'%v)
+          def print_performance(now):
+              groups=('all','league_standings','league_summit','tournament_command','tournament_other','wombo_replay','other')
+              bins=(1,2,5,10,20,50,100,200,500,1000,2000,5000,10000,30000,120000)
+              def p95(values):
+                  count=sum(values)
+                  if not count: return 'n/a'
+                  running=0
+                  for i,n in enumerate(values):
+                      running+=n
+                      if running*100>=count*95:
+                          return ('≤%d ms'%bins[i]) if i<len(bins) else '>120000 ms'
+                  return 'n/a'
+              def http_stats(rows,group):
+                  counts=[0]*4
+                  histogram=[0]*16
+                  valid=0
+                  for row in rows:
+                      b=perf_obj(perf_obj(row.get('http')).get(group))
+                      v=[b.get(k) for k in ('count','clientErrors','serverErrors','busy')]
+                      h=b.get('bins')
+                      if not all(type(n) is int and 0<=n<=10000000 for n in v): continue
+                      if not isinstance(h,list) or len(h)!=16 or not all(type(n) is int and 0<=n<=10000000 for n in h): continue
+                      if sum(h)!=v[0] or v[1]+v[2]>v[0] or v[3]>v[0]: continue
+                      counts=[a+b for a,b in zip(counts,v)]
+                      histogram=[a+b for a,b in zip(histogram,h)]
+                      valid+=1
+                  return (*counts,p95(histogram)) if valid else None
+              def pg_per_completion(rows):
+                  cpu=0
+                  completed=0
+                  valid=0
+                  for r in rows:
+                      p=perf_num(r.get('pgCpuPctOneCore'))
+                      ms=perf_num(r.get('intervalMs'),45000)
+                      s=http_stats([r],'all')
+                      if p is None or ms is None or ms<=0 or s is None: continue
+                      cpu+=p*ms/100
+                      completed+=s[0]
+                      valid+=1
+                  return (cpu/completed if completed else None,valid)
+              print('### Staging performance (bounded operational aggregates)')
+              print('CPU: 100% of one core for API/worker/PG; host percentages are of total host CPU. PG is cluster-wide, not per database.')
+              print('Approximate 10s windows; queue measurements reuse the existing ~60s worker sample. Missing/stale is not zero.')
+              for service in ('api','worker'):
+                  rows=performance_rows(service,now)
+                  recent5=[r for r in rows if now-r['atMs']<=300000]
+                  recent60=[r for r in rows if now-r['atMs']<=3600000]
+                  print('#### '+service)
+                  if not rows:
+                      print('No retained performance samples.')
+                      continue
+                  age=(now-rows[-1]['atMs'])//1000
+                  latest=rows[-1] if age<=45 else {}
+                  print('Latest sample age: %d s%s; last 5 min: %d samples; last hour: %d samples.'%(age,' (stale)' if not latest else '',len(recent5),len(recent60)))
+                  fields=[('Process CPU %','processCpuPctOneCore',None),('Process RSS MiB','rssMiB',None)]
+                  if service=='api':
+                      fields += [('PG cluster CPU %','pgCpuPctOneCore',None),('Host busy CPU %','hostCpu','busyPct'),
+                                 ('Host IO wait %','hostCpu','ioWaitPct'),('Host steal %','hostCpu','stealPct'),
+                                 ('Host RAM used %','memory','usedPct'),('Available RAM MiB','memory','availableMiB'),
+                                 ('API pool waiting','pool','waiting'),('API pool total','pool','total')]
+                  else:
+                      fields += [('Worker quota cores','quotaCores',None)]
+                  print('| Metric | Latest | 5 min sampled max | 1 hour sampled max |')
+                  print('| --- | ---: | ---: | ---: |')
+                  for label,key,child in fields:
+                      def peak(rs):
+                          return max((v for r in rs if (v:=perf_field(r,key,child)) is not None),default=None)
+                      print('| %s | %s | %s | %s |'%(label,perf_fmt(perf_field(latest,key,child)),perf_fmt(peak(recent5)),perf_fmt(peak(recent60))))
+                  if service=='api':
+                      metric,matched=pg_per_completion(recent5)
+                      print('PG cluster CPU ms per HTTP completion (mixed work, not attributable): %s; matched windows: %d.'%(perf_fmt(metric),matched))
+                      print('| Route group (last 5 min) | Completed | 4xx | 5xx | Queue busy | P95 bucket |')
+                      print('| --- | ---: | ---: | ---: | ---: | ---: |')
+                      if recent5:
+                          for group in groups:
+                              s=http_stats(recent5,group)
+                              if s is None: print('| %s | n/a | n/a | n/a | n/a | n/a |'%group)
+                              else: print('| %s | %d | %d | %d | %d | %s |'%(group,*s))
+                      else: print('| No recent samples | — | — | — | — | — |')
+                  else:
+                      print('Worker work units include Wombo slices, not necessarily completed games.')
+                      print('| Work metric (last 5 min) | Total |')
+                      print('| --- | ---: |')
+                      for key,label in (('finished','Work units finished'),('failed','Work units failed'),('queueUnavailable','Queue unavailable'),('cpuMs','Work CPU ms'),('elapsedMs','Work elapsed ms')):
+                          vals=[v for r in recent5 if (v:=perf_field(r,'work',key)) is not None]
+                          print('| %s | %s |'%(label,perf_fmt(sum(vals) if vals else None)))
+                      print('| Queue | Pending/running | Oldest ms | Open uploads | Sample age s |')
+                      print('| --- | ---: | ---: | ---: | ---: |')
+                      for name in ('ranked','wombo'):
+                          q=perf_obj(perf_obj(latest.get('queues')).get(name))
+                          ts=q.get('sampledAtMs')
+                          fresh=type(ts) is int and 0<=now-ts<=90000
+                          if not fresh: q={}
+                          print('| %s | %s | %s | %s | %s |'%(name,perf_fmt(perf_num(q.get('pending'))),
+                                perf_fmt(perf_num(q.get('oldestMs'))),perf_fmt(perf_num(q.get('openUploads'))),
+                                perf_fmt((now-ts)//1000 if fresh else None)))
+                  print()
+          if recent:
+              print_performance(int(time.time()*1000))
           print('### Every recorded matching HTTP status')
           print('| # | Method | Route | HTTP | Outcome | Duration | Error code | Writer denial |')
           print('| ---: | --- | --- | ---: | --- | ---: | --- | --- |')

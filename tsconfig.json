@@ -17,6 +17,7 @@
     "src/engine/wombo/**/*.mts",
     "src/wombo/**/*.mts",
     "test/engine/wombo/**/*.mts",
+    "test/wombo/**/*.mts",
     "src/generator/**/*.mts",
     "test/engine/core001v4/**/*.mts",
     "test/generator/**/*.mts",
@@ -27,3 +28,4 @@
     "test/tournament/**/*.mts"
   ]
 }
+

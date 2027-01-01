@@ -25,6 +25,8 @@ import { loadCelestialPublicBoard } from '../adjudication/celestial-public-board
 import { isCelestialRankedRules } from '../ruleset/ranked-ruleset.mts';
 import { stagingCelestialWireEnabled } from '../ruleset/ranked-celestial-flag.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
+import { StagingVerificationApiAuthority } from '../verification/staging-verification-api.mts';
+import { readOwnedVerificationStatusCandidate } from '../verification/verification-status.mts';
 import type { PostgresSeriesWriterStore } from './series-writer-binding.mts';
 import { SessionAuthorizationGateway, type WriterDenialCategory } from './session-authorization-gateway.mts';
 import type { TrustedGameplayService } from '../adjudication/trusted-gameplay.mts';
@@ -33,6 +35,7 @@ import type { SeriesFenceStore } from '../ingress/series-fence.mts';
 import type pg from 'pg';
 import { OrdinalIntegrityError } from '../claims/active-ordinal.mts';
 import { evaluateLeaderboardReadEligibility } from '../results/f2a-publication-schema.mts';
+import { CertifiedResultAuthorityCandidate } from '../results/verified-evidence-certificate.mts';
 import {
   F2C_CATEGORIES,
   F2C_PAGE_SIZE_LIMIT,
@@ -59,6 +62,7 @@ import {
 } from './ranked-feature-gate.mts';
 import {
   assertExactActiveFamily,
+  resolveCanonicalStagingPlayer,
   detectAccountClassColumn,
   GUEST_ISSUER,
 } from '../../staging/staging-access-token.mts';
@@ -246,6 +250,10 @@ export interface TournamentHttpDeps {
   rankings?: F2CRankingService;
   /** Server HMAC key. Never read from the request. */
   provenanceKey?: string;
+  /** Test-only server-constructed certificate read authority; never request-configurable. */
+  testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate;
+  /** Server-constructed runtime capability, never request-controlled. */
+  stagingVerification?: Readonly<{ authority: StagingVerificationApiAuthority; certificates: CertifiedResultAuthorityCandidate }>;
   /** Accepted Practice record identities; absent = legacy `gen-001.v1` only. */
   practiceRecordPolicy?: PracticeRecordIdentityPolicy;
   /** Staging-only durable persistence hook for validated diagnostic events. */
@@ -283,9 +291,27 @@ function celestialWireEnabled(deps: TournamentHttpDeps): boolean {
     resolveRankedHttpFeatureGate(deps.rankedHttpGate, { injectedRuntimeEnv: deps.actualRuntimeEnv }).enabled;
 }
 
+function certificateAuthority(deps: TournamentHttpDeps): CertifiedResultAuthorityCandidate | undefined {
+  return deps.stagingVerification?.certificates ?? deps.testOnlyCertificateAuthorityCandidate;
+}
+
 type RateBucket = { count: number; resetAt: number };
 
 export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
+  if(deps.testOnlyCertificateAuthorityCandidate &&
+     (!(deps.testOnlyCertificateAuthorityCandidate instanceof CertifiedResultAuthorityCandidate) ||
+       deps.rankedHttpGate?.runtimeProfile!=='test' || !celestialWireEnabled(deps))) {
+    throw new Error('CERTIFICATE_TEST_ONLY_REQUIRED');
+  }
+  if (deps.stagingVerification) {
+    if (deps.testOnlyCertificateAuthorityCandidate ||
+        !(deps.stagingVerification.authority instanceof StagingVerificationApiAuthority) ||
+        !(deps.stagingVerification.certificates instanceof CertifiedResultAuthorityCandidate) ||
+        !deps.stagingVerification.certificates.usesPublishedQueue ||
+        deps.rankedHttpGate?.runtimeProfile !== 'staging' || !celestialWireEnabled(deps))
+      throw new Error('VERIFICATION_API_AUTHORITY_REQUIRED');
+    deps.stagingVerification.authority.assertFor(deps.pool);
+  }
   const buckets = new Map<string, RateBucket>();
   const diagnosticReports = new DiagnosticReportStore(Date.now, deps.diagnosticReportPersist);
   const rate = deps.rateLimit ?? { maxPerWindow: 120, windowMs: 60_000 };
@@ -600,6 +626,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           const overview = await timeAsync('calendar_overview', () => loadWeeklyTournamentOverview(deps.pool, {
             playerId: account.playerId,
             accountScoped: verified,
+            testOnlyDeferredVerificationCandidate:!!certificateAuthority(deps),
           }));
           send(res, 200, {
             weekStartUtc: overview.weekStartUtc,
@@ -800,6 +827,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
                 : result.reason === 'CLIENT_UPGRADE_REQUIRED'
                   ? 426
                   : 503;
+          if(result.reason==='VERIFICATION_QUEUE_BUSY')res.setHeader('retry-after','30');
           send(res, status, { error: result.reason });
           return;
         }
@@ -889,7 +917,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           loadOwnedClaim: (playerId, key) =>
             deps.claims.getClaimForPlayer(playerId, key),
           resolveActiveOrdinal: (key, playerId) =>
-            resolveActiveSubgameOrdinal(deps.pool, key, playerId),
+            resolveActiveSubgameOrdinal(deps.pool, key, playerId, !!certificateAuthority(deps)),
         });
         const gameplay = deps.gameplayForSession(gateway);
         const writerHint =
@@ -1057,7 +1085,7 @@ async function loadOwnedBoard(
   }
   let ordinal: number;
   try {
-    ordinal = await resolveActiveSubgameOrdinal(deps.pool, seriesId, playerId);
+    ordinal = await resolveActiveSubgameOrdinal(deps.pool, seriesId, playerId, !!certificateAuthority(deps));
   } catch (error) {
     if (error instanceof OrdinalIntegrityError) {
       return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
@@ -1098,8 +1126,12 @@ async function loadOwnedBoard(
       return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
     }
   }
+  const verificationState=certificateAuthority(deps) && ordinal===6 &&
+    fence.status==='AWAIT_ADVANCE' && !fence.resultsPublished
+    ? await readOwnedVerificationStatusCandidate(deps.pool,seriesId,playerId):null;
   return { status: 200, body: {
     seriesId,
+    ...(verificationState?{verificationState}:{}),
     ordinal,
     ordinalLabel: ORDINAL_LABEL[ordinal] ?? String(ordinal),
     status: claim.status,
@@ -1149,6 +1181,12 @@ async function authenticateAccountScoped(
 ): Promise<{ playerId: string } | null> {
   try {
     const isStagingIssuer = identity.issuer === GUEST_ISSUER;
+    if (isStagingIssuer&&deps.stagingVerification) {
+      deps.stagingVerification.authority.assertFor(deps.pool);
+      if(!identity.familyId||!identity.accountType)return null;
+      return {playerId:await resolveCanonicalStagingPlayer({pool:deps.pool,playerId:identity.subject,
+        familyId:identity.familyId,expectedAccountType:identity.accountType})};
+    }
     if (isStagingIssuer) {
       if (!identity.familyId || !identity.accountType) {
         return null;
@@ -1318,9 +1356,24 @@ async function sendOwnedResults(
     return;
   }
   const provenanceKey = deps.provenanceKey;
-  const eligibility = await timeAsync('results_authorization', () => evaluateLeaderboardReadEligibility(deps.pool, seriesId, {
-    provenanceKey,
-  }));
+  if(certificateAuthority(deps) && claim.status!=='COMPLETED'){
+    const verificationState=await readOwnedVerificationStatusCandidate(deps.pool,seriesId,playerId);
+    if(verificationState){
+      // HTTP 202 is durable admission, not a verified result. Delayed and
+      // rejected states deliberately remain non-successful.
+      send(res,verificationState==='pending'?202:409,{seriesId,verificationState});
+      return;
+    }
+  }
+  const authority = certificateAuthority(deps);
+  const certified = authority
+    ? await timeAsync('results_authorization', () => authority.readOne(deps.pool,seriesId))
+    : null;
+  const eligibility = authority
+    ? certified?.result ?? {authorized:false as const,reason:'F2B_PROVENANCE_SEAL_UNVERIFIED' as const}
+    : await timeAsync('results_authorization', () => evaluateLeaderboardReadEligibility(deps.pool, seriesId, {
+      provenanceKey,
+    }));
   if (!eligibility.authorized) {
     send(res, 409, { error: eligibility.reason });
     return;
@@ -1329,13 +1382,21 @@ async function sendOwnedResults(
     send(res, 404, { error: 'SERIES_NOT_OWNED' });
     return;
   }
-  const games = await timeAsync('results_score_read', () => deps.pool.query(
+  // Candidate already authenticated completion and all six scores in one
+  // statement. Legacy read path deliberately remains unchanged.
+  const games = certified ? certified.subgameScores.map(game=>({
+    ordinal:game.ordinal,label:ORDINAL_LABEL[game.ordinal]??String(game.ordinal),score:game.score,
+  })) : (await timeAsync('results_score_read', () => deps.pool.query(
     `SELECT subgame_ordinal, score
      FROM tournament_verified_subgame_score
      WHERE series_id = $1
      ORDER BY subgame_ordinal`,
     [seriesId],
-  ));
+  ))).rows.map(row=>({
+    ordinal:Number(row.subgame_ordinal),
+    label:ORDINAL_LABEL[Number(row.subgame_ordinal)]??String(row.subgame_ordinal),
+    score:Number(row.score),
+  }));
   let progressionAward: Awaited<ReturnType<typeof progressionAwardWireForOfficialSeries>>;
   try {
     progressionAward = await timeAsync('results_progression_read', () => progressionAwardWireForOfficialSeries(
@@ -1354,11 +1415,7 @@ async function sendOwnedResults(
     hard: eligibility.hard,
     all: eligibility.all,
     onTimeAwarded: eligibility.onTimeAwarded,
-    games: games.rows.map((row) => ({
-      ordinal: Number(row.subgame_ordinal),
-      label: ORDINAL_LABEL[Number(row.subgame_ordinal)] ?? String(row.subgame_ordinal),
-      score: Number(row.score),
-    })),
+    games,
     ...(progressionAward === undefined ? {} : { progressionAward }),
   });
 }
@@ -1395,6 +1452,7 @@ async function sendLeagueStandings(
         self: row.self === true,
       })),
       true,
+      true, // one fresh viewer-specific identity/visibility/progression snapshot
     );
     payload.rows = enriched.map((row, index) => ({
       ...row,
@@ -1456,6 +1514,7 @@ async function sendLeagueSummit(
         self: row.self === true,
       })),
       true,
+      true, // one fresh viewer-specific identity/visibility/progression snapshot
     );
     payload.rows = enriched.map((row, index) => {
       const source = rows[index]!;
@@ -1668,3 +1727,4 @@ async function handleSession(
 
 /** Backward-compatible alias for earlier internal session path tests. */
 export { createInternalSessionHttpHandler } from './internal-session-http.mts';
+

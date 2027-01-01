@@ -8,25 +8,47 @@ import {
   type BoundCelestialRankedEngine, type CelestialDifficulty,
 } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { privateCelestialPlanDigest, type PrivateCelestialRowPlan } from '../../engine/dynamic-fun/celestial-row-plan.mts';
-import { loadValidatedCelestialEngine } from '../uat/celestial-manifest-store.mts';
-import { findUtcDailyManifestByDigest } from '../uat/postgres-utc-daily-manifests.mts';
+import { loadValidatedCelestialEngine,validateFreshCelestialPlanRow,type CelestialPlanRow } from '../uat/celestial-manifest-store.mts';
+import { parseStored } from '../uat/postgres-utc-daily-manifests.mts';
+import { ExactCelestialPlanCache } from './exact-celestial-plan-cache.mts';
 import type { TrustedChallengeBinding } from './trusted-challenge.mts';
 import type { PinnedDailyManifest } from '../claims/pinned-manifest-registry.mts';
 
-/** Read within the caller's transaction; immutable plan and manifest. */
+const validatedMovePlans=new ExactCelestialPlanCache<BoundCelestialRankedEngine>(48);
+
+/** One owned DB lookup each move instead of three round trips. Exact bytes
+ * and trusted binding identity must match the prevalidated computation
+ * before reusing the immutable engine. Proof replay keeps its independent
+ * strict durable checks and never uses this move-path cache. */
 export async function loadBoundCelestialEngine(
   db: pg.Pool | pg.PoolClient, binding: TrustedChallengeBinding,
 ): Promise<BoundCelestialRankedEngine> {
   assertBindingShape(binding);
-  const claim = await db.query<{ manifest_digest: string }>(
-    'SELECT manifest_digest FROM public.tournament_daily_claim WHERE series_id=$1 AND player_id=$2',
-    [binding.seriesKey, binding.playerId],
-  );
-  if (claim.rowCount !== 1) throw new Error('CELESTIAL_CLAIM_UNBOUND');
-  const digest = claim.rows[0]!.manifest_digest.trim();
-  const manifest = await findUtcDailyManifestByDigest(db, digest);
-  if (!manifest) throw new Error('CELESTIAL_MANIFEST_BINDING_INVALID');
-  return loadCelestialEngineFromClaimManifest(db, binding, digest, manifest);
+  const result=await db.query<CelestialPlanRow&{claim_digest:string;manifest_digest:string;content_version:string;manifest_text:string}>(`
+    SELECT c.manifest_digest AS claim_digest,m.manifest_digest,m.content_version,m.manifest_text,
+      p.manifest_id,p.row_plan_version,p.board_size,p.move_limit,p.row_capacity,p.row_payload,p.row_plan_digest
+    FROM public.tournament_daily_claim c
+    JOIN public.tournament_utc_daily_manifest m ON m.manifest_digest=c.manifest_digest
+    JOIN public.tournament_celestial_row_plan p ON p.manifest_digest=c.manifest_digest AND p.subgame_ordinal=$3
+    WHERE c.series_id=$1 AND c.player_id=$2
+  `,[binding.seriesKey,binding.playerId,binding.subgameOrdinal]);
+  if(result.rowCount!==1||!result.rows[0])throw new Error('CELESTIAL_PLAN_BINDING_INVALID');
+  const row=result.rows[0];
+  const digest=row.claim_digest.trim();
+  if(!/^[a-f0-9]{64}$/.test(digest)||row.manifest_digest.trim()!==digest)throw new Error('CELESTIAL_MANIFEST_BINDING_INVALID');
+  return validatedMovePlans.resolve({
+    key:digest+':'+binding.subgameOrdinal,
+    manifestText:row.manifest_text,
+    planBytes:row.row_payload,
+    rowIdentity:JSON.stringify([row.content_version,row.manifest_id,row.row_plan_version,row.board_size,
+      row.move_limit,row.row_capacity,row.row_plan_digest]),
+    bindingIdentity:JSON.stringify([binding.subgameOrdinal,binding.challengeId,binding.rulesVersion,
+      binding.generatorVersion,binding.contentVersion,binding.initialStateDigest,binding.rankedInitialJson]),
+  },()=>{
+    const manifest=parseStored(row.manifest_text,digest,row.content_version);
+    const engine=validateFreshCelestialPlanRow(manifest,binding.subgameOrdinal,row);
+    return verifyCelestialProofEngine(binding,digest,manifest,engine);
+  });
 }
 
 function assertBindingShape(binding: TrustedChallengeBinding): void {

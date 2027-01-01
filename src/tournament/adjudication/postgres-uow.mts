@@ -12,10 +12,13 @@
  */
 
 import type pg from 'pg';
+import { StagingVerificationApiAuthority } from '../verification/staging-verification-api.mts';
+import { readOwnedVerificationProtocol } from '../verification/claim-verification-protocol.mts';
 import { timeAsync, timeSync } from '../../diagnostics/request-performance.mts';
 import type { Move } from '../../engine/core001v3/index.mts';
 import { prepareRankedMove } from './ranked-move-core.mts';
 import { buildCelestialPresentation } from './celestial-presentation.mts';
+import { enqueueCommittedVerificationCandidate } from '../verification/committed-evidence.mts';
 import { loadBoundCelestialEngine } from './celestial-plan-binding.mts';
 import { isCelestialRankedRules } from '../ruleset/ranked-ruleset.mts';
 import { hasOwnedDailyClaim, lockSeriesForTransaction, lockWeeklySettlement } from '../ingress/series-fence.mts';
@@ -137,9 +140,16 @@ export class PostgresTrustedUnitOfWork {
   readonly #pool: pg.Pool;
   #faults: UowFaultHooks = {};
   #sixGamePublisher: SixGamePublisher | null = null;
+  #testOnlyDeferredVerification = false;
+  readonly #stagingVerification: StagingVerificationApiAuthority | null;
 
-  constructor(pool: pg.Pool) {
+  constructor(pool: pg.Pool, stagingVerification?: StagingVerificationApiAuthority) {
     this.#pool = pool;
+    this.#stagingVerification = stagingVerification ?? null;
+    if (this.#stagingVerification) {
+      if (!(this.#stagingVerification instanceof StagingVerificationApiAuthority)) throw new Error('VERIFICATION_API_AUTHORITY_REQUIRED');
+      this.#stagingVerification.assertFor(pool);
+    }
   }
 
   /**
@@ -151,7 +161,20 @@ export class PostgresTrustedUnitOfWork {
    * admission pending.
    */
   setSixGamePublisher(publisher: SixGamePublisher | null): void {
+    if(publisher && (this.#testOnlyDeferredVerification || this.#stagingVerification))throw new Error('VERIFICATION_PUBLISHER_CONFLICT');
     this.#sixGamePublisher = publisher;
+  }
+
+  /**
+   * Candidate only. H1 still uses the canonical incremental resolver for the
+   * private supply reveal. The durable applied receipt AND verification job
+   * commit atomically. Never enable via an HTTP header or environment flag;
+   * the currently deployed application does not call this seam.
+   */
+  setTestOnlyDeferredVerificationCandidate(enabled:boolean):void {
+    if(enabled && (this.#sixGamePublisher || this.#stagingVerification || ['staging','production'].includes(process.env.PZD_RUNTIME_PROFILE??'') ||
+      ['production','prod'].includes(process.env.NODE_ENV??'')))throw new Error('VERIFICATION_TEST_ONLY_REQUIRED');
+    this.#testOnlyDeferredVerification=enabled;
   }
 
   setFaultHooks(hooks: UowFaultHooks): void {
@@ -185,6 +208,7 @@ export class PostgresTrustedUnitOfWork {
     };
     try {
       const publisherForMove = this.#sixGamePublisher;
+      const deferredForMove = this.#testOnlyDeferredVerification || this.#stagingVerification !== null;
       const candidate = input.subgameOrdinal === 6 && publisherForMove?.testOnlyAtomicCertificateCandidate === true;
       await client.query(candidate ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
       // Only ordinal six can publish. Preserve global -> series ordering
@@ -518,6 +542,18 @@ export class PostgresTrustedUnitOfWork {
       await this.#fault('before_outcome');
       await timeAsync('move_outcome_write', () => this.#writeOutcome(client, input.admissionId, 'applied', result));
       await this.#fault('after_outcome');
+      if (deferredForMove && terminal && input.subgameOrdinal===6) {
+        // Outcome contains the server-computed terminal receipt and all six
+        // proofs are now durable in this still-open canonical transaction.
+        // Failure aborts the H1, not merely the job insert.
+        if(!celestialEngine || publisherForMove)throw new Error('VERIFICATION_CANDIDATE_UNSUPPORTED');
+        if (this.#stagingVerification) {
+          this.#stagingVerification.assertFor(this.#pool);
+          if (await readOwnedVerificationProtocol(client, input.seriesKey, input.playerId) !== 'deferred_v1')
+            throw new Error('VERIFICATION_PROTOCOL_INVALID');
+        }
+        await enqueueCommittedVerificationCandidate(client,input.seriesKey,input.admissionId);
+      }
       if (candidate && badgeCompletion && certificateFinalizers.length !== 1) throw new Error('CERTIFICATE_FINALIZER_REQUIRED');
       for (const finalize of certificateFinalizers) await finalize();
 
@@ -863,3 +899,4 @@ function mapFence(row: Record<string, unknown>): SeriesFenceState {
     thinkingExtensionConsumed: Boolean(row.thinking_extension_consumed),
   };
 }
+

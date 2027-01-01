@@ -52,7 +52,7 @@ async function insertScore(
   );
 }
 
-test('summit rejects client tier params and stays read-only', () => {
+test('summit rejects client tier and pagination params and stays read-only', () => {
   assert.equal(summitQueryRejected(new URL('https://example.test/v1/tournament/league/summit')), false);
   assert.equal(
     summitQueryRejected(new URL('https://example.test/v1/tournament/league/summit?tier=gold')),
@@ -60,11 +60,11 @@ test('summit rejects client tier params and stays read-only', () => {
   );
   assert.equal(
     summitQueryRejected(new URL('https://example.test/v1/tournament/league/summit?cursor=abc')),
-    false,
+    true,
   );
 });
 
-test('summit reads highest populated active tier with bounded pages', async (t) => {
+test('summit reads at most 20 players from the highest populated active tier', async (t) => {
   const admin = new pg.Pool({ connectionString: ADMIN_URL, max: 1 });
   const dbName = 'pzd_league_summit_test';
   t.after(async () => {
@@ -106,7 +106,7 @@ test('summit reads highest populated active tier with bounded pages', async (t) 
   );
   await pool.query(
     `INSERT INTO league_competition_group (season_id, group_id, tier_index, league_id, division, capacity)
-     VALUES ('s1','g-iron',0,'iron',0,20), ('s1','g-silver',2,'silver',0,15)`,
+     VALUES ('s1','g-iron',0,'iron',0,20), ('s1','g-silver',2,'silver',0,15), ('s1','g-silver-2',2,'silver',0,15)`,
   );
 
   const empty = await readLeagueSummit(pool, 'iron-0', null);
@@ -138,10 +138,16 @@ test('summit reads highest populated active tier with bounded pages', async (t) 
     await pool.query(
       `INSERT INTO league_player_membership (
           season_id, player_id, tier_index, group_id, league_id, division, inactive_streak, assigned_at_ms
-        ) VALUES ('s1',$1,2,'g-silver','silver',0,0,1)`,
-      [playerId],
+        ) VALUES ('s1',$1,2,$2,'silver',0,0,1)`,
+      [playerId,i<14?'g-silver':'g-silver-2'],
     );
-    await insertScore(pool, playerId, 200 - i, 10 + i);
+    await insertScore(pool, playerId, i>=18?182:200-i, 10+i);
+    if(i===0){
+      await refreshSummitTier(pool,'s1',2);
+      const onlyHigher=await readLeagueSummit(pool,'iron-0',null);
+      assert.deepEqual((onlyHigher.rows as Array<{playerId:string}>).map(row=>row.playerId),['silver-0']);
+      assert.equal(onlyHigher.nextCursor,null);
+    }
   }
   await refreshSummitTier(pool, 's1', 2);
 
@@ -149,11 +155,14 @@ test('summit reads highest populated active tier with bounded pages', async (t) 
   const first = await readLeagueSummit(pool, 'silver-0', null);
   assert.equal((first.summit as { leagueId: string }).leagueId, 'silver');
   assert.equal((first.rows as unknown[]).length, 20);
-  assert.equal(typeof first.nextCursor, 'string');
+  assert.equal(first.nextCursor,null);
+  assert.equal((first.summit as {eligibleCount:number}).eligibleCount,21);
+  const rows=first.rows as Array<{playerId:string;rank:number;score:number}>;
+  assert.deepEqual(rows.slice(-2).map(row=>row.rank),[19,19]);
+  assert.deepEqual(rows.slice(-2).map(row=>row.playerId),['silver-18','silver-19']);
   assert.equal((first.rows as Array<{ rank: number }>)[0]!.rank, 1);
-  const second = await readLeagueSummit(pool, 'silver-0', String(first.nextCursor));
-  assert.equal((second.rows as unknown[]).length, 1);
-  assert.equal(second.nextCursor, null);
+  await assert.rejects(()=>readLeagueSummit(pool,'silver-0','legacy-cursor'),
+    error=>error instanceof LeagueReadError&&error.code==='MALFORMED_REQUEST');
   const after = await pool.query(`SELECT COUNT(*)::int AS n FROM league_player_membership`);
   assert.equal(Number(after.rows[0]!.n), Number(before.rows[0]!.n));
 
@@ -165,17 +174,16 @@ test('summit reads highest populated active tier with bounded pages', async (t) 
          ON w.season_id = m.season_id AND w.player_id = m.player_id
       WHERE m.season_id = 's1' AND m.tier_index = 2 AND w.series_count > 0
       ORDER BY w.total_score DESC, m.player_id ASC
-      LIMIT 21`,
+      LIMIT 20`,
   );
   const planText = plan.rows.map((row) => String(row['QUERY PLAN'])).join('\n');
   assert.match(planText, /league_membership_tier_idx|Index Scan|Bitmap|Nested Loop/);
   await pool.query('SET enable_seqscan = on');
 
   await refreshSummitTier(pool, 's1', 3);
-  await assert.rejects(
-    () => readLeagueSummit(pool, 'silver-0', String(first.nextCursor)),
-    (error: unknown) => error instanceof LeagueReadError && error.code === 'SNAPSHOT_CHANGED',
-  );
+  const latest=await readLeagueSummit(pool,'silver-20',null);
+  assert.equal((latest.rows as Array<{self:boolean}>).some(row=>row.self),false);
+  assert.equal(latest.nextCursor,null);
 
   await pool.query(
     `UPDATE league_verified_score_projection SET score_all = 999 WHERE player_id = 'silver-0'`,
@@ -185,3 +193,4 @@ test('summit reads highest populated active tier with bounded pages', async (t) 
     (error: unknown) => error instanceof LeagueReadError && error.code === 'PROJECTION_TAMPERED',
   );
 });
+

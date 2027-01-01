@@ -62,11 +62,12 @@ export function emptyPlayableCount(
   cells: readonly (readonly (Piece | null)[])[],
   blocked: readonly Coordinate[],
 ): number {
-  const obstacles = blockedKeys(blocked);
+  const obstacles = blocked.length === 0 ? null : blockedKeys(blocked);
   let count = 0;
   for (let row = 0; row < cells.length; row++) {
     for (let column = 0; column < cells[row]!.length; column++) {
-      if (cells[row]![column] === null && !obstacles.has(blockedKey(row, column))) {
+      if (cells[row]![column] === null &&
+          (obstacles === null || !obstacles.has(blockedKey(row, column)))) {
         count += 1;
       }
     }
@@ -104,3 +105,4 @@ export function directionDelta(direction: Piece['direction']): readonly [number,
       return [0, 1];
   }
 }
+

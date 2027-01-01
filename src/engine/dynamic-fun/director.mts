@@ -22,6 +22,7 @@ import {
   type Shape,
 } from '../core001v3/index.mts';
 import { emptyPlayableCount, hasOrthogonalRun } from '../core001v3/board.mts';
+import { landingCoordinate } from '../core001v3/placement.mts';
 import { applyGeometricProbeMove, applyFinalGeometricProbeMove } from '../core001v3/resolution.mts';
 import { hasGeometricMatch, scanGeometricPieceGroups, hasGeometricMatchV2, scanGeometricPieceGroupsV2 } from '../shared/geometric-piece.mts';
 import {
@@ -503,20 +504,42 @@ function evaluatePieceFeatures(
   let crossColor = 0;
   let meaningful = 0;
 
+  // Final geometry resolves identical landings identically for the same
+  // immutable probe and selected offer. Count every legal tap as before;
+  // avoid repeating cascade, trace and setup work for the same landing.
+  // Keep the historical selectors on their original evaluation path.
+  type Evaluation = Readonly<{ combo: number; cascadeDepth: number; immediate: number; setup: number }>;
+  const byLanding = geometry === finalGeometry ? new Map<number, Evaluation | null>() : null;
   for (let row = 0; row < probe.boardSize; row++) {
     for (let col = 0; col < probe.boardSize; col++) {
       if (isBlocked(probe, row, col)) continue;
       if (probe.cells[row]![col] !== null) continue;
-      const result = geometry.apply(probe, {
-        offerIndex: fillOfferIndex as 0 | 1 | 2,
-        tap: { row, column: col },
-      });
-      if (result.kind !== 'applied') continue;
+      const tap = { row, column: col };
+      const landing = byLanding === null ? tap : landingCoordinate(probe, piece, tap);
+      const key = landing.row * probe.boardSize + landing.column;
+      let evaluation = byLanding?.get(key);
+      if (evaluation === undefined) {
+        const result = geometry.apply(probe, {
+          offerIndex: fillOfferIndex as 0 | 1 | 2,
+          tap,
+        });
+        if (result.kind !== 'applied') {
+          evaluation = null;
+        } else {
+          const combo = comboCountOf(probe, piece, result, geometry);
+          const cascadeDepth = result.waves.length;
+          evaluation = {
+            combo,
+            cascadeDepth,
+            immediate: cappedComboUtilityMilli(combo) + cascadeDepth * 80 + idiv(result.scoreDelta, 80),
+            setup: setupPotential(probe, result.finalState),
+          };
+        }
+        byLanding?.set(key, evaluation);
+      }
+      if (evaluation === null) continue;
       legal += 1;
-      const combo = comboCountOf(probe, piece, result, geometry);
-      const cascadeDepth = result.waves.length;
-      const g = cappedComboUtilityMilli(combo);
-      const immediate = g + cascadeDepth * 80 + idiv(result.scoreDelta, 80);
+      const { combo, cascadeDepth, immediate, setup } = evaluation;
       if (immediate > bestImmediate) bestImmediate = immediate;
       if (combo > bestCombo) bestCombo = combo;
       if (cascadeDepth > bestCascade) bestCascade = cascadeDepth;
@@ -527,7 +550,6 @@ function evaluatePieceFeatures(
       if (combo >= 2) combo2 += 1;
       if (combo >= 3) combo3 += 1;
       if (cascadeDepth >= 2) crossColor += 1;
-      const setup = setupPotential(probe, result.finalState);
       if (setup > bestSetup) bestSetup = setup;
       if (setup >= 4 && combo === 0) meaningful += 1;
     }
@@ -750,10 +772,51 @@ export function selectGeometricDynamicFunPiece(settled: GameState, fillOfferInde
   return selectWithGeometry(settled, fillOfferIndex, supply, sharedGeometry);
 }
 
+// Cache only deterministic generator work. Never cache verification,
+// authorization, submitted scores, receipts or persistence operations.
+// Exact key equality (not a digest) plus an entry/key bound protects against
+// collisions and prevents unbounded state retention. All results are copied
+// on insertion/hit so callers cannot mutate the stored choice.
+const FINAL_PICK_CACHE_LIMIT = 256;
+const FINAL_PICK_KEY_LIMIT = 8192;
+const finalPickCache = new Map<string, DfdPick>();
+
+function finalPickKey(settled: GameState, fillOfferIndex: number, supply: DfdSupply): string | null {
+  if (![settled.boardSize, settled.moveLimit, settled.turnsUsed, settled.score,
+    fillOfferIndex, supply.sessionSeed, supply.cycleIndex, supply.generatedCount].every(Number.isSafeInteger)) return null;
+  if (settled.boardSize < 5 || settled.boardSize > 7 || fillOfferIndex < 0 || fillOfferIndex > 2 ||
+      settled.futurePieces.length > 96 || supply.remainingPool.length > 12 ||
+      supply.recentShapes.length > FATIGUE_HISTORY) return null;
+  const key = JSON.stringify([stateToJson(settled), fillOfferIndex, supply.sessionSeed,
+    supply.cycleIndex, supply.generatedCount,
+    supply.remainingPool.map((p) => [p.shape, p.direction]), supply.recentShapes]);
+  return key.length <= FINAL_PICK_KEY_LIMIT ? key : null;
+}
+
+/** Uncached final-geometry selection for parity/CPU regression tests. */
+export function selectFinalGeometricDynamicFunPieceUncached(settled: GameState, fillOfferIndex: number, supply: DfdSupply): DfdPick {
+  if (settled.blocked.length !== 0) throw new Error('final_geometry_blocked_board');
+  return selectWithGeometry(settled, fillOfferIndex, supply, finalGeometry);
+}
+
 /** Explicit final-geometry supply selection. */
 export function selectFinalGeometricDynamicFunPiece(settled: GameState, fillOfferIndex: number, supply: DfdSupply): DfdPick {
   if (settled.blocked.length !== 0) throw new Error('final_geometry_blocked_board');
-  return selectWithGeometry(settled, fillOfferIndex, supply, finalGeometry);
+  const key = finalPickKey(settled, fillOfferIndex, supply);
+  if (key === null) return selectFinalGeometricDynamicFunPieceUncached(settled, fillOfferIndex, supply);
+  const cached = finalPickCache.get(key);
+  if (cached !== undefined) {
+    finalPickCache.delete(key);
+    finalPickCache.set(key, cached);
+    return structuredClone(cached);
+  }
+  const result = selectFinalGeometricDynamicFunPieceUncached(settled, fillOfferIndex, supply);
+  if (finalPickCache.size === FINAL_PICK_CACHE_LIMIT) {
+    const oldest = finalPickCache.keys().next();
+    if (!oldest.done) finalPickCache.delete(oldest.value);
+  }
+  finalPickCache.set(key, structuredClone(result));
+  return result;
 }
 
 function selectWithGeometry(settled: GameState, fillOfferIndex: number, supply: DfdSupply, geometry: DfdGeometry): DfdPick {
@@ -790,7 +853,15 @@ function selectWithGeometry(settled: GameState, fillOfferIndex: number, supply: 
       },
     };
   }
-  const features = catalog.map((piece) => evaluatePieceFeatures(settled, fillOfferIndex, piece, geometry));
+  const byPiece = geometry === finalGeometry ? new Map<string, PieceFeatures>() : null;
+  const features = catalog.map((piece) => {
+    const key = piece.shape + ':' + piece.direction;
+    const cached = byPiece?.get(key);
+    if (cached !== undefined) return cached;
+    const evaluated = evaluatePieceFeatures(settled, fillOfferIndex, piece, geometry);
+    byPiece?.set(key, evaluated);
+    return evaluated;
+  });
   const weights = computeSelectionWeights(settled, ready, features);
   const rng = seeded(sampleSeed(ready.sessionSeed, settled.turnsUsed, fillOfferIndex, ready.generatedCount));
   const idx = sampleWeighted(weights.weights, rng);
@@ -1068,3 +1139,4 @@ export function generateMedianGeometricExperimentCore(balance: DfdBalance, seed:
   candidates.sort((a, b) => a.score - b.score || a.candidateIndex - b.candidateIndex);
   return candidates[Math.floor(candidates.length / 2)] ?? null;
 }
+

@@ -301,6 +301,60 @@ print("duplicity", shutil.which("duplicity") is not None)'
 
 Storage numbers remain unmeasured. The server was not contacted for this inspection.
 
+## PZD-79 bounded continuous performance diagnostics
+
+This is staging candidate source only. Existing request correlation, diagnostic
+reports and the protected Staging Unified Request Log Inspector are unchanged.
+In latest mode (both lookup fields empty), the Inspector additionally shows
+the latest performance sample, its age, 5-minute and 1-hour sampled maxima,
+5-minute HTTP status counts / percentile buckets, and worker queue/work metrics.
+Exact request/report lookup retains its original scope.
+
+The API and isolated verification worker write separate private files under
+the existing staging diagnostic directory:
+
+- `performance-api.jsonl` and `performance-api.jsonl.1`
+- `performance-worker.jsonl` and `performance-worker.jsonl.1`
+
+Each file is at most 4 MiB (16 MiB combined), mode 0600, rotated by UTC day
+or size, whichever comes first. Older segments are removed on subsequent
+writes; when stopped, no cleanup runs, and the Inspector never includes
+records older than 48 hours. Only one writer per service is supported.
+No new PostgreSQL table, migration, endpoint or logging dependency.
+Samples run every 10 seconds, asynchronously and without overlapping writes:
+slow/unavailable storage drops measurements rather than blocking gameplay.
+HTTP aggregation uses fixed latency histogram buckets, not a per-request
+list, and excludes health checks just as the existing diagnostic path does.
+The displayed P95 is a bucket upper bound, not an exact percentile.
+
+API samples include host busy/IO-wait/steal CPU, available memory, process
+CPU/RSS, pool pressure, route group latency/status/backpressure counts, and
+PG cluster CPU when readable. One optional startup query identifies the
+local PostgreSQL backend PID; only a specifically identified PostgreSQL
+systemd service cgroup v2 CPU counter is accepted. No periodic SQL is added
+for this monitor. If the CPU counter is inaccessible, missing, reset or
+unidentifiable, CPU is unavailable (not zero); restart/re-identify as part
+of a separately authorized staging operation if needed. Cluster CPU includes
+all work in that cluster, not just Puzzle Duel or HTTP reads. A ratio of
+cluster CPU to HTTP completions is mixed work, not route-attributable CPU.
+Process/cluster 100% means one CPU core; host percentages are aggregate.
+
+The worker reuses its existing approximately once-per-minute ranked and
+Wombo queue observations. Each retains its own observation age; after 90
+seconds or a failed queue query, it is unavailable. Work units include
+Wombo slices and do not imply finished games. The enforced worker quota is
+reported without changing it. Current PostgreSQL lock waiter/disk details
+still use the existing authorized on-demand host latency capture; continuous
+monitoring does not introduce a repeated pg_stat_activity scan.
+
+Inspector output is bounded and allowlisted, with no raw log lines,
+identities, request IDs, absolute timestamps, cgroup paths or credentials.
+This instrumentation is not a capacity or alerting SLO. Actual Oracle CPU,
+readability of the PG cgroup, file I/O overhead and device UAT must be
+verified after separately approved staging activation, with no production
+or shared-host configuration change. A single CPU peak is not a sustained
+capacity conclusion.
+
 ## 9. Change log
 
 - **2026-12-03:** PZD-61 migration workflow accepts exact `version/MAJOR.MINOR.PATCH` refs. The live environment still lists only `version/0.0.2`. No branch was added, no migration was planned or applied, and no flag was set.
