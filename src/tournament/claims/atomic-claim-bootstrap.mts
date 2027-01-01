@@ -7,6 +7,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import { timeAsync } from '../../diagnostics/request-performance.mts';
 import {
   bindingInitialJson,
   bindTrustedChallenge,
@@ -39,7 +40,7 @@ import type { PinnedDailyManifest, PinnedManifestRegistry } from './pinned-manif
 import { lockUtcManifestPublication } from './manifest-publication-lock.mts';
 import { assertPreparedCelestialWeek, celestialWeekStart } from '../uat/celestial-week-preparation.mts';
 import { rankedCelestialActivation } from '../ruleset/ranked-celestial-flag.mts';
-import { loadCelestialPlan } from '../uat/celestial-manifest-store.mts';
+import { loadCelestialEnginesForProof } from '../uat/celestial-manifest-store.mts';
 import { isNodeEnvProductionHardDeny } from '../auth/ranked-feature-gate.mts';
 import { selectOrCreateUtcDailyManifest } from '../uat/postgres-utc-daily-manifests.mts';
 
@@ -185,7 +186,7 @@ export class AtomicDailyClaimBootstrap {
   }): Promise<AtomicClaimResult> {
     const requested = dateMs(args.originalUtcDate);
     if (requested === null) return { ok: false, reason: 'INVALID_DATE' };
-    const client = await this.#pool.connect();
+    const client = await timeAsync('claim_pool_acquire', () => this.#pool.connect());
     try {
       await client.query('BEGIN');
       // Before the trusted clock sample, so a claim blocked by FINAL cannot
@@ -196,7 +197,7 @@ export class AtomicDailyClaimBootstrap {
         args.session.playerId,
         args.originalUtcDate,
       );
-      await client.query('SELECT pg_advisory_xact_lock($1, $2)', [k1, k2]);
+      await timeAsync('claim_player_lock', () => client.query('SELECT pg_advisory_xact_lock($1, $2)', [k1, k2]));
 
       const time = await client.query(
         `SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS ms`,
@@ -218,7 +219,7 @@ export class AtomicDailyClaimBootstrap {
       if (this.#enableUtcDailyManifests) {
         // Serialize ALL players' first claim for a UTC day, independently
         // of the existing per-player/day claim lock.
-        await lockUtcManifestPublication(client);
+        await timeAsync('claim_manifest_lock', () => lockUtcManifestPublication(client));
         const historical = await client.query(
           `SELECT DISTINCT manifest_digest FROM tournament_daily_claim
            WHERE original_utc_date=$1::date`,
@@ -232,7 +233,7 @@ export class AtomicDailyClaimBootstrap {
           // Never fall back to legacy for a configured Celestial week. The
           // operator must have prepared all seven days atomically first.
           try {
-            const prepared = await assertPreparedCelestialWeek(client, celestialWeekStart(args.originalUtcDate), false, stagingActivation.enabled ? stagingActivation.rulesVersion : undefined);
+            const prepared = await timeAsync('claim_manifest_prepare', () => assertPreparedCelestialWeek(client, celestialWeekStart(args.originalUtcDate), false, stagingActivation.enabled ? stagingActivation.rulesVersion : undefined));
             manifest = prepared.get(args.originalUtcDate)!;
             if (previousDigest !== null && previousDigest !== manifest.digest) throw new Error('DAILY_MANIFEST_CUTOVER_CONFLICT');
           } catch {
@@ -244,11 +245,11 @@ export class AtomicDailyClaimBootstrap {
           // instead of silently giving later arrivals a different set.
           manifest = pinnedLegacy;
         } else {
-          manifest = await selectOrCreateUtcDailyManifest(
+          manifest = await timeAsync('claim_manifest_prepare', () => selectOrCreateUtcDailyManifest(
             client,
             args.originalUtcDate,
             rulesForNewDailyManifest(args.originalUtcDate, this.#dynamicFun),
-          );
+          ));
           if (previousDigest !== null && previousDigest !== manifest.digest) {
             throw new Error('DAILY_MANIFEST_CUTOVER_CONFLICT');
           }
@@ -275,7 +276,8 @@ export class AtomicDailyClaimBootstrap {
       // Only already persisted, fully verified plans may be claimed; neither
       // staging nor the test path can generate Celestial days implicitly.
       if (isCelestialRankedRules(manifestRules)) {
-        for (let ordinal = 1; ordinal <= 6; ordinal++) await loadCelestialPlan(client, manifest, ordinal);
+        // Same six durable, byte/digest/binding checks in one ordered SQL read.
+        await timeAsync('claim_plan_verify', () => loadCelestialEnginesForProof(client, manifest));
       }
 
       const seriesId = randomUUID();
@@ -303,14 +305,14 @@ export class AtomicDailyClaimBootstrap {
         );
         if (!existing.rowCount) throw new Error('CLAIM_CONFLICT_MISSING');
         const claim = mapClaim(existing.rows[0]);
-        const writer = await this.#writers.bindInitial(client, {
+        const writer = await timeAsync('claim_writer_bind', () => this.#writers.bindInitial(client, {
           seriesKey: claim.seriesId,
           playerId: args.session.playerId,
           sessionId: args.session.sessionId,
           deviceId: args.session.deviceId,
           nowMs: now,
-        });
-        await client.query('COMMIT');
+        }));
+        await timeAsync('claim_commit', () => client.query('COMMIT'));
         return {
           ok: true,
           original: false,
@@ -397,13 +399,13 @@ export class AtomicDailyClaimBootstrap {
         }
       }
 
-      const writer = await this.#writers.bindInitial(client, {
+      const writer = await timeAsync('claim_writer_bind', () => this.#writers.bindInitial(client, {
         seriesKey: claim.seriesId,
         playerId: args.session.playerId,
         sessionId: args.session.sessionId,
         deviceId: args.session.deviceId,
         nowMs: now,
-      });
+      }));
       if (this.#anchorOriginalDevice) {
         // Only the ORIGINAL immutable claim may pin its registered device key.
         // Existing claims never backfill an anchor on a later login.
@@ -422,7 +424,7 @@ export class AtomicDailyClaimBootstrap {
         if (pinned.rowCount !== 1) throw new Error('ORIGINAL_DEVICE_KEY_REQUIRED');
       }
 
-      await client.query('COMMIT');
+      await timeAsync('claim_commit', () => client.query('COMMIT'));
       return {
         ok: true,
         original: true,
