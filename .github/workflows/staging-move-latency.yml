@@ -2,14 +2,28 @@ name: PZD Staging Move Latency (read-only)
 on:
   workflow_dispatch:
     inputs:
-      report_id:
-        description: 'Log Gönder report UUID (NOT requestId)'
+      mode:
+        description: 'Correlate a report or capture five minutes of live staging metrics'
         required: true
+        type: choice
+        default: report
+        options:
+          - report
+          - capture
+      report_id:
+        description: 'Log Gönder report UUID (required for report mode only)'
+        required: false
         type: string
+  pull_request:
+    paths:
+      - '.github/workflows/staging-move-latency.yml'
+      - 'tools/staging-host-latency.mjs'
+      - 'test/diagnostics/staging-host-latency.test.mjs'
 permissions:
   contents: read
 jobs:
   analyze:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'report'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: pzd-staging
@@ -151,3 +165,72 @@ jobs:
               print('INSUFFICIENT_CORRELATION: missing matched POST or GET HTTP request.')
               sys.exit(5)
           PY
+  validate-capture:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'capture')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Refuse capture outside the approved staging release
+        if: github.event_name == 'workflow_dispatch'
+        run: test "$GITHUB_REF" = refs/heads/version/0.0.10
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - run: node --check tools/staging-host-latency.mjs
+      - run: node --test test/diagnostics/staging-host-latency.test.mjs
+
+  capture:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/version/0.0.10' && inputs.mode == 'capture'
+    needs: validate-capture
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: pzd-staging
+    concurrency:
+      group: staging-host-latency-readonly
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Collect five minutes of aggregate staging host and PostgreSQL timings
+        shell: bash
+        env:
+          SSH_KEY: ${{ secrets.PZD_STAGING_SSH_PRIVATE_KEY }}
+          KNOWN_HOSTS: ${{ secrets.PZD_STAGING_SSH_KNOWN_HOSTS }}
+          HOST: ${{ secrets.PZD_STAGING_HOST }}
+          USER: ${{ secrets.PZD_STAGING_USER }}
+        run: |
+          set -euo pipefail
+          test -n "$SSH_KEY" && test -n "$KNOWN_HOSTS" && test -n "$HOST" && test -n "$USER"
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$ssh_dir/id_ed25519"
+          printf '%s\n' "$KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_KEY KNOWN_HOSTS
+          echo 'Play the manifest when CAPTURE_START appears. Send Log Gönder immediately afterwards.'
+          # No remote files, no chmod/sudo/service changes, no arbitrary shell input.
+          # Only aggregate host and pzd_staging DB metrics are emitted, never raw logs.
+          set +e
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+            -o ConnectTimeout=10 -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -i "$ssh_dir/id_ed25519" "$USER@$HOST" \
+            'cd /home/pzd-staging/pzd-staging/current && /opt/pzd-node26/bin/node --input-type=module -' \
+            < tools/staging-host-latency.mjs | tee "$RUNNER_TEMP/pzd-host-latency.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          status=${statuses[0]}
+          if [ "${statuses[1]}" -ne 0 ]; then status=${statuses[1]}; fi
+          {
+            echo '## Staging host latency capture (read-only)'
+            echo 'Sample timeline is in the job log. Host metrics are aggregate; database observations are limited to pzd_staging.'
+            echo 'Start/summary (UTC and relative sample durations; command completion buckets in job log):'
+            echo '~~~json'
+            grep -E '^(CAPTURE_START|SUMMARY|MOVE_BUCKET_SUMMARY|MOVE_BUCKET_UNAVAILABLE|CAPTURE_COMPLETE|CAPTURE_PARTIAL|CAPTURE_FAILED)' "$RUNNER_TEMP/pzd-host-latency.log" || true
+            echo '~~~'
+            echo 'Null is unavailable, not zero. Active/no-wait is not proof of CPU execution. One-second samples can miss brief waits. PostgreSQL I/O timing is unavailable when track_io_timing is off. No settings were changed.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
