@@ -12,13 +12,14 @@ import {womboRootDigest,womboChunkDigest,type WomboChunkRequest} from '../../../
 const databaseUrl=process.env.PZD_TEST_DATABASE_URL;
 const v=JSON.parse(readFileSync(new URL('../../wombo/natural-terminal-vector.json',import.meta.url),'utf8')) as
   {seed:number;moves:Move[];score:number;bonus:number;bestWave:number};
-function proof(completionId:string,seed=v.seed,claimedScore=v.score):WomboChunkRequest[]{
+const zero=JSON.parse(readFileSync(new URL('../../wombo/zero-xp-terminal-vector.json',import.meta.url),'utf8')) as typeof v;
+function proof(completionId:string,seed=v.seed,claimedScore=v.score,vector=v):WomboChunkRequest[]{
   const result:WomboChunkRequest[]=[];let prev=womboRootDigest(seed);
-  for(let start=0;start<v.moves.length;start+=16){
-    const moves=v.moves.slice(start,start+16);
+  for(let start=0;start<vector.moves.length;start+=16){
+    const moves=vector.moves.slice(start,start+16);
     const common={kind:'wombo_chunk_v1',completionId,seed,sequence:start/16,startTurn:start,previousDigest:prev,moves} as const;
-    const chunk:WomboChunkRequest=start+moves.length===v.moves.length
-      ?{...common,final:true,claimedScore,claimedBonusMoves:v.bonus}:{...common,final:false};
+    const chunk:WomboChunkRequest=start+moves.length===vector.moves.length
+      ?{...common,final:true,claimedScore,claimedBonusMoves:vector.bonus}:{...common,final:false};
     result.push(chunk);prev=womboChunkDigest(chunk)!;
   }
   return result;
@@ -97,6 +98,25 @@ test('real PG18 Wombo: immutable inbox, role separation, restart, final XP atomi
     assert.equal((await pool.query('SELECT count(*)::int n FROM public.player_progression_award')).rows[0].n,1);
     assert.equal((await acceptWomboProofChunk(api,player,last,limits)).kind,'duplicate');
     assert.deepEqual(await readWomboProofStatus(api,player,last.completionId),done);
+    assert.equal(await claimWomboProof(worker),null);
+    // Real naturally ended seed 1: zero score is a terminal success, not
+    // pending or a positive XP ledger entry. Check brand-new account and
+    // existing account profile snapshot without incrementing revision.
+    for(const owner of ['player-wombo-zero',player]){
+      const z=proof('wombo-zero-'+owner,zero.seed,zero.score,zero);
+      for(const c of z)assert.equal((await acceptWomboProofChunk(api,owner,c,limits)).kind,'accepted');
+      for(const _ of z){const l=await claimWomboProof(worker);assert.ok(l);await verifyWomboProofLease(worker,l);}
+      const zStatus=await readWomboProofStatus(api,owner,z[0]!.completionId);
+      assert.equal(zStatus?.state,'verified');
+      const zReceipt=zStatus?.receipt as {score:number;xpDelta:number;xpGranted:boolean;progressionAward:unknown;confirmedProfile:{totalXP:number;revision:number}};
+      assert.equal(zReceipt.score,0);assert.equal(zReceipt.xpDelta,0);assert.equal(zReceipt.xpGranted,false);
+      assert.equal(zReceipt.progressionAward,null);
+      assert.equal(zReceipt.confirmedProfile.totalXP,owner===player?2:0);
+      assert.equal(zReceipt.confirmedProfile.revision,owner===player?1:0);
+      assert.equal((await acceptWomboProofChunk(api,owner,z.at(-1)!,limits)).kind,'duplicate');
+      assert.deepEqual(await readWomboProofStatus(api,owner,z[0]!.completionId),zStatus);
+    }
+    assert.equal((await pool.query('SELECT count(*)::int n FROM public.player_progression_award')).rows[0].n,1);
     assert.equal(await claimWomboProof(worker),null);
     // Same transcript with a new completion ID cannot mint another XP award.
     const duplicate=proof('wombo-proof-duplicate');
