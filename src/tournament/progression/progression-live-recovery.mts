@@ -10,6 +10,7 @@
  * activation fence cannot immediately re-enqueue them and starve later work.
  */
 import type pg from 'pg';
+import { timeAsync, withBackgroundPerformance } from '../../diagnostics/request-performance.mts';
 
 import { awardOfficialSeriesXp } from './progression-awards.mts';
 import {
@@ -281,11 +282,11 @@ export async function runOfficialSeriesLiveRecoveryBatch(
     return empty;
   }
 
-  const fenced = await enqueueActivationFencedMissingAwards(pool, {
+  const fenced = await timeAsync('recovery_activation_sweep', () => enqueueActivationFencedMissingAwards(pool, {
     limit: options.limit,
     env,
     onDiagnostic: options.onDiagnostic,
-  });
+  }));
 
   const limit = clampLimit(options.limit);
   const now = options.nowMs ?? Date.now();
@@ -354,12 +355,12 @@ export async function runOfficialSeriesLiveRecoveryBatch(
     // or prior live fence). Preserve and drain them across disable/re-enable even
     // when LIVE_SINCE later advances past completed_at_ms — never delete them here.
     try {
-      const result = await awardOfficialSeriesXp(pool, row.player_id, seriesId, {
+      const result = await timeAsync('recovery_award', () => awardOfficialSeriesXp(pool, row.player_id, seriesId, {
         provenance: 'live_recovery',
         awardedAtMs: Number(row.completed_at_ms),
         provenanceKey: options.provenanceKey,
         env,
-      });
+      }));
       if (!result) {
         await markDeferred(pool, seriesId, attempts, 'flag_off', now);
         deferred += 1;
@@ -505,6 +506,7 @@ export function startOfficialSeriesLiveRecoveryLoop(
     readonly onBatch?: (result: LiveRecoveryBatchResult) => void;
     readonly onDiagnostic?: (d: LiveRecoveryDiagnostic) => void;
     readonly onBatchDiagnostic?: (d: LiveRecoveryBatchDiagnostic) => void;
+    readonly diagnosticSink?: (line: string) => void;
   },
 ): { stop: () => void } {
   const intervalMs = options.intervalMs ?? 15_000;
@@ -516,12 +518,13 @@ export function startOfficialSeriesLiveRecoveryLoop(
     if (!playerProgressionEnabled(options.env ?? process.env)) return;
     running = true;
     try {
-      const result = await runOfficialSeriesLiveRecoveryBatch(pool, {
-        limit: options.limit,
-        provenanceKey: options.provenanceKey,
-        env: options.env ?? process.env,
-        onDiagnostic: options.onDiagnostic,
-      });
+      const result = await withBackgroundPerformance('official_series_recovery', options.diagnosticSink, () =>
+        timeAsync('recovery_batch', () => runOfficialSeriesLiveRecoveryBatch(pool, {
+          limit: options.limit,
+          provenanceKey: options.provenanceKey,
+          env: options.env ?? process.env,
+          onDiagnostic: options.onDiagnostic,
+        })));
       options.onBatch?.(result);
       const summary = summarizeLiveRecoveryBatch(result);
       options.onBatchDiagnostic?.(summary);
