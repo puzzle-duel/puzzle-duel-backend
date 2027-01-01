@@ -399,6 +399,8 @@ jobs:
             test/tournament/badges/badge-catalogue.test.mts \
             test/tournament/badges/badge-sync-negative.test.mts \
             test/tournament/badges/badge-sync-diagnostics.test.mts \
+            test/staging/staging-performance-monitor.test.mts \
+            test/staging/diagnostic-inspector-workflow.test.mts \
             test/staging/staging-profile-route-contract.test.mts
           # Isolated PG DBs — never share destructive fixture teardown across suites.
           PZD_TEST_DATABASE_URL=postgresql://pzd:pzd@127.0.0.1:55432/pzd_badge_awards_test \

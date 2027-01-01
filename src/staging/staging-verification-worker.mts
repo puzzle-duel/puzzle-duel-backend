@@ -10,6 +10,7 @@ import { loadUatManifest } from '../tournament/uat/uat-manifest.mts';
 import { createCommittedWorkerPortCandidate } from '../tournament/verification/committed-worker-candidate.mts';
 import { drainCertifiedBadgeProjectionCandidate } from '../tournament/verification/certified-badge-recovery-candidate.mts';
 import { runVerificationWorker } from '../tournament/verification/worker-loop.mts';
+import { StagingPerformanceMonitor } from '../diagnostics/staging-performance-monitor.mts';
 import { StagingVerificationWorkerAuthority } from '../tournament/verification/staging-verification-authority.mts';
 import { assertStagingVerificationProfile,parseVerificationWorkerDatabaseUrl,
   readVerificationCpuQuota,readVerificationKeyConfig } from '../tournament/verification/staging-verification-config.mts';
@@ -27,6 +28,7 @@ export async function startStagingVerificationWorker(signal:AbortSignal):Promise
   const pool=new pg.Pool({connectionString:databaseUrl,max:2,connectionTimeoutMillis:3000,
     statement_timeout:60_000,lock_timeout:10_000,options:'-c role=pzd_verification_worker -c search_path=pg_catalog,public'});
   pool.on('error',()=>log('db_connection_failed'));
+  const monitor=new StagingPerformanceMonitor('worker',undefined,undefined,quotaCores);
   try{
     const runtime=await StagingVerificationWorkerAuthority.authorize(pool);
     const publisher=new F2BPublicationService(pool,{
@@ -38,6 +40,7 @@ export async function startStagingVerificationWorker(signal:AbortSignal):Promise
     let nextBadgeAt=0,nextQueueMetricAt=0,nextCleanupAt=0;
     const port=createCommittedWorkerPortCandidate(pool,publisher,(event,cpuMs,elapsedMs)=>{
       log(event,{cpuMs:Math.round(cpuMs),elapsedMs:Math.round(elapsedMs)});
+      monitor.recordWorker(event,cpuMs,elapsedMs);
     });
     const womboSchema=await pool.query<{ready:boolean}>(`SELECT
       has_table_privilege(current_user,'public.wombo_proof_chunk','SELECT')
@@ -55,6 +58,7 @@ export async function startStagingVerificationWorker(signal:AbortSignal):Promise
     type Work=Readonly<{kind:'ranked';lease:VerificationLease}>|Readonly<{kind:'wombo';lease:WomboProofLease}>;
     let preferWombo=false;
     log('worker_ready',{quotaCores});
+    monitor.start();
     await runVerificationWorker<Work>({
       report:port.report,
       verifyAndFinalize:work=>work.kind==='ranked'?port.verifyAndFinalize(work.lease):verifyWomboProofLease(pool,work.lease),
@@ -86,14 +90,20 @@ export async function startStagingVerificationWorker(signal:AbortSignal):Promise
             coalesce((SELECT greatest(0,floor(extract(epoch FROM(clock_timestamp()-enqueued_at)))*1000)::bigint::text
               FROM public.tournament_verification_job WHERE state IN('pending','running') ORDER BY enqueued_at,series_id LIMIT 1),'0') AS oldest_ms
             FROM public.ranked_queue_capacity_shard`);
-          const row=q.rows[0];if(row)log('queue_age',{openJobs:Number(row.pending_jobs),oldestMs:Number(row.oldest_ms)});
+          const row=q.rows[0];if(row){
+            log('queue_age',{openJobs:Number(row.pending_jobs),oldestMs:Number(row.oldest_ms)});
+            monitor.recordQueue('ranked',Number(row.pending_jobs),Number(row.oldest_ms));
+          }
           const w=await pool.query<{open_uploads:string;pending_jobs:string;oldest_ms:string}>(`SELECT sum(open_uploads)::text AS open_uploads,
             sum(pending_jobs)::text AS pending_jobs,
             coalesce((SELECT greatest(0,floor(extract(epoch FROM(clock_timestamp()-enqueued_at)))*1000)::bigint::text
               FROM public.wombo_verification_job WHERE state IN('pending','running') ORDER BY enqueued_at,completion_id LIMIT 1),'0') AS oldest_ms
             FROM public.wombo_queue_capacity_shard`);
-          const wr=w.rows[0];if(wr)log('wombo_queue_age',{openUploads:Number(wr.open_uploads),pendingJobs:Number(wr.pending_jobs),oldestMs:Number(wr.oldest_ms)});
-          }catch{log('queue_metric_unavailable');}
+          const wr=w.rows[0];if(wr){
+            log('wombo_queue_age',{openUploads:Number(wr.open_uploads),pendingJobs:Number(wr.pending_jobs),oldestMs:Number(wr.oldest_ms)});
+            monitor.recordQueue('wombo',Number(wr.pending_jobs),Number(wr.oldest_ms),Number(wr.open_uploads));
+          }
+          }catch{monitor.invalidateQueues();log('queue_metric_unavailable');}
         }
         // Alternating preference prevents long Wombo chains from starving
         // ranked rewards and vice versa. Both use the SAME CPU budget.
@@ -111,7 +121,7 @@ export async function startStagingVerificationWorker(signal:AbortSignal):Promise
       },
     },{signal,cpuFraction:quotaCores,pollMs:2_000});
     log('worker_stopped');
-  }finally{await pool.end();}
+  }finally{await monitor.stop();await pool.end();}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){

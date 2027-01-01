@@ -5,6 +5,7 @@
 import { createServer } from 'node:http';
 import { createRequestPerformance, finishRequestPerformance, withRequestPerformance } from '../diagnostics/request-performance.mts';
 import { buildHttpDiagnostic, diagnosticRoute, resolveRequestId } from '../diagnostics/http-correlation.mts';
+import { StagingPerformanceMonitor } from '../diagnostics/staging-performance-monitor.mts';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { createGuestAuthHttpHandler, guestAuthDiagnosticReason } from './guest-auth-http.mts';
@@ -324,6 +325,9 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
       };
 
     }
+    const monitor = new StagingPerformanceMonitor('api', () => ({
+      total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount,
+    }));
     const server = createServer((req, res) => {
       // Staging-only: correlate iOS x-request-id with backend responses.
       // Store only allowlisted status/method/duration metadata, never headers or URLs.
@@ -347,6 +351,7 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
             durationMs: Number(process.hrtime.bigint() - started) / 1_000_000,
           });
           const performance = finishRequestPerformance(perf);
+          monitor.recordHttp(entry.route, entry.status, entry.durationMs, entry.errorCode);
           appendStagingDiagnostic(JSON.stringify({ ...entry, ...(Object.keys(performance).length ? { performance } : {}) }));
         });
       }
@@ -431,6 +436,12 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
     } catch (error) {
       throw error;
     }
+    // Optional one-time local PG service discovery; no periodic DB queries,
+    // no startup dependency and no additional per-request SQL.
+    monitor.start();
+    void pool.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+      .then(result => monitor.identifyPostgres(result.rows[0]?.pid ?? 0)).catch(() => {});
+    server.once('close', () => { void monitor.stop(); });
     const shutdown = () => {
       server.close(() => { void pool.end(); });
     };
