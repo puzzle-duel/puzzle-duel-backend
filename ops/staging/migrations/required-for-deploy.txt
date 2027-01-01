@@ -4,3 +4,4 @@
 0022_tournament_verification_queue
 0023_tournament_verification_worker_grants
 0024_tournament_verification_protocol
+0025_wombo_durable_verification

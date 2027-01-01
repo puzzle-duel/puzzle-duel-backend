@@ -9,11 +9,11 @@ import { performance } from 'node:perf_hooks';
 import { cpuCooldownMs, DEFAULT_CPU_FRACTION } from './cpu-budget.mts';
 import type { VerificationLease } from './verification-queue.mts';
 
-export interface VerificationWorkerPort {
-  claim(): Promise<VerificationLease | null>;
+export interface VerificationWorkerPort<Lease=VerificationLease> {
+  claim(): Promise<Lease | null>;
   /** Return only after authoritative transaction has committed; throw otherwise. */
-  verifyAndFinalize(lease: VerificationLease): Promise<void>;
-  retry(lease: VerificationLease): Promise<boolean>;
+  verifyAndFinalize(lease: Lease): Promise<void>;
+  retry(lease: Lease): Promise<boolean>;
   /** Structured bounded metrics only; no receipt, identity, transcript or error text. */
   report(event: 'job_finished' | 'job_failed' | 'queue_unavailable', cpuMs: number, elapsedMs: number): void;
 }
@@ -31,7 +31,7 @@ async function pause(ms: number, signal: AbortSignal): Promise<void> {
   try { await sleep(ms, undefined, { signal }); }
   catch (error) { if (!signal.aborted) throw error; }
 }
-export async function runVerificationWorker(port: VerificationWorkerPort, options: WorkerOptions): Promise<void> {
+export async function runVerificationWorker<Lease=VerificationLease>(port: VerificationWorkerPort<Lease>, options: WorkerOptions): Promise<void> {
   const fraction = options.cpuFraction ?? DEFAULT_CPU_FRACTION;
   const pollMs = options.pollMs ?? 1_000;
   cpuCooldownMs(0, 0, fraction);
@@ -39,7 +39,7 @@ export async function runVerificationWorker(port: VerificationWorkerPort, option
   while (!options.signal.aborted) {
     const start = process.cpuUsage();
     const wallStart = performance.now();
-    let lease: VerificationLease | null;
+    let lease: Lease | null;
     try { lease = await port.claim(); }
     catch {
       port.report('queue_unavailable', usageMs(start), performance.now() - wallStart);
@@ -65,3 +65,4 @@ export async function runVerificationWorker(port: VerificationWorkerPort, option
     await pause(cpuCooldownMs(used, elapsed, fraction), options.signal);
   }
 }
+

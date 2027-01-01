@@ -1,6 +1,8 @@
 /** Dedicated staging-only Node verification process. No HTTP listener,
  * migrations, operator provisioning, or unbounded work. */
 import pg from 'pg';
+import {claimWomboProof,retryWomboProof,verifyWomboProofLease,type WomboProofLease} from '../wombo/wombo-proof-worker.mts';
+import type {VerificationLease} from '../tournament/verification/verification-queue.mts';
 import { pathToFileURL } from 'node:url';
 import { F2BPublicationService } from '../tournament/results/f2b-publication.mts';
 import { CertifiedResultAuthorityCandidate } from '../tournament/results/verified-evidence-certificate.mts';
@@ -37,9 +39,21 @@ export async function startStagingVerificationWorker(signal:AbortSignal):Promise
     const port=createCommittedWorkerPortCandidate(pool,publisher,(event,cpuMs,elapsedMs)=>{
       log(event,{cpuMs:Math.round(cpuMs),elapsedMs:Math.round(elapsedMs)});
     });
+    const womboSchema=await pool.query<{ready:boolean}>(`SELECT
+      has_table_privilege(current_user,'public.wombo_proof_chunk','SELECT')
+      AND NOT has_any_column_privilege(current_user,'public.wombo_proof_chunk','INSERT,UPDATE')
+      AND has_column_privilege(current_user,'public.wombo_verification_job','state','UPDATE')
+      AND NOT has_any_column_privilege(current_user,'public.wombo_verification_job','INSERT')
+      AND has_table_privilege(current_user,'public.player_progression_award','INSERT')
+      AND has_table_privilege(current_user,'public.wombo_completion','INSERT') AS ready`);
+    if(womboSchema.rows[0]?.ready!==true)throw new Error('WOMBO_WORKER_SCHEMA_REQUIRED');
+    type Work=Readonly<{kind:'ranked';lease:VerificationLease}>|Readonly<{kind:'wombo';lease:WomboProofLease}>;
+    let preferWombo=false;
     log('worker_ready',{quotaCores});
-    await runVerificationWorker({
-      ...port,
+    await runVerificationWorker<Work>({
+      report:port.report,
+      verifyAndFinalize:work=>work.kind==='ranked'?port.verifyAndFinalize(work.lease):verifyWomboProofLease(pool,work.lease),
+      retry:work=>work.kind==='ranked'?port.retry(work.lease):retryWomboProof(pool,work.lease),
       claim:async()=>{
         // Bounded badge work and queue inspection share the same process and
         // OS quota as replay; no separate unbounded scheduler.
@@ -65,7 +79,19 @@ export async function startStagingVerificationWorker(signal:AbortSignal):Promise
             oldestMs:Math.max(0,Number(row.oldest_ms))});
           }catch{log('queue_metric_unavailable');}
         }
-        return port.claim();
+        // Alternating preference prevents long Wombo chains from starving
+        // ranked rewards and vice versa. Both use the SAME CPU budget.
+        preferWombo=!preferWombo;
+        if(preferWombo){
+          const w=await claimWomboProof(pool);
+          if(w)return {kind:'wombo',lease:w};
+          const r=await port.claim();
+          return r?{kind:'ranked',lease:r}:null;
+        }
+        const r=await port.claim();
+        if(r)return {kind:'ranked',lease:r};
+        const w=await claimWomboProof(pool);
+        return w?{kind:'wombo',lease:w}:null;
       },
     },{signal,cpuFraction:quotaCores,pollMs:2_000});
     log('worker_stopped');
@@ -80,7 +106,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     // Never emit untrusted exception text, DB URL, key paths or evidence.
     const allowed=new Set(['VERIFICATION_STAGING_PROFILE_REQUIRED','VERIFICATION_CPU_QUOTA_REQUIRED',
       'VERIFICATION_DATABASE_CONFIG_INVALID','VERIFICATION_KEY_FILE_INVALID','VERIFICATION_WORKER_SCHEMA_OR_ROLE_NOT_READY',
-      'VERIFICATION_RUNTIME_AUTHORITY_REQUIRED','F2B_PROVENANCE_KEY_UNCONFIGURED']);
+      'VERIFICATION_RUNTIME_AUTHORITY_REQUIRED','F2B_PROVENANCE_KEY_UNCONFIGURED','WOMBO_WORKER_SCHEMA_REQUIRED']);
     const category=error instanceof Error&&allowed.has(error.message)?error.message:'UNCLASSIFIED';
     log('worker_start_or_runtime_failed',{category});process.exitCode=1;
   });

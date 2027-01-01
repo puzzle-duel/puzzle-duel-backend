@@ -21,7 +21,7 @@ import {
 import { PinnedRs256JwtVerifier } from '../tournament/auth/pinned-jwt-verifier.mts';
 import { PostgresVerifiedIdentitySessionStore } from '../tournament/auth/postgres-verified-sessions.mts';
 import { createStagingTournamentHandler } from './staging-tournament.mts';
-import { createWomboReplayHandler } from '../wombo/wombo-replay.mts';
+import { assertWomboProofApiSchema,createWomboProofHandler } from '../wombo/wombo-proof-http.mts';
 import { writerDenialDiagnostic } from '../tournament/auth/tournament-http.mts';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
@@ -173,18 +173,23 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
         keys: [{ keyId: config.keyId!, rsaPublicKeyPem: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString() }],
         maxTokenAgeSeconds: 900, allowStagingGuestClaims: true,
       });
-      const replayWombo = createWomboReplayHandler({ pool });
-      womboHandler = async (req, res) => {
+      // Only the isolated tournament runtime opens the new proof inbox.
+      // Guest-only auth verification does not expose a legacy XP fallback.
+      if (env.PZD_STAGING_TOURNAMENT_ENABLED === 'true') {
+        await assertWomboProofApiSchema(pool);
+        const replayWombo = createWomboProofHandler(pool,{pendingPerPlayer:4,pendingGlobal:1000});
+        womboHandler = async (req, res) => {
         let identity;
         try { identity = verifier.verifyAuthorizationHeader(req.headers.authorization); }
         catch { res.writeHead(401); res.end(JSON.stringify({ error: 'UNAUTHENTICATED' })); return; }
         const accountType = identity.accountType;
-        if (!accountType ||
+        if (accountType !== 'verified' ||
             !(await authorizeExactFamily(identity.subject, identity.familyId, accountType))) {
           res.writeHead(401); res.end(JSON.stringify({ error: 'UNAUTHENTICATED' })); return;
         }
         await replayWombo(req, res, identity.subject);
-      };
+        };
+      }
       const authorizeExactFamily = async (
         playerId: string,
         familyId: string | undefined,
@@ -437,3 +442,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exitCode = 1;
   });
 }
+
