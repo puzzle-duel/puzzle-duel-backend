@@ -133,9 +133,10 @@ describe('PZD-55 weekly overview pure helpers', () => {
     assert.ok(overview.days.every((d) => d.seriesId === null && d.verifiedScore === null));
   });
 
-  it('correlates calendar route distinctly from tournament_other', () => {
+  it('correlates calendar and daily claim separately from the unclassified tournament fallback', () => {
     assert.equal(diagnosticRoute('/v1/tournament/calendar'), 'tournament_calendar');
-    assert.equal(diagnosticRoute('/v1/tournament/claims/daily'), 'tournament_other');
+    assert.equal(diagnosticRoute('/v1/tournament/claims/daily'), 'tournament_claim');
+    assert.equal(diagnosticRoute('/v1/tournament/unknown-operation'), 'tournament_other');
   });
 });
 
