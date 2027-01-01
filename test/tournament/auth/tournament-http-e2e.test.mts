@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LeagueLoadPacer } from '../verification/league-load-pacing.mts';
+import { leagueEvidenceCacheMetrics } from '../../../src/tournament/league/league-evidence-cache.mts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequestPerformance, withRequestPerformance, finishRequestPerformance } from '../../../src/diagnostics/request-performance.mts';
@@ -550,15 +551,17 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           assert.equal(owner.name,name);assert.match(owner.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
           assert.match(owner.role,/^[a-z][a-z0-9_]{0,62}$/);
           assert.ok(owner.version>=180000&&owner.version<190000);
-          const isolatedHotPath=(suffix:string)=>{
-            const original=readFileSync(join(__dirname,'../../../migrations/staging/0026_league_indexed_hot_path'+suffix),'utf8');
+          const isolatedHotPath=(id:string,suffix:string)=>{
+            const original=readFileSync(join(__dirname,'../../../migrations/staging/'+id+suffix),'utf8');
             assert.ok(original.includes("current_database() <> 'pzd_staging'"));
             return original.replaceAll("current_database() <> 'pzd_staging'",`current_database() <> '${owner.name}'`)
               .replaceAll('pzd_migration_owner',owner.role);
           };
-          await env.pool.query(isolatedHotPath('.sql'));
-          const indexedCheck=await env.pool.query(isolatedHotPath('.verify.sql'));
-          assert.ok(Array.isArray(indexedCheck)&&indexedCheck.some(result=>result.rows[0]?.['?column?']==='PASS'));
+          for(const id of ['0026_league_indexed_hot_path','0029_league_evidence_revision']){
+            await env.pool.query(isolatedHotPath(id,'.sql'));
+            const indexedCheck=await env.pool.query(isolatedHotPath(id,'.verify.sql'));
+            assert.ok(Array.isArray(indexedCheck)&&indexedCheck.some(result=>result.rows[0]?.['?column?']==='PASS'));
+          }
         }
       }
       async function open(sub: string) {
@@ -1425,6 +1428,29 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             }
             await leagueLoadPacer.beforeRequest(top20[0]!.player_id);
             await fetchBoard('summit',getFresh(top20[0]!.player_id));
+            // A hot neutral proof cache must not cache viewer-specific identity.
+            const blocker=top20[0]!.player_id,blocked=top20[1]!.player_id;
+            const hotBeforeBlock=leagueEvidenceCacheMetrics(env.pool);
+            await env.pool.query('INSERT INTO player_block(blocker_player_id,blocked_player_id) VALUES($1,$2)',[blocker,blocked]);
+            try{
+              await leagueLoadPacer.beforeRequest(blocker);
+              const hidden=await fetch(env.base+'/v1/tournament/league/summit',{headers:getFresh(blocker).headers});
+              assert.equal(hidden.status,200);
+              const hiddenPayload=await hidden.json() as {rows:Array<{score:number;publicId?:string;level?:number;frameTier?:string}>};
+              assert.equal(hiddenPayload.rows[1]?.score,Number(top20[1]!.total_score));
+              assert.equal(hiddenPayload.rows[1]?.publicId,undefined);
+              assert.equal(hiddenPayload.rows[1]?.level,undefined);
+              assert.equal(hiddenPayload.rows[1]?.frameTier,undefined);
+              await leagueLoadPacer.beforeRequest(top20[2]!.player_id);
+              await fetchBoard('summit',getFresh(top20[2]!.player_id));
+              const hotAfterBlock=leagueEvidenceCacheMetrics(env.pool);
+              assert.equal(hotAfterBlock.fullReads,hotBeforeBlock.fullReads);
+              assert.equal(hotAfterBlock.headerHits,hotBeforeBlock.headerHits+2);
+            }finally{
+              await env.pool.query('DELETE FROM player_block WHERE blocker_player_id=$1 AND blocked_player_id=$2',[blocker,blocked]);
+            }
+            await leagueLoadPacer.beforeRequest(blocker);
+            await fetchBoard('summit',getFresh(blocker));
             await leagueLoadPacer.beforeRequest(top20[0]!.player_id);
             const rejectedCursor=await fetch(env.base+'/v1/tournament/league/summit?cursor=old',
               {headers:getFresh(top20[0]!.player_id).headers});
@@ -1445,6 +1471,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               const pgBeforeRead=await pgLoadSample(env.pool);
               const pgCpuBeforeRead=await pgContainerCpuUsec();
               const before={...env.leagueReadMetrics[board]};
+              const cacheBefore=leagueEvidenceCacheMetrics(env.pool);
               const readCpu=process.cpuUsage(),begin=performance.now();
               let requests=0,pacingWaitMs=0;
               const seenViewers=new Set<string>();
@@ -1470,10 +1497,18 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               assert.equal(after.errors-before.errors,0);
               assert.equal(after.replays-before.replays,0);
               assert.equal(after.readStages-before.readStages,requests);
+              const cacheAfter=leagueEvidenceCacheMetrics(env.pool);
+              const evidenceCache={headerHits:cacheAfter.headerHits-cacheBefore.headerHits,
+                headerMisses:cacheAfter.headerMisses-cacheBefore.headerMisses,
+                fullReads:cacheAfter.fullReads-cacheBefore.fullReads,
+                rowsValidated:cacheAfter.rowsValidated-cacheBefore.rowsValidated};
+              assert.equal(evidenceCache.headerHits+evidenceCache.headerMisses,requests);
+              assert.equal(evidenceCache.fullReads,evidenceCache.headerMisses);
+              assert.ok(evidenceCache.headerHits>=requests*.95,'unchanged verified boards must reuse evidence');
               const pgCpuAfterRead=await pgContainerCpuUsec();
               const latency=latencySummary(latencySamples);
               assert.equal(latency.n,requests);
-              console.log('PZD79_ASYNC_LOAD '+JSON.stringify({players:target,board,leagueIndexedMigrationVerified:true,leagueProfileSnapshotVerified:true,eligiblePlayers:eligible.length,groups:groups.size,
+              console.log('PZD79_ASYNC_LOAD '+JSON.stringify({players:target,board,leagueIndexedMigrationVerified:true,leagueProfileSnapshotVerified:true,leagueEvidenceRevisionVerified:true,leagueEvidenceCache:evidenceCache,eligiblePlayers:eligible.length,groups:groups.size,
                 summitRows:top20.length,jobs:metrics.jobs,proofs:metrics.proofs,workerQuotaCores:metrics.quotaCores,workerCpuMs:metrics.cpuMs,workerElapsedMs:metrics.elapsedMs,
                 workerFirst25:metrics.first25,workerLast25:metrics.last25,
                 pgSamples:{before:pgBefore,afterIngress:pgAfterIngress,afterWorker:pgAfterWorker,beforeRead:pgBeforeRead,afterRead:await pgLoadSample(env.pool)},

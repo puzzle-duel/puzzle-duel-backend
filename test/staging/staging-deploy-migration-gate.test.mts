@@ -24,6 +24,7 @@ const requiredMigrations = [
   '0026_league_indexed_hot_path',
   '0027_wombo_upload_capacity',
   '0028_ranked_queue_admission',
+  '0029_league_evidence_revision',
 ] as const;
 const sql = `migrations/staging/${migration}.sql`;
 const verify = `migrations/staging/${migration}.verify.sql`;

@@ -32,7 +32,7 @@ export const SUMMIT_TOP20_SQL=`
 
 // Read the board and all season metadata in one statement snapshot. Even
 // during concurrent publication, tier/count/revision and the 20 rows agree.
-export const SUMMIT_INDEXED_SEASON_SQL=`
+function indexedSummitSql(mode: "legacy"|"header"|"full"):string{return `
   WITH season AS MATERIALIZED (
     SELECT season_id,week_start,state FROM league_season
     ORDER BY week_start DESC LIMIT 1
@@ -54,14 +54,17 @@ export const SUMMIT_INDEXED_SEASON_SQL=`
        ORDER BY total_score DESC,player_id ASC LIMIT $1
     ) w
   ), board AS MATERIALIZED (
-    SELECT t.player_id,m.league_id,m.division,t.total_score,t.series_count,e.evidence
+    SELECT t.player_id,m.league_id,m.division,t.total_score,t.series_count
+      ${mode==="legacy"?"":",v.revision::text AS evidence_revision"}
+      ${mode==="header"?"":",e.evidence"}
       FROM prefix t
       JOIN LATERAL (
         SELECT league_id,division FROM league_player_membership m
         WHERE (m.season_id,m.player_id,m.group_id,m.tier_index)
           =(t.season_id,t.player_id,t.group_id,t.tier_index) LIMIT 1
       ) m ON TRUE
-      CROSS JOIN LATERAL (
+      ${mode==="legacy"?"":"LEFT JOIN league_evidence_revision v ON (v.week_start,v.player_id)=(t.week_start,t.player_id)"}
+      ${mode==="header"?"":`CROSS JOIN LATERAL (
         SELECT COALESCE(jsonb_agg(jsonb_build_object(
           'series_id',p.series_id::text,'projection_digest',p.projection_digest,
           'score_all',p.score_all::text,'provenance_seal',p.provenance_seal,
@@ -70,14 +73,17 @@ export const SUMMIT_INDEXED_SEASON_SQL=`
         ) ORDER BY p.original_utc_date),'[]'::jsonb) AS evidence
         FROM league_verified_score_projection p
         WHERE p.week_start=t.week_start AND p.player_id=t.player_id
-      ) e
+      ) e`}
   )
   SELECT meta.season_id,to_char(meta.week_start,'YYYY-MM-DD') AS week_start,meta.state,
     meta.tier_index,meta.summit_league_id,meta.summit_division,meta.eligible_count,meta.revision,
     meta.actual_tier,board.*
     FROM meta LEFT JOIN board ON TRUE
    ORDER BY board.total_score DESC NULLS LAST,board.player_id ASC
-`;
+`;}
+export const SUMMIT_INDEXED_SEASON_SQL=indexedSummitSql("legacy");
+export const SUMMIT_REVISION_HEADER_SQL=indexedSummitSql("header");
+export const SUMMIT_REVISION_FULL_SQL=indexedSummitSql("full");
 
 export class SummitProjectionIntegrityError extends Error{
   constructor(){super('PROJECTION_TAMPERED');}
@@ -90,16 +96,21 @@ export async function readSummitTop20(db:Queryable,input:{seasonId:string;tierIn
 
 export function parseSummitRows(rows:readonly Row[],viewerId:string,digest:Digest){
   if(rows.length>SUMMIT_LIMIT)throw new SummitProjectionIntegrityError();
+  for(const row of rows)validateLeagueEvidence(row,digest,false);
+  return rankValidatedSummitRows(rows,viewerId);
+}
+
+/** Caller must first prove exact evidence or match its transactional revision. */
+export function rankValidatedSummitRows(rows:readonly Row[],viewerId:string){
+  if(rows.length>SUMMIT_LIMIT)throw new SummitProjectionIntegrityError();
   let previousScore:number|undefined,rank=0;
   const seen=new Set<string>();
   return rows.map((row,index)=>{
     const playerId=String(row.player_id),score=Number(row.total_score),count=Number(row.series_count);
     if(seen.has(playerId)||!Number.isSafeInteger(score)||score<0||
-        !Number.isSafeInteger(count)||count<1||count>7||!Array.isArray(row.evidence)||
-        row.evidence.length!==count||(previousScore!==undefined&&score>previousScore))
+        !Number.isSafeInteger(count)||count<1||count>7||(previousScore!==undefined&&score>previousScore))
       throw new SummitProjectionIntegrityError();
     seen.add(playerId);
-    validateLeagueEvidence(row,digest,false);
     // The first 20 are a complete prefix of the ordered board. There cannot
     // be a higher scored player outside that prefix, even at a tied boundary.
     if(score!==previousScore)rank=index+1;
@@ -154,7 +165,7 @@ export const LEAGUE_GROUP_EVIDENCE_SQL=`
 
 // One snapshot for current season, owned group, bounded group board and
 // final movement. The app enriches identity/privacy separately per viewer.
-export const LEAGUE_OWNED_GROUP_SQL=`
+function ownedGroupSql(mode: "legacy"|"header"|"full"):string{return `
  WITH season AS MATERIALIZED (
    SELECT season_id,week_start,state FROM league_season ORDER BY week_start DESC LIMIT 1
  ), owned AS MATERIALIZED (
@@ -176,20 +187,26 @@ export const LEAGUE_OWNED_GROUP_SQL=`
        ORDER BY COALESCE(w.total_score,0) DESC,m.player_id ASC LIMIT $2
    ) m
  ), board AS MATERIALIZED (
-   SELECT m.player_id,m.total_score,m.series_count,e.evidence FROM members m
-   CROSS JOIN LATERAL (
+   SELECT m.player_id,m.total_score,m.series_count
+    ${mode==="legacy"?"":",v.revision::text AS evidence_revision"}
+    ${mode==="header"?"":",e.evidence"} FROM members m
+    ${mode==="legacy"?"":"LEFT JOIN league_evidence_revision v ON (v.week_start,v.player_id)=(m.week_start,m.player_id)"}
+   ${mode==="header"?"":`CROSS JOIN LATERAL (
      SELECT COALESCE(jsonb_agg(jsonb_build_object(
        'series_id',p.series_id::text,'projection_digest',p.projection_digest,
        'score_all',p.score_all::text,'provenance_seal',p.provenance_seal,
        'original_utc_date',to_char(p.original_utc_date,'YYYY-MM-DD'),'player_id',p.player_id
      ) ORDER BY p.original_utc_date),'[]'::jsonb) AS evidence
      FROM league_verified_score_projection p WHERE p.week_start=m.week_start AND p.player_id=m.player_id
-   ) e
+   ) e`}
  )
  SELECT owned.season_id,to_char(owned.week_start,'YYYY-MM-DD') AS week_start,
    owned.state,owned.group_id,owned.tier_index,owned.league_id,owned.division,owned.final_result,board.*
  FROM owned LEFT JOIN board ON TRUE ORDER BY board.total_score DESC NULLS LAST,board.player_id ASC
-`;
+`;}
+export const LEAGUE_OWNED_GROUP_SQL=ownedGroupSql("legacy");
+export const LEAGUE_GROUP_REVISION_HEADER_SQL=ownedGroupSql("header");
+export const LEAGUE_GROUP_REVISION_FULL_SQL=ownedGroupSql("full");
 
 export class LeagueGroupBoundError extends Error{
   constructor(){super('GROUP_BOUND_EXCEEDED');}

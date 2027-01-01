@@ -51,6 +51,18 @@ export class StagingVerificationApiAuthority {
         AND (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgenabled IN('O','A')
           AND tgname IN('trg_pzd_league_group_seat','trg_pzd_league_member_seat',
             'trg_pzd_league_group_immutable','trg_pzd_league_member_immutable','trg_pzd_league_weekly_tier'))=5
+        AND to_regclass('public.league_evidence_revision') IS NOT NULL
+        AND has_table_privilege(current_user,'public.league_evidence_revision','SELECT')
+        AND NOT has_any_column_privilege(current_user,'public.league_evidence_revision','INSERT,UPDATE')
+        AND NOT has_table_privilege(current_user,'public.league_evidence_revision','DELETE,TRUNCATE')
+        AND (SELECT count(*) FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+          WHERE t.tgrelid='public.league_verified_score_projection'::regclass AND NOT t.tgisinternal
+            AND t.tgenabled IN('O','A') AND p.proowner='pzd_migration_owner'::regrole
+            AND 'search_path=pg_catalog'=ANY(p.proconfig)
+            AND ((t.tgname='trg_pzd_league_evidence_revision' AND t.tgtype=29 AND p.prosecdef
+                  AND p.oid='public.pzd_league_evidence_revision_touch()'::regprocedure)
+              OR (t.tgname='trg_pzd_league_evidence_no_truncate' AND t.tgtype=34 AND NOT p.prosecdef
+                  AND p.oid='public.pzd_league_evidence_revision_no_truncate()'::regprocedure)))=2
         AND to_regclass('public.league_tier_group_cursor') IS NOT NULL
         AND has_table_privilege(current_user,'public.league_group_seat','SELECT')
         AND has_table_privilege(current_user,'public.league_tier_group_cursor','SELECT')

@@ -6,8 +6,9 @@
  * leaderboard JSON remains version-compatible.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readSummitTop20, parseSummitRows, SUMMIT_INDEXED_SEASON_SQL, SUMMIT_LIMIT, SummitProjectionIntegrityError, LEAGUE_OWNED_GROUP_SQL, validateLeagueEvidence } from './summit-top20.mts';
+import { readSummitTop20, parseSummitRows, rankValidatedSummitRows, SUMMIT_INDEXED_SEASON_SQL, SUMMIT_LIMIT, SummitProjectionIntegrityError, LEAGUE_OWNED_GROUP_SQL, validateLeagueEvidence, SUMMIT_REVISION_HEADER_SQL, SUMMIT_REVISION_FULL_SQL, LEAGUE_GROUP_REVISION_HEADER_SQL, LEAGUE_GROUP_REVISION_FULL_SQL } from './summit-top20.mts';
 import { nextSummitTier } from './summit-increment.mts';
+import { readRevisionVerifiedLeagueBoard } from './league-evidence-cache.mts';
 import { hasVerifiedLeagueHotPath } from '../verification/staging-verification-api.mts';
 import type pg from 'pg';
 import { utcWeekMondayMs } from '../claims/hard-cutoff.mts';
@@ -279,11 +280,12 @@ async function writeVerifiedLeagueProjectionInTx(
   return outcome;
 }
 
-async function leagueSummitSchema(db: Queryable): Promise<{ready:boolean;indexed:boolean}> {
-  if(hasVerifiedLeagueHotPath(db))return {ready:true,indexed:true};
+async function leagueSummitSchema(db: Queryable): Promise<{ready:boolean;indexed:boolean;revisioned:boolean}> {
+  if(hasVerifiedLeagueHotPath(db))return {ready:true,indexed:true,revisioned:true};
   const result = await db.query(`SELECT to_regclass('public.league_summit_tier') AS rel,
-      to_regclass('public.league_weekly_tier_score_idx') IS NOT NULL AS indexed`);
-  return {ready:result.rows[0]?.rel != null,indexed:result.rows[0]?.indexed===true};
+      to_regclass('public.league_weekly_tier_score_idx') IS NOT NULL AS indexed,
+      to_regclass('public.league_evidence_revision') IS NOT NULL AS revisioned`);
+  return {ready:result.rows[0]?.rel != null,indexed:result.rows[0]?.indexed===true,revisioned:result.rows[0]?.revisioned===true};
 }
 async function leagueSummitSchemaReady(db: Queryable): Promise<boolean> {
   return (await leagueSummitSchema(db)).ready;
@@ -809,8 +811,21 @@ export async function readLeagueStandings(
   db: Queryable,
   playerId: string,
 ): Promise<Record<string, unknown>> {
-  if (!(await leagueSchemaReady(db))) throw new LeagueReadError('SCHEMA_NOT_READY');
-  const result=await db.query(LEAGUE_OWNED_GROUP_SQL,[playerId,LEAGUE_GROUP_ROW_LIMIT+1]);
+  const schema=hasVerifiedLeagueHotPath(db)?{rel:true,revisioned:true}:(await db.query(
+    `SELECT to_regclass('public.league_season') AS rel,
+        to_regclass('public.league_evidence_revision') IS NOT NULL AS revisioned`)).rows[0];
+  if(schema?.rel==null)throw new LeagueReadError('SCHEMA_NOT_READY');
+  const revisioned=schema.revisioned===true&&isPool(db);
+  let result:{rows:Record<string,unknown>[]};
+  try{
+    result=revisioned?{rows:await readRevisionVerifiedLeagueBoard(db,{
+      header:LEAGUE_GROUP_REVISION_HEADER_SQL,full:LEAGUE_GROUP_REVISION_FULL_SQL,
+    },[playerId,LEAGUE_GROUP_ROW_LIMIT+1],projectionDigest,true,LEAGUE_GROUP_ROW_LIMIT+1)}:
+      await db.query(LEAGUE_OWNED_GROUP_SQL,[playerId,LEAGUE_GROUP_ROW_LIMIT+1]);
+  }catch(error){
+    if(error instanceof SummitProjectionIntegrityError)throw new LeagueReadError('PROJECTION_TAMPERED');
+    throw error;
+  }
   const season=result.rows[0];
   if(!season)throw new LeagueReadError('LEAGUE_SEASON_MISSING');
   const weekStart=String(season.week_start),state=String(season.state);
@@ -820,7 +835,7 @@ export async function readLeagueStandings(
   try{
     for(const row of result.rows){
       if(row.player_id===null||seen.has(String(row.player_id)))throw new SummitProjectionIntegrityError();
-      seen.add(String(row.player_id));validateLeagueEvidence(row,projectionDigest,true);
+      seen.add(String(row.player_id));if(!revisioned)validateLeagueEvidence(row,projectionDigest,true);
     }
   }catch(error){
     if(error instanceof SummitProjectionIntegrityError)throw new LeagueReadError('PROJECTION_TAMPERED');
@@ -1266,7 +1281,7 @@ export async function readLeagueSummit(
   if (cursorToken !== null) throw new LeagueReadError('MALFORMED_REQUEST');
   const summitSchema=await leagueSummitSchema(db);
   if (!summitSchema.ready) throw new LeagueReadError('SCHEMA_NOT_READY');
-  if(summitSchema.indexed) return readIndexedSummit(db,playerId);
+  if(summitSchema.indexed) return readIndexedSummit(db,playerId,summitSchema.revisioned&&isPool(db));
   const season = await db.query(
     `SELECT s.season_id, s.week_start::text AS week_start, s.state
        FROM league_season s
@@ -1328,8 +1343,17 @@ export async function readLeagueSummit(
   };
 }
 
-async function readIndexedSummit(db:Queryable,playerId:string):Promise<Record<string,unknown>>{
-  const result=await db.query(SUMMIT_INDEXED_SEASON_SQL,[SUMMIT_LIMIT]);
+async function readIndexedSummit(db:Queryable,playerId:string,revisioned:boolean):Promise<Record<string,unknown>>{
+  let result:{rows:Record<string,unknown>[]};
+  try{
+    result=revisioned?{rows:await readRevisionVerifiedLeagueBoard(db,{
+      header:SUMMIT_REVISION_HEADER_SQL,full:SUMMIT_REVISION_FULL_SQL,
+    },[SUMMIT_LIMIT],projectionDigest,false,SUMMIT_LIMIT)}:
+      await db.query(SUMMIT_INDEXED_SEASON_SQL,[SUMMIT_LIMIT]);
+  }catch(error){
+    if(error instanceof SummitProjectionIntegrityError)throw new LeagueReadError('PROJECTION_TAMPERED');
+    throw error;
+  }
   const first=result.rows[0];
   if(!first)throw new LeagueReadError('LEAGUE_SEASON_MISSING');
   const weekStart=String(first.week_start),state=String(first.state);
@@ -1343,7 +1367,7 @@ async function readIndexedSummit(db:Queryable,playerId:string):Promise<Record<st
       Number(row.division)!==Number(first.summit_division)))
     throw new LeagueReadError('PROJECTION_TAMPERED');
   try{
-    const rows=parseSummitRows(result.rows,playerId,projectionDigest);
+    const rows=revisioned?rankValidatedSummitRows(result.rows,playerId):parseSummitRows(result.rows,playerId,projectionDigest);
     return {state,weekStart,summit:{tierIndex,eligibleCount,revision,leagueId:String(first.summit_league_id),
       division:Number(first.summit_division)},rows,nextCursor:null,engineReplayCount:0};
   }catch(error){
