@@ -508,6 +508,8 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
     const scenarioRules=scenario==='deferred'?FINAL_CELESTIAL_RANKED_RULES:CELESTIAL_RANKED_RULES;
     const env = await boot(true,scenario==='deferred',certificateAuthority);
     const previousProgressionFlag=process.env.PZD_PLAYER_PROGRESSION_ENABLED;
+    const previousProfileFlag=process.env.PZD_PUBLIC_PROFILE_ENABLED;
+    const previousVisibilityTerms=process.env.PZD_VISIBILITY_TERMS_VERSION;
     try {
       if(scenario==='forced'||scenario==='deferred'){
         const rotationIdentity=await env.pool.query<{name:string}>('SELECT current_database() AS name');
@@ -520,7 +522,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         const name=identity.rows[0]?.name;
         assert.ok(name && /^pzd_celestial_http_[0-9a-f]{32}$/.test(name));
         for(const file of (scenario==='deferred'
-          ? ['0010_player_personal_best.sql','0011_player_badge_awards.sql','0014_player_progression.sql','0018_adaptive_league_engine.sql']
+          ? ['0010_player_personal_best.sql','0011_player_badge_awards.sql','0012_player_public_profile.sql','0013_provider_photo_url.sql','0014_player_progression.sql','0018_adaptive_league_engine.sql']
           : ['0011_player_badge_awards.sql','0014_player_progression.sql'])){
           const original=readFileSync(join(__dirname,'../../../migrations/staging',file),'utf8');
           const guard="current_database() <> 'pzd_staging'";
@@ -1256,6 +1258,8 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         // or fake completion row. Current geometry remains pinned.
         if(process.env.PZD79_ASYNC_LOAD==='1'){
           assert.ok(certificateAuthority);
+          process.env.PZD_PUBLIC_PROFILE_ENABLED='true';
+          process.env.PZD_VISIBILITY_TERMS_VERSION='pzd-61-provider-photo-visibility-v1';
           env.uow.setSixGamePublisher(null);
           env.uow.setTestOnlyDeferredVerificationCandidate(true);
           const allPlayers=[...players];
@@ -1345,6 +1349,18 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             assert.equal(membership.rows.length,target);
             assert.deepEqual(new Set(membership.rows.map(r=>r.player_id)),new Set(allPlayers.map(p=>p.playerId)));
             assert.ok(membership.rows.every(r=>Number(r.total_score)===total&&r.series_count===1));
+            // Actual profile table and one confirmed profile per real test
+            // account. No mocked profile joins or consent bypass at read time.
+            await env.pool.query(`INSERT INTO public.player_public_profile
+              (player_id,public_id,nickname,nickname_key,avatar_kind,avatar_key,terms_version)
+              SELECT player_id,gen_random_uuid(),'Fixture-'||player_id,'fixture-'||player_id,'bundled','avatar_01',$2
+                FROM unnest($1::text[]) AS p(player_id)
+              ON CONFLICT(player_id) DO UPDATE SET terms_version=EXCLUDED.terms_version`,
+              [allPlayers.map(p=>p.playerId),process.env.PZD_VISIBILITY_TERMS_VERSION]);
+            const publicRows=await env.pool.query<{player_id:string;public_id:string}>(`SELECT player_id,public_id::text
+              FROM public.player_public_profile WHERE player_id=ANY($1::text[])`,[allPlayers.map(p=>p.playerId)]);
+            assert.equal(publicRows.rows.length,target);
+            const publicIds=new Map(publicRows.rows.map(r=>[r.player_id,r.public_id]));
             const groups=new Map<string,typeof membership.rows>();
             for(const row of membership.rows){
               const group=groups.get(row.group_id)??[];
@@ -1375,7 +1391,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             const fetchBoard=async(board:'standings'|'summit',viewer:ReturnType<typeof getFresh>)=>{
               const response=await fetch(env.base+'/v1/tournament/league/'+board,{headers:viewer.headers});
               assert.equal(response.status,200);
-              const payload=await response.json() as {rows:Array<{score:number;rank:number;self:boolean}>;membership?:{groupId:string};summit?:{tierIndex:number;eligibleCount:number};nextCursor?:string|null;engineReplayCount:number};
+              const payload=await response.json() as {rows:Array<{score:number;rank:number;self:boolean;publicId?:string;level?:number;frameTier?:string;totalXP?:number}>;membership?:{groupId:string};summit?:{tierIndex:number;eligibleCount:number};nextCursor?:string|null;engineReplayCount:number};
               const group=memberById.get(viewer.playerId)!;
               const expected=board==='standings'?groups.get(group.group_id)!:top20;
               assert.equal(payload.rows.length,expected.length);
@@ -1383,6 +1399,8 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               assert.equal(payload.engineReplayCount,0);
               assert.deepEqual(payload.rows.map(r=>({score:r.score,rank:r.rank,self:r.self})),
                 expected.map(r=>({score:Number(r.total_score),rank:1,self:r.player_id===viewer.playerId})));
+              assert.deepEqual(payload.rows.map(r=>r.publicId),expected.map(r=>publicIds.get(r.player_id)));
+              assert.ok(payload.rows.every(r=>Number.isSafeInteger(r.level)&&r.level!>=1&&typeof r.frameTier==='string'&&r.totalXP===undefined));
               if(board==='standings')assert.equal(payload.membership?.groupId,group.group_id);
               else{
                 assert.equal(payload.summit?.tierIndex,topTier);
@@ -1455,7 +1473,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               const pgCpuAfterRead=await pgContainerCpuUsec();
               const latency=latencySummary(latencySamples);
               assert.equal(latency.n,requests);
-              console.log('PZD79_ASYNC_LOAD '+JSON.stringify({players:target,board,leagueIndexedMigrationVerified:true,eligiblePlayers:eligible.length,groups:groups.size,
+              console.log('PZD79_ASYNC_LOAD '+JSON.stringify({players:target,board,leagueIndexedMigrationVerified:true,leagueProfileSnapshotVerified:true,eligiblePlayers:eligible.length,groups:groups.size,
                 summitRows:top20.length,jobs:metrics.jobs,proofs:metrics.proofs,workerQuotaCores:metrics.quotaCores,workerCpuMs:metrics.cpuMs,workerElapsedMs:metrics.elapsedMs,
                 workerFirst25:metrics.first25,workerLast25:metrics.last25,
                 pgSamples:{before:pgBefore,afterIngress:pgAfterIngress,afterWorker:pgAfterWorker,beforeRead:pgBeforeRead,afterRead:await pgLoadSample(env.pool)},
@@ -2104,6 +2122,10 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
     }finally{
       if(previousProgressionFlag===undefined)delete process.env.PZD_PLAYER_PROGRESSION_ENABLED;
       else process.env.PZD_PLAYER_PROGRESSION_ENABLED=previousProgressionFlag;
+      if(previousProfileFlag===undefined)delete process.env.PZD_PUBLIC_PROFILE_ENABLED;
+      else process.env.PZD_PUBLIC_PROFILE_ENABLED=previousProfileFlag;
+      if(previousVisibilityTerms===undefined)delete process.env.PZD_VISIBILITY_TERMS_VERSION;
+      else process.env.PZD_VISIBILITY_TERMS_VERSION=previousVisibilityTerms;
       await env.close();
     }
   });

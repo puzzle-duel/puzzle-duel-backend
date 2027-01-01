@@ -14,7 +14,7 @@ export type WomboInboxResult =
   | Readonly<{kind:'backpressure'}>;
 type UploadRow={
   player_id:string; seed:string; next_sequence:string; next_turn:string;
-  root_digest:string; head_digest:string|null; sealed:boolean; duplicate_of:string|null;
+  root_digest:string; head_digest:string|null; sealed:boolean; duplicate_of:string|null; expired_at:Date|null;
   state:Exclude<WomboProofStatus['state'],'uploading'>|null; receipt:unknown;
 };
 type ChunkRow={
@@ -22,7 +22,7 @@ type ChunkRow={
   claimed_score:string|null; claimed_bonus:string|null;
 };
 const findUploadSql=`SELECT u.player_id,u.seed,u.next_sequence,u.next_turn,u.root_digest,
- u.head_digest,u.sealed,u.duplicate_of,j.state,j.receipt FROM public.wombo_proof_upload u
+ u.head_digest,u.sealed,u.duplicate_of,u.expired_at,j.state,j.receipt FROM public.wombo_proof_upload u
  LEFT JOIN public.wombo_verification_job j ON j.completion_id=u.completion_id
  WHERE u.completion_id=$1 AND u.player_id=$2`;
 function status(row:UploadRow):WomboProofStatus {
@@ -35,16 +35,16 @@ function status(row:UploadRow):WomboProofStatus {
 }
 export async function readWomboProofStatus(pool:pg.Pool,playerId:string,completionId:string):Promise<WomboProofStatus|null> {
   const row=(await pool.query<UploadRow>(findUploadSql,[completionId,playerId])).rows[0];
-  return row?status(row):null;
+  return row&&!row.expired_at?status(row):null;
 }
 export type WomboInboxLimits = Readonly<{
   /** Per-account exact cap, global soft high-water; both defer upload, never end gameplay. */
-  pendingPerPlayer:number; pendingGlobal:number;
+  pendingPerPlayer:number; pendingGlobal:number; openGlobal?:number;
 }>;
 function assertLimits(limits:WomboInboxLimits):void {
   if (!Number.isSafeInteger(limits.pendingPerPlayer)||limits.pendingPerPlayer<1||limits.pendingPerPlayer>64||
       !Number.isSafeInteger(limits.pendingGlobal)||limits.pendingGlobal<limits.pendingPerPlayer||
-      limits.pendingGlobal>10000) throw new Error('WOMBO_INBOX_LIMITS_INVALID');
+      limits.pendingGlobal>10000||(limits.openGlobal!==undefined&&(!Number.isSafeInteger(limits.openGlobal)||limits.openGlobal<1||limits.openGlobal>10000))) throw new Error('WOMBO_INBOX_LIMITS_INVALID');
 }
 function identicalChunk(row:ChunkRow,request:WomboChunkRequest,bytes:Buffer,digest:string):boolean {
   return Number(row.start_turn)===request.startTurn && row.previous_digest===request.previousDigest &&
@@ -64,10 +64,18 @@ export async function acceptWomboProofChunk(pool:pg.Pool,playerId:string,request
     // compact chunk can be retried regardless of whether it already sealed.
     await client.query("SELECT pg_advisory_xact_lock(763982,hashtext($1))",[playerId]);
     let row=(await client.query<UploadRow>(findUploadSql,[request.completionId,playerId])).rows[0];
+    if (row?.expired_at) {
+      await client.query('ROLLBACK');
+      return {kind:request.sequence===0?'backpressure':'conflict'};
+    }
     if (!row) {
       if (request.sequence!==0||request.previousDigest!==womboRootDigest(request.seed)) {
         await client.query('ROLLBACK'); return {kind:'conflict'};
       }
+      const openCapacity=(await client.query<{available:boolean}>(
+        "SELECT public.pzd_wombo_admit_capacity($1,'open',$2,$3) AS available",
+        [playerId,1,limits.openGlobal??limits.pendingGlobal])).rows[0];
+      if(openCapacity?.available!==true){await client.query('ROLLBACK');return {kind:'backpressure'};}
       const insert=await client.query(`INSERT INTO public.wombo_proof_upload(completion_id,player_id,seed,root_digest)
         VALUES($1,$2,$3,$4) ON CONFLICT(completion_id) DO NOTHING RETURNING completion_id`,
         [request.completionId,playerId,request.seed,request.previousDigest]);
@@ -93,16 +101,15 @@ export async function acceptWomboProofChunk(pool:pg.Pool,playerId:string,request
       await client.query('ROLLBACK');return {kind:'conflict'};
     }
     if (request.final) {
-      // Indexed bounded checks, no COUNT over all history. A global soft
-      // watermark may be exceeded briefly by concurrent distinct accounts;
-      // the worker budget remains hard. Per-account cap is serialized.
-      const capacity=(await client.query<{available:boolean}>(`SELECT
-        NOT EXISTS (SELECT 1 FROM public.wombo_verification_job WHERE player_id=$1 AND state IN('pending','running')
-          ORDER BY completion_id OFFSET $2 LIMIT 1)
-        AND NOT EXISTS (SELECT 1 FROM public.wombo_verification_job WHERE state IN('pending','running')
-          ORDER BY enqueued_at,completion_id OFFSET $3 LIMIT 1) AS available`,
-        [playerId,limits.pendingPerPlayer-1,limits.pendingGlobal-1])).rows[0];
-      if (capacity?.available!==true) {await client.query('ROLLBACK');return {kind:'backpressure'};}
+      // Duplicate canonical proof seals without a new job, even under
+      // backpressure. The same account lock protects this decision.
+      const capacity=(await client.query<{available:boolean}>(`SELECT CASE WHEN EXISTS(
+        SELECT 1 FROM public.wombo_proof_upload WHERE player_id=$1 AND head_digest=$2
+          AND sealed AND duplicate_of IS NULL) THEN true
+        ELSE public.pzd_wombo_admit_capacity($1,'pending',$3,$4) END AS available`,
+        [playerId,digest,limits.pendingPerPlayer,limits.pendingGlobal])).rows[0];
+      if(capacity?.available!==true){await client.query('ROLLBACK');return {kind:'backpressure'};}
+
     }
     await client.query(`INSERT INTO public.wombo_proof_chunk
       (completion_id,sequence,start_turn,previous_digest,digest,moves,is_final,claimed_score,claimed_bonus)

@@ -1,3 +1,4 @@
+import { rankedClaimAdmission } from '../verification/ranked-queue-admission.mts';
 import { StagingVerificationApiAuthority } from '../verification/staging-verification-api.mts';
 /**
  * PZD-40 atomic daily claim + Stage E series bootstrap.
@@ -69,6 +70,7 @@ export type AtomicClaimResult =
         | 'MANIFEST_UNAVAILABLE'
         | 'UNAUTHENTICATED'
         | 'CLIENT_UPGRADE_REQUIRED'
+        | 'VERIFICATION_QUEUE_BUSY'
         | 'BOOTSTRAP_FAILED';
     };
 
@@ -216,6 +218,15 @@ export class AtomicDailyClaimBootstrap {
         return { ok: false, reason: 'CLAIM_WINDOW_CLOSED' };
       }
 
+      // Admission is deliberately soft: already claimed games are never
+      // rejected because their eventual H1 must always be durably accepted.
+      // No population-wide lock or queue scan on a new claim.
+      if(this.#stagingVerification){
+        this.#stagingVerification.assertFor(this.#pool);
+        if(!await rankedClaimAdmission(client,args.session.playerId,args.originalUtcDate)){
+          await client.query('ROLLBACK');return {ok:false,reason:'VERIFICATION_QUEUE_BUSY'};
+        }
+      }
       const stagingActivation = rankedCelestialActivation();
       const celestialWeekRequired = stagingActivation.enabled &&
         args.originalUtcDate >= stagingActivation.fromUtcDate;

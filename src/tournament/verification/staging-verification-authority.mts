@@ -38,6 +38,11 @@ export class StagingVerificationWorkerAuthority {
         AND has_column_privilege(current_user,'public.player_personal_best','score','UPDATE')
         AND has_table_privilege(current_user,'public.player_badge_award','INSERT')
         AND NOT has_table_privilege(current_user,'public.tournament_f2c_settlement','INSERT,UPDATE,DELETE')
+        AND has_table_privilege(current_user,'public.ranked_queue_capacity_shard','SELECT')
+        AND NOT has_table_privilege(current_user,'public.ranked_queue_capacity_shard','INSERT,UPDATE,DELETE,TRUNCATE')
+        AND has_function_privilege(current_user,'public.pzd_ranked_queue_has_capacity(integer,integer)','EXECUTE')
+        AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.tournament_verification_job'::regclass
+          AND tgname='trg_ranked_job_count' AND tgenabled IN('O','A') AND NOT tgisinternal)
         AS ready
     `);
     if(check.rows[0]?.ready!==true)throw new Error('VERIFICATION_WORKER_SCHEMA_OR_ROLE_NOT_READY');

@@ -35,7 +35,7 @@ export async function startStagingVerificationWorker(signal:AbortSignal):Promise
     });
     // Immutable per-publication key identity, not the currently active key.
     const resultAuthority=new CertifiedResultAuthorityCandidate(provenanceKey,keys,activeKeyId,true);
-    let nextBadgeAt=0,nextQueueMetricAt=0;
+    let nextBadgeAt=0,nextQueueMetricAt=0,nextCleanupAt=0;
     const port=createCommittedWorkerPortCandidate(pool,publisher,(event,cpuMs,elapsedMs)=>{
       log(event,{cpuMs:Math.round(cpuMs),elapsedMs:Math.round(elapsedMs)});
     });
@@ -45,7 +45,12 @@ export async function startStagingVerificationWorker(signal:AbortSignal):Promise
       AND has_column_privilege(current_user,'public.wombo_verification_job','state','UPDATE')
       AND NOT has_any_column_privilege(current_user,'public.wombo_verification_job','INSERT')
       AND has_table_privilege(current_user,'public.player_progression_award','INSERT')
-      AND has_table_privilege(current_user,'public.wombo_completion','INSERT') AS ready`);
+      AND has_table_privilege(current_user,'public.wombo_completion','INSERT')
+      AND has_table_privilege(current_user,'public.wombo_queue_capacity_shard','SELECT')
+      AND NOT has_table_privilege(current_user,'public.wombo_queue_capacity_shard','INSERT,UPDATE,DELETE,TRUNCATE')
+      AND NOT has_table_privilege(current_user,'public.wombo_proof_chunk','DELETE,TRUNCATE')
+      AND has_function_privilege(current_user,'public.pzd_wombo_expire_partial_slice()','EXECUTE')
+      AND NOT has_function_privilege(current_user,'public.pzd_wombo_admit_capacity(text,text,integer,integer)','EXECUTE') AS ready`);
     if(womboSchema.rows[0]?.ready!==true)throw new Error('WOMBO_WORKER_SCHEMA_REQUIRED');
     type Work=Readonly<{kind:'ranked';lease:VerificationLease}>|Readonly<{kind:'wombo';lease:WomboProofLease}>;
     let preferWombo=false;
@@ -66,17 +71,28 @@ export async function startStagingVerificationWorker(signal:AbortSignal):Promise
             if(outcome==='projected')nextBadgeAt=now;
           }catch{log('badge_recovery_unavailable');}
         }
+        if(now>=nextCleanupAt){
+          nextCleanupAt=now+10_000;
+          try{
+            const c=await pool.query<{removed:number}>('SELECT public.pzd_wombo_expire_partial_slice() AS removed');
+            const removed=c.rows[0]?.removed??0;
+            if(removed>0)log('wombo_expired_partial_cleanup',{removed});
+          }catch{log('wombo_partial_cleanup_unavailable');}
+        }
         if(now>=nextQueueMetricAt){
           nextQueueMetricAt=now+60_000;
           try{
-          const q=await pool.query<{sample_count:number;oldest_ms:string}>(
-            `SELECT count(*)::int AS sample_count,
-                coalesce(floor(extract(epoch FROM(clock_timestamp()-min(enqueued_at)))*1000),0)::bigint::text AS oldest_ms
-             FROM (SELECT enqueued_at FROM public.tournament_verification_job
-               WHERE state IN ('pending','running') ORDER BY enqueued_at,series_id LIMIT 1001) bounded`);
-          const row=q.rows[0];
-          if(row)log('queue_age',{openSampleCount:row.sample_count,atLeast:row.sample_count===1001,
-            oldestMs:Math.max(0,Number(row.oldest_ms))});
+          const q=await pool.query<{pending_jobs:string;oldest_ms:string}>(`SELECT sum(pending_jobs)::text AS pending_jobs,
+            coalesce((SELECT greatest(0,floor(extract(epoch FROM(clock_timestamp()-enqueued_at)))*1000)::bigint::text
+              FROM public.tournament_verification_job WHERE state IN('pending','running') ORDER BY enqueued_at,series_id LIMIT 1),'0') AS oldest_ms
+            FROM public.ranked_queue_capacity_shard`);
+          const row=q.rows[0];if(row)log('queue_age',{openJobs:Number(row.pending_jobs),oldestMs:Number(row.oldest_ms)});
+          const w=await pool.query<{open_uploads:string;pending_jobs:string;oldest_ms:string}>(`SELECT sum(open_uploads)::text AS open_uploads,
+            sum(pending_jobs)::text AS pending_jobs,
+            coalesce((SELECT greatest(0,floor(extract(epoch FROM(clock_timestamp()-enqueued_at)))*1000)::bigint::text
+              FROM public.wombo_verification_job WHERE state IN('pending','running') ORDER BY enqueued_at,completion_id LIMIT 1),'0') AS oldest_ms
+            FROM public.wombo_queue_capacity_shard`);
+          const wr=w.rows[0];if(wr)log('wombo_queue_age',{openUploads:Number(wr.open_uploads),pendingJobs:Number(wr.pending_jobs),oldestMs:Number(wr.oldest_ms)});
           }catch{log('queue_metric_unavailable');}
         }
         // Alternating preference prevents long Wombo chains from starving

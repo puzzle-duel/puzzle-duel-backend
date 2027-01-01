@@ -170,6 +170,27 @@ export async function assertExactActiveFamily(input: {
   }
 }
 
+/** New isolated staging epoch uses the same internal player id for auth,
+ * Tournament, Wombo and profile. Re-validate the exact live family and
+ * canonical mapping in one statement; never trust a client player id. */
+export async function resolveCanonicalStagingPlayer(input:{
+  pool:pg.Pool;playerId:string;familyId:string;expectedAccountType:'guest'|'verified';now?:Date;
+}):Promise<string>{
+  if(!isFamilyId(input.familyId)||!isFamilyId(input.playerId))throw new Error('UNAUTHENTICATED');
+  const result=await input.pool.query<{player_id:string}>(`SELECT f.player_id::text AS player_id
+    FROM public.pzd_guest_families f JOIN public.pzd_guest_accounts a ON a.player_id=f.player_id
+    LEFT JOIN public.tournament_verified_identity m ON m.issuer=$3 AND m.subject=f.player_id::text
+    WHERE f.family_id=$1::uuid AND f.player_id=$2::uuid
+      AND f.revoked_at IS NULL AND a.account_class=$4
+      AND (m.player_id IS NULL OR m.player_id=f.player_id)
+      AND EXISTS(SELECT 1 FROM public.pzd_guest_refresh r
+          WHERE r.family_id=f.family_id AND r.used_at IS NULL AND r.expires_at>$5)`,
+    [input.familyId,input.playerId,GUEST_ISSUER,input.expectedAccountType,input.now??new Date()]);
+  const row=result.rows[0];
+  if(result.rowCount!==1||row?.player_id!==input.playerId.toLowerCase())throw new Error('UNAUTHENTICATED');
+  return row.player_id;
+}
+
 export function linkChallengeBinding(playerId: string, familyId: string): string {
   return `link:${playerId}:${familyId}`;
 }
@@ -242,3 +263,4 @@ export async function lockGuestFamily(
   const keys = familyAdvisoryKeys(familyId);
   await client.query('SELECT pg_advisory_xact_lock($1, $2)', [keys[0], keys[1]]);
 }
+

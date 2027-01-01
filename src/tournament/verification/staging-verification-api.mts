@@ -56,6 +56,23 @@ export class StagingVerificationApiAuthority {
         AND has_table_privilege(current_user,'public.league_tier_group_cursor','SELECT')
         AND NOT has_any_column_privilege(current_user,'public.league_group_seat','UPDATE,INSERT')
         AND NOT has_any_column_privilege(current_user,'public.league_tier_group_cursor','UPDATE,INSERT')
+        AND has_table_privilege(current_user,'public.ranked_queue_capacity_shard','SELECT')
+        AND NOT has_table_privilege(current_user,'public.ranked_queue_capacity_shard','INSERT,UPDATE,DELETE,TRUNCATE')
+        AND has_function_privilege(current_user,'public.pzd_ranked_queue_has_capacity(integer,integer)','EXECUTE')
+        AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.tournament_verification_job'::regclass
+          AND tgname='trg_ranked_job_count' AND tgenabled IN('O','A') AND NOT tgisinternal)
+        AND to_regclass('public.player_badge_showcase') IS NOT NULL
+        AND EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.player_public_profile')
+          AND attname='provider_photo_url' AND NOT attisdropped)
+        AND has_table_privilege(current_user,'public.player_public_profile','SELECT')
+        AND has_table_privilege(current_user,'public.player_block','SELECT')
+        AND has_table_privilege(current_user,'public.player_progression','SELECT')
+        AND EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.pzd_guest_accounts')
+          AND attname='account_class' AND NOT attisdropped)
+        AND has_table_privilege(current_user,'public.pzd_guest_accounts','SELECT')
+        AND has_table_privilege(current_user,'public.pzd_guest_families','SELECT')
+        AND has_table_privilege(current_user,'public.pzd_guest_refresh','SELECT')
+        AND has_table_privilege(current_user,'public.tournament_verified_identity','SELECT')
         AS ready
     `);
     if (result.rows[0]?.ready !== true) throw new Error('VERIFICATION_API_SCHEMA_OR_ROLE_NOT_READY');
@@ -68,6 +85,11 @@ export class StagingVerificationApiAuthority {
       WHERE verification_protocol <> 'deferred_v1' LIMIT 1
     `);
     if (incompatible.rows.length !== 0) throw new Error('VERIFICATION_CLEAN_STAGING_REQUIRED');
+    // Old staging identity split could assign Wombo XP to the auth subject
+    // while Tournament used a second UUID. Do not silently merge histories.
+    const split=await pool.query(`SELECT 1 FROM public.tournament_verified_identity
+       WHERE issuer='https://staging.puzzle-duel.app' AND player_id::text<>subject LIMIT 1`);
+    if(split.rows.length!==0)throw new Error('VERIFICATION_CLEAN_STAGING_REQUIRED');
     indexedLeaguePools.add(pool);
     return new StagingVerificationApiAuthority(capability, pool);
   }

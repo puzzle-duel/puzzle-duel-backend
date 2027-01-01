@@ -10,6 +10,7 @@ import { isAbsolute, join } from 'node:path';
 import { insertPublicIdentity, stablePublicId, systemNickname } from './public-id.mts';
 import { providerPhotoColumnPresent } from '../../staging/provider-photo.mts';
 import type pg from 'pg';
+import { hasVerifiedLeagueHotPath } from '../verification/staging-verification-api.mts';
 import { BADGE_IDS, GUEST_ELIGIBLE_BADGES, resolvePrestige, type BadgeId } from '../badges/badge-catalogue.mts';
 import { DEFAULT_BADGE_THRESHOLDS } from '../badges/badge-catalogue.mts';
 import {
@@ -1139,11 +1140,14 @@ export async function clearAvatar(pool: pg.Pool, playerId: string, env: NodeJS.P
   throw new PublicProfileError(410, 'AVATAR_RETIRED');
 }
 
+/** League reads use one fresh viewer-specific SQL snapshot for profile,
+ * reciprocal blocks and progression. Never cache visibility or consent. */
 export async function enrichLeaderboardRows(
   pool: pg.Pool,
   viewerId: string,
   rows: readonly PlainRow[],
   includeIdentity: boolean,
+  leagueSnapshot = false,
 ): Promise<LeaderboardIdentityRow[]> {
   const plain = rows.map((row) => ({
     score: row.score,
@@ -1153,96 +1157,90 @@ export async function enrichLeaderboardRows(
     self: row.self,
   }));
   if (!includeIdentity || !publicProfileEnabled() || rows.length === 0) return plain;
-  try {
-    if (!(await schemaReady(pool))) return plain;
-  } catch {
-    return plain;
-  }
   const ids = rows.map((row) => row.playerId);
+  type IdentityDbRow={
+    player_id:string;public_id:string|null;nickname:string|null;avatar_kind:string|null;avatar_key:string|null;
+    avatar_revision:number|null;terms_version:string|null;moderation_status:string|null;
+    provider_photo_url:string|null;blocked?:boolean;xp?:string|number|null;
+  };
   try {
-    const photoCol = await providerPhotoColumnPresent(pool);
-    const profiles = await pool.query<{
-      player_id: string;
-      public_id: string;
-      nickname: string;
-      avatar_kind: string;
-      avatar_key: string;
-      avatar_revision: number;
-      terms_version: string | null;
-      moderation_status: string;
-      provider_photo_url: string | null;
-    }>(
-      `SELECT player_id, public_id::text, nickname, avatar_kind, avatar_key,
-              avatar_revision, terms_version, moderation_status,
-              ${photoCol ? 'provider_photo_url' : 'NULL::text AS provider_photo_url'}
-       FROM player_public_profile
-       WHERE player_id = ANY($1::text[])`,
-      [ids],
-    );
-    const blocks = await pool.query<{ other_id: string }>(
-      `SELECT blocked_player_id AS other_id
-       FROM player_block
-       WHERE blocker_player_id = $1 AND blocked_player_id = ANY($2::text[])
-       UNION
-       SELECT blocker_player_id AS other_id
-       FROM player_block
-       WHERE blocked_player_id = $1 AND blocker_player_id = ANY($2::text[])`,
-      [viewerId, ids],
-    );
+    let profiles:IdentityDbRow[];
+    let blocked:Set<string>;
+    let progressionRows:Map<string,{xp:number}>|null=null;
+    if(leagueSnapshot){
+      // The already verified staging pool has the required columns/tables.
+      // Compatibility/test pools re-check actual capabilities in ONE probe.
+      let photoCol=true,progression=playerProgressionEnabled();
+      if(!hasVerifiedLeagueHotPath(pool)){
+        const ready=await pool.query<{ready:boolean;photo:boolean;progression:boolean}>(`SELECT
+          to_regclass('public.player_public_profile') IS NOT NULL
+          AND to_regclass('public.player_badge_showcase') IS NOT NULL AS ready,
+          EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.player_public_profile')
+            AND attname='provider_photo_url' AND NOT attisdropped) AS photo,
+          to_regclass('public.player_progression') IS NOT NULL AS progression`);
+        if(ready.rows[0]?.ready!==true)return plain;
+        photoCol=ready.rows[0].photo===true;
+        progression=progression&&ready.rows[0].progression===true;
+      }
+      const result=await pool.query<IdentityDbRow>(`SELECT i.player_id,p.public_id::text,p.nickname,p.avatar_kind,p.avatar_key,
+          p.avatar_revision,p.terms_version,p.moderation_status,
+          ${photoCol?'p.provider_photo_url':'NULL::text AS provider_photo_url'},
+          EXISTS(SELECT 1 FROM public.player_block b WHERE b.blocker_player_id=$2 AND b.blocked_player_id=i.player_id)
+          OR EXISTS(SELECT 1 FROM public.player_block b WHERE b.blocker_player_id=i.player_id AND b.blocked_player_id=$2) AS blocked,
+          ${progression?'x.xp':'NULL::bigint AS xp'}
+        FROM (SELECT DISTINCT unnest($1::text[]) AS player_id) i
+        LEFT JOIN public.player_public_profile p USING(player_id)
+        ${progression?'LEFT JOIN public.player_progression x USING(player_id)':''}`,[ids,viewerId]);
+      profiles=result.rows;
+      blocked=new Set(profiles.filter(row=>row.blocked===true).map(row=>row.player_id));
+      if(progression)progressionRows=new Map(profiles.map(row=>[row.player_id,{xp:Number(row.xp??0)}]));
+    }else{
+      // Historical global ranking route keeps its existing behavior.
+      if (!(await schemaReady(pool))) return plain;
+      const photoCol=await providerPhotoColumnPresent(pool);
+      profiles=(await pool.query<IdentityDbRow>(`SELECT player_id, public_id::text, nickname, avatar_kind, avatar_key,
+          avatar_revision, terms_version, moderation_status,
+          ${photoCol ? 'provider_photo_url' : 'NULL::text AS provider_photo_url'}
+        FROM player_public_profile WHERE player_id = ANY($1::text[])`,[ids])).rows;
+      const blocks=await pool.query<{other_id:string}>(`SELECT blocked_player_id AS other_id FROM player_block
+        WHERE blocker_player_id = $1 AND blocked_player_id = ANY($2::text[])
+        UNION SELECT blocker_player_id AS other_id FROM player_block
+        WHERE blocked_player_id = $1 AND blocker_player_id = ANY($2::text[])`,[viewerId,ids]);
+      blocked=new Set(blocks.rows.map(row=>row.other_id));
+    }
     const identities = new Map<string, {
-      publicId: string;
-      nickname: string;
-      avatarKey: string | null;
-      avatarRevision: number;
-      customAvatar: boolean;
-      providerPhotoUrl: string | null;
-      hidden: boolean;
-      consented: boolean;
+      publicId: string;nickname: string;avatarKey: string | null;avatarRevision: number;
+      customAvatar: boolean;providerPhotoUrl: string | null;hidden: boolean;consented: boolean;
     }>();
-    for (const row of profiles.rows) {
-      const consented = visibilityConsentAccepted(
-        row.terms_version,
-        approvedVisibilityTermsVersion(),
-        false,
-      );
+    for (const row of profiles) {
+      // LEFT JOIN absent profile: preserve the existing deterministic fallback.
+      if(row.public_id===null)continue;
+      if(row.nickname===null||row.avatar_kind===null||row.avatar_key===null||row.avatar_revision===null)return plain;
+      const consented = visibilityConsentAccepted(row.terms_version,approvedVisibilityTermsVersion(),false);
       const visible = publicConsentProjection({
-        consented,
-        nickname: row.nickname,
-        publicId: row.public_id,
-        avatarKind: row.avatar_kind,
-        avatarKey: row.avatar_key,
-        providerPhotoUrl: row.provider_photo_url,
-        termsVersion: row.terms_version,
-        showcase: [],
+        consented,nickname:row.nickname,publicId:row.public_id,avatarKind:row.avatar_kind,avatarKey:row.avatar_key,
+        providerPhotoUrl:row.provider_photo_url,termsVersion:row.terms_version,showcase:[],
       });
-      identities.set(row.player_id, {
-        publicId: row.public_id,
-        nickname: visible.nickname,
-        avatarKey: visible.avatarKey,
-        avatarRevision: row.avatar_revision,
-        customAvatar: false,
-        providerPhotoUrl: visible.providerPhotoUrl,
-        hidden: row.moderation_status !== 'clear',
-        consented,
+      identities.set(row.player_id,{
+        publicId:row.public_id,nickname:visible.nickname,avatarKey:visible.avatarKey,avatarRevision:row.avatar_revision,
+        customAvatar:false,providerPhotoUrl:visible.providerPhotoUrl,hidden:row.moderation_status!=='clear',consented,
       });
     }
-    const blocked = new Set(blocks.rows.map((row) => row.other_id));
-    const enriched = applyPublicIdentity(rows, identities, blocked);
-    if (!playerProgressionEnabled() || !(await progressionSchemaPresent(pool))) return enriched;
-    const progressionRows = await readPlayerProgressionBatch(pool, ids);
-    return enriched.map((row, index) => {
-      const source = rows[index]!;
-      if (blocked.has(source.playerId)) return row;
-      const identity = identities.get(source.playerId);
-      if (!identity?.consented || (identity.hidden && !source.self)) return row;
-      // Successful no-row → Level 1 / neutral; never invent XP without consent gates.
-      const prog = progressionRows.get(source.playerId);
-      const pub = publicProgressionProjection(prog?.xp ?? 0);
-      return { ...row, level: pub.level, frameTier: pub.frameTier };
+    const enriched=applyPublicIdentity(rows,identities,blocked);
+    if(!leagueSnapshot&&playerProgressionEnabled()&&await progressionSchemaPresent(pool)){
+      progressionRows=await readPlayerProgressionBatch(pool,ids);
+    }
+    if(!progressionRows)return enriched;
+    return enriched.map((row,index)=>{
+      const source=rows[index]!;
+      if(blocked.has(source.playerId))return row;
+      const identity=identities.get(source.playerId);
+      if(!identity?.consented||(identity.hidden&&!source.self))return row;
+      const prog=progressionRows!.get(source.playerId);
+      const pub=publicProgressionProjection(prog?.xp??0);
+      return {...row,level:pub.level,frameTier:pub.frameTier};
     });
-  } catch {
-    return plain;
-  }
+  }catch{return plain;}
 }
 
 export async function purgePlayerPublicData(
@@ -1606,3 +1604,4 @@ export const PUBLIC_PROFILE_SQL = {
   recordsLimit: 'LIMIT 3',
   leaderboardBatch: 'player_id = ANY',
 } as const;
+

@@ -19,6 +19,7 @@ test('runtime API capability refuses production, schema drift, legacy rows and a
     queries++;
     if(sql.includes('AS ready'))return {rows:[{ready}]};
     if(sql.includes("verification_protocol <> 'deferred_v1'"))return {rows:legacy?[{}]:[]};
+    if(sql.includes('player_id::text<>subject'))return {rows:[]};
     throw new Error('unexpected mock query');
   }} as unknown as pg.Pool;
   try{

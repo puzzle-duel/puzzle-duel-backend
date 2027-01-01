@@ -88,7 +88,7 @@ export async function createStagingTournamentHandler(
     maxTokenAgeSeconds: 900, allowStagingGuestClaims: true,
   });
   const manifests = loadUatManifest();
-  const sessions = new PostgresVerifiedIdentitySessionStore(pool);
+  const sessions = new PostgresVerifiedIdentitySessionStore(pool,{canonicalStagingSubject:true});
   const enableRecovery = stagingSameDeviceRecoveryEnabled();
   if (enableRecovery) await assertStagingRecoverySchemaReady(pool);
   const recovery = enableRecovery ? new PostgresSameDeviceRecovery(pool) : undefined;

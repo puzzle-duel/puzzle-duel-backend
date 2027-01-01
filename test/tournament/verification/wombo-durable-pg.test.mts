@@ -59,9 +59,46 @@ test('real PG18 Wombo: immutable inbox, role separation, restart, final XP atomi
       await ddl.query(sql('0025_wombo_durable_verification.sql'));
       const verified=await ddl.query(sql('0025_wombo_durable_verification.verify.sql'));
       assert.ok(Array.isArray(verified)&&verified.some(x=>x.rows[0]?.['?column?']==='PASS'));
+      await ddl.query(sql('0027_wombo_upload_capacity.sql'));
+      const capacityVerified=await ddl.query(sql('0027_wombo_upload_capacity.verify.sql'));
+      assert.ok(Array.isArray(capacityVerified)&&capacityVerified.some(x=>x.rows[0]?.['?column?']==='PASS'));
     }finally{await ddl.query('RESET ROLE').catch(()=>undefined);ddl.release();}
     api=new pg.Pool({connectionString:url.toString(),max:3,options:'-c role='+roles.pzd_app_runtime});
     worker=new pg.Pool({connectionString:url.toString(),max:2,options:'-c role='+roles.pzd_verification_worker});
+    const capacity=async()=>{
+      const r=await worker!.query<{open:string;pending:string}>(`SELECT sum(open_uploads)::text AS open,
+        sum(pending_jobs)::text AS pending FROM public.wombo_queue_capacity_shard`);
+      return {open:Number(r.rows[0]!.open),pending:Number(r.rows[0]!.pending)};
+    };
+    const expire=async()=>Number((await worker!.query<{removed:number}>(
+      'SELECT public.pzd_wombo_expire_partial_slice() AS removed')).rows[0]!.removed);
+    await assert.rejects(api.query('SELECT public.pzd_wombo_expire_partial_slice()'),{code:'42501'});
+    await assert.rejects(worker.query('DELETE FROM public.wombo_proof_chunk'),{code:'42501'});
+    await assert.rejects(worker.query('UPDATE public.wombo_queue_capacity_shard SET open_uploads=0'),{code:'42501'});
+    // Synthetic incomplete proof only; zero terminal gameplay/reward changes.
+    const partialOwner='partial-wombo-fixture',partialId='wombo-partial-expiry',parts:WomboChunkRequest[]=[];
+    let previous=womboRootDigest(v.seed);
+    for(let i=0;i<130;i++){
+      const part:WomboChunkRequest={kind:'wombo_chunk_v1',completionId:partialId,seed:v.seed,
+        sequence:i,startTurn:i*16,previousDigest:previous,moves:v.moves.slice(0,16),final:false};
+      parts.push(part);previous=womboChunkDigest(part)!;
+      assert.equal((await acceptWomboProofChunk(api,partialOwner,part,limits)).kind,'accepted');
+    }
+    assert.deepEqual(await capacity(),{open:1,pending:0});
+    assert.equal(await expire(),0);
+    assert.equal((await acceptWomboProofChunk(api,'partial-other',{...parts[0]!,completionId:'another-partial'},{
+      pendingPerPlayer:1,pendingGlobal:1})).kind,'backpressure');
+    await pool.query("UPDATE public.wombo_proof_upload SET last_chunk_at=clock_timestamp()-interval '25 hours' WHERE completion_id=$1",[partialId]);
+    assert.equal(await expire(),128);
+    assert.deepEqual(await capacity(),{open:0,pending:0});
+    assert.equal(await readWomboProofStatus(api,partialOwner,partialId),null);
+    assert.equal((await acceptWomboProofChunk(api,partialOwner,parts[0]!,limits)).kind,'backpressure');
+    assert.equal((await acceptWomboProofChunk(api,partialOwner,parts[129]!,limits)).kind,'conflict');
+    assert.equal(await expire(),2);
+    assert.equal((await acceptWomboProofChunk(api,partialOwner,parts[0]!,limits)).kind,'accepted');
+    await pool.query("UPDATE public.wombo_proof_upload SET last_chunk_at=clock_timestamp()-interval '25 hours' WHERE completion_id=$1",[partialId]);
+    assert.equal(await expire(),1);
+    assert.deepEqual(await capacity(),{open:0,pending:0});
     const chunks=proof('wombo-proof-natural');
     const first=chunks[0]!,last=chunks.at(-1)!;
     assert.equal((await acceptWomboProofChunk(api,player,first,limits)).kind,'accepted');
@@ -73,6 +110,15 @@ test('real PG18 Wombo: immutable inbox, role separation, restart, final XP atomi
     assert.equal(await claimWomboProof(worker),null);
     for(const c of chunks.slice(1))assert.equal((await acceptWomboProofChunk(api,player,c,limits)).kind,'accepted');
     assert.equal((await readWomboProofStatus(api,player,last.completionId))?.state,'pending');
+    assert.deepEqual(await capacity(),{open:0,pending:1});
+    const waiting=proof('wombo-capacity-waiting',zero.seed,zero.score,zero);
+    for(const c of waiting.slice(0,-1)) assert.equal((await acceptWomboProofChunk(api,'waiting-player',c,limits)).kind,'accepted');
+    assert.equal((await acceptWomboProofChunk(api,'waiting-player',waiting.at(-1)!,{pendingPerPlayer:1,pendingGlobal:1})).kind,'backpressure');
+    assert.deepEqual(await capacity(),{open:waiting.length>1?1:0,pending:1});
+    if(waiting.length>1){
+      await pool.query("UPDATE public.wombo_proof_upload SET last_chunk_at=clock_timestamp()-interval '25 hours' WHERE completion_id=$1",[waiting[0]!.completionId]);
+      assert.equal(await expire(),waiting.length-1);
+    }
     assert.equal((await acceptWomboProofChunk(api,player,last,limits)).kind,'duplicate');
     assert.equal((await acceptWomboProofChunk(api,player,{...last,final:true,claimedScore:v.score+1,claimedBonusMoves:v.bonus},limits)).kind,'conflict');
     await assert.rejects(api.query("UPDATE public.wombo_verification_job SET state='verified'"),{code:'42501'});
@@ -91,6 +137,8 @@ test('real PG18 Wombo: immutable inbox, role separation, restart, final XP atomi
     }
     const done=await readWomboProofStatus(api,player,last.completionId);
     assert.equal(done?.state,'verified');
+    assert.deepEqual(await capacity(),{open:0,pending:0});
+    assert.equal(await expire(),0);
     const receipt=done?.receipt as {score:number;bonusMoves:number;xpDelta:number;confirmedProfile:{totalXP:number;revision:number}};
     assert.equal(receipt.score,v.score);assert.equal(receipt.bonusMoves,v.bonus);
     assert.equal(receipt.xpDelta,2);assert.equal(receipt.confirmedProfile.totalXP,2);

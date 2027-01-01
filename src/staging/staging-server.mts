@@ -14,6 +14,7 @@ import { PostgresProviderIdentityAuth } from './provider-identity-service.mts';
 import { ProviderJwks } from './provider-jwks.mts';
 import {
   assertExactActiveFamily,
+  resolveCanonicalStagingPlayer,
   detectAccountClassColumn,
   detectIdentityImmutabilityReady,
   detectProviderSchemaReady,
@@ -21,6 +22,7 @@ import {
 import { PinnedRs256JwtVerifier } from '../tournament/auth/pinned-jwt-verifier.mts';
 import { PostgresVerifiedIdentitySessionStore } from '../tournament/auth/postgres-verified-sessions.mts';
 import { createStagingTournamentHandler } from './staging-tournament.mts';
+import { isAccountScopedReadPath } from '../tournament/auth/tournament-http.mts';
 import { assertWomboProofApiSchema,createWomboProofHandler } from '../wombo/wombo-proof-http.mts';
 import { writerDenialDiagnostic } from '../tournament/auth/tournament-http.mts';
 import { pathToFileURL } from 'node:url';
@@ -177,17 +179,18 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
       // Guest-only auth verification does not expose a legacy XP fallback.
       if (env.PZD_STAGING_TOURNAMENT_ENABLED === 'true') {
         await assertWomboProofApiSchema(pool);
-        const replayWombo = createWomboProofHandler(pool,{pendingPerPlayer:4,pendingGlobal:1000});
-        womboHandler = async (req, res) => {
-        let identity;
-        try { identity = verifier.verifyAuthorizationHeader(req.headers.authorization); }
-        catch { res.writeHead(401); res.end(JSON.stringify({ error: 'UNAUTHENTICATED' })); return; }
-        const accountType = identity.accountType;
-        if (accountType !== 'verified' ||
-            !(await authorizeExactFamily(identity.subject, identity.familyId, accountType))) {
-          res.writeHead(401); res.end(JSON.stringify({ error: 'UNAUTHENTICATED' })); return;
-        }
-        await replayWombo(req, res, identity.subject);
+        const replayWombo = createWomboProofHandler(pool,{pendingPerPlayer:4,pendingGlobal:256,openGlobal:1024});
+        womboHandler = async (req,res)=>{
+          let playerId:string;
+          try{
+            const identity=verifier.verifyAuthorizationHeader(req.headers.authorization);
+            if(identity.accountType!=='verified'||!identity.familyId)throw new Error('UNAUTHENTICATED');
+            playerId=await resolveCanonicalStagingPlayer({pool,playerId:identity.subject,
+              familyId:identity.familyId,expectedAccountType:'verified'});
+          }catch{
+            res.writeHead(401);res.end(JSON.stringify({error:'UNAUTHENTICATED'}));return;
+          }
+          await replayWombo(req,res,playerId);
         };
       }
       const authorizeExactFamily = async (
@@ -228,7 +231,7 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
             authorizeExactFamily(playerId, familyId, 'guest'),
         });
       }
-      const sessions = new PostgresVerifiedIdentitySessionStore(pool);
+      const sessions = new PostgresVerifiedIdentitySessionStore(pool,{canonicalStagingSubject:env.PZD_STAGING_TOURNAMENT_ENABLED==='true'});
       for (const table of ['tournament_verified_identity', 'tournament_auth_session']) {
         const result = await pool.query<{ exists: string | null }>('SELECT to_regclass($1) AS exists', [table]);
         if (!result.rows[0]?.exists) throw new Error('Tournament session schema is not ready');
@@ -243,6 +246,11 @@ export async function startStagingServer(env: NodeJS.ProcessEnv = process.env) {
           { diagnosticSink: appendStagingDiagnostic },
         );
         tournamentHandler = async (req, res) => {
+          // The guarded inner handler verifies JWT + exact family + mapping
+          // for these paths. Avoid a duplicate JWT and DB auth before it.
+          if(isAccountScopedReadPath(new URL(req.url??'/','http://127.0.0.1').pathname)){
+            await rankedHandler(req,res);return;
+          }
           let identity;
           try { identity = verifier.verifyAuthorizationHeader(req.headers.authorization); }
           catch { res.writeHead(401); res.end(JSON.stringify({ error: 'UNAUTHENTICATED' })); return; }

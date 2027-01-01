@@ -23,6 +23,9 @@ export async function assertWomboProofApiSchema(pool:pg.Pool):Promise<void>{
     AND NOT has_any_column_privilege(current_user,'public.wombo_proof_chunk','UPDATE')
     AND has_table_privilege(current_user,'public.wombo_verification_job','SELECT')
     AND NOT has_any_column_privilege(current_user,'public.wombo_verification_job','INSERT,UPDATE')
+    AND has_function_privilege(current_user,'public.pzd_wombo_admit_capacity(text,text,integer,integer)','EXECUTE')
+    AND NOT has_function_privilege(current_user,'public.pzd_wombo_expire_partial_slice()','EXECUTE')
+    AND NOT has_table_privilege(current_user,'public.wombo_queue_capacity_shard','INSERT,UPDATE,DELETE,TRUNCATE')
     AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.wombo_proof_chunk'::regclass
       AND tgname='trg_pzd_wombo_accept_chunk' AND tgenabled IN('O','A') AND NOT tgisinternal) AS ready`);
   if(r.rows[0]?.ready!==true)throw new Error('WOMBO_API_SCHEMA_REQUIRED');

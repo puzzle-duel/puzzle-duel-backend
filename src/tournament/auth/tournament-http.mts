@@ -62,6 +62,7 @@ import {
 } from './ranked-feature-gate.mts';
 import {
   assertExactActiveFamily,
+  resolveCanonicalStagingPlayer,
   detectAccountClassColumn,
   GUEST_ISSUER,
 } from '../../staging/staging-access-token.mts';
@@ -826,6 +827,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
                 : result.reason === 'CLIENT_UPGRADE_REQUIRED'
                   ? 426
                   : 503;
+          if(result.reason==='VERIFICATION_QUEUE_BUSY')res.setHeader('retry-after','30');
           send(res, status, { error: result.reason });
           return;
         }
@@ -1179,6 +1181,12 @@ async function authenticateAccountScoped(
 ): Promise<{ playerId: string } | null> {
   try {
     const isStagingIssuer = identity.issuer === GUEST_ISSUER;
+    if (isStagingIssuer&&deps.stagingVerification) {
+      deps.stagingVerification.authority.assertFor(deps.pool);
+      if(!identity.familyId||!identity.accountType)return null;
+      return {playerId:await resolveCanonicalStagingPlayer({pool:deps.pool,playerId:identity.subject,
+        familyId:identity.familyId,expectedAccountType:identity.accountType})};
+    }
     if (isStagingIssuer) {
       if (!identity.familyId || !identity.accountType) {
         return null;
@@ -1444,6 +1452,7 @@ async function sendLeagueStandings(
         self: row.self === true,
       })),
       true,
+      true, // one fresh viewer-specific identity/visibility/progression snapshot
     );
     payload.rows = enriched.map((row, index) => ({
       ...row,
@@ -1505,6 +1514,7 @@ async function sendLeagueSummit(
         self: row.self === true,
       })),
       true,
+      true, // one fresh viewer-specific identity/visibility/progression snapshot
     );
     payload.rows = enriched.map((row, index) => {
       const source = rows[index]!;

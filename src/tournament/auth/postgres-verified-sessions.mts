@@ -6,6 +6,7 @@
  */
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import type pg from 'pg';
+import { GUEST_ISSUER,isFamilyId } from '../../staging/staging-access-token.mts';
 import type { VerifiedJwtIdentity } from './pinned-jwt-verifier.mts';
 
 export const VERIFIED_IDENTITY_DDL = [
@@ -45,8 +46,10 @@ function isTrustedJwtObject(value: VerifiedJwtIdentity): boolean {
 export class PostgresVerifiedIdentitySessionStore {
   readonly #pool: pg.Pool;
   readonly #maximumSessionTtlMs: number;
-  constructor(pool: pg.Pool, options: { maximumSessionTtlMs?: number } = {}) {
+  readonly #canonicalStagingSubject:boolean;
+  constructor(pool: pg.Pool, options: { maximumSessionTtlMs?: number; canonicalStagingSubject?:boolean } = {}) {
     this.#pool = pool;
+    this.#canonicalStagingSubject=options.canonicalStagingSubject===true;
     // Test-only configuration may SHORTEN sessions. Never lengthen production TTL.
     const ttl = options.maximumSessionTtlMs ?? 1_800_000;
     this.#maximumSessionTtlMs = Number.isSafeInteger(ttl) && ttl >= 5_000 && ttl <= 1_800_000
@@ -63,7 +66,10 @@ export class PostgresVerifiedIdentitySessionStore {
       const nowMs = Number(time.rows[0].ms);
       const expiresAtMs = Math.min(identity.expiresAt * 1000, nowMs + this.#maximumSessionTtlMs);
       if (expiresAtMs <= nowMs) { await client.query('ROLLBACK'); throw new Error('UNAUTHENTICATED'); }
-      const candidate = randomUUID();
+      const canonical=this.#canonicalStagingSubject&&identity.issuer===GUEST_ISSUER;
+      if(canonical&&(!isFamilyId(identity.subject)||!identity.familyId||!identity.accountType))
+        throw new Error('UNAUTHENTICATED');
+      const candidate = canonical?identity.subject.toLowerCase():randomUUID();
       const inserted = await client.query(
         'INSERT INTO tournament_verified_identity (player_id, issuer, subject) VALUES ($1, $2, $3) ON CONFLICT (issuer,subject) DO NOTHING RETURNING player_id',
         [candidate, identity.issuer, identity.subject],
@@ -76,6 +82,7 @@ export class PostgresVerifiedIdentitySessionStore {
         if (!found.rowCount) throw new Error('IDENTITY_CONFLICT');
         playerId = String(found.rows[0].player_id);
       }
+      if(canonical&&playerId!==candidate)throw new Error('VERIFICATION_CLEAN_STAGING_REQUIRED');
       const sessionId = randomUUID();
       const deviceId = randomUUID();
       const sessionSecret = randomBytes(32).toString('base64url');
@@ -156,3 +163,4 @@ export class PostgresVerifiedIdentitySessionStore {
     return (res.rowCount ?? 0) > 0;
   }
 }
+
