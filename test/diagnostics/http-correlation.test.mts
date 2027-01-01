@@ -70,6 +70,9 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
   assert.equal(diagnosticRoute('/v1/diagnostics/reports'), 'diagnostic_report');
   assert.equal(diagnosticRoute('/v1/tournament/leaderboards/daily?date=2026-11-22'), 'leaderboard_daily');
   assert.equal(diagnosticRoute('/v1/tournament/calendar'), 'tournament_calendar');
+  assert.equal(diagnosticRoute('/v1/tournament/claims/daily?secret=private'), 'tournament_claim');
+  assert.equal(diagnosticRoute('/v1/tournament/series/private-id/board'), 'tournament_board');
+  assert.equal(diagnosticRoute('/v1/tournament/series/private-id/results?private=1'), 'tournament_results');
   assert.equal(diagnosticRoute('/v1/tournament/league/standings'), 'league_standings');
   assert.equal(diagnosticRoute('/v1/tournament/league/today?date=2026-12-21'), 'league_today');
   assert.equal(diagnosticRoute('/v1/tournament/league/summit?cursor=abc'), 'league_summit');
@@ -78,6 +81,7 @@ test('HTTP route classifier never includes series IDs or query strings', () => {
     join(repoRoot, '.github/workflows/staging-diagnostic-status.yml'),
     'utf8',
   );
+  for (const route of ['tournament_claim','tournament_board','tournament_results']) assert.ok(inspectorAllowlist.includes(route));
   assert.match(
     inspectorAllowlist,
     /\btournament_calendar\b/,
