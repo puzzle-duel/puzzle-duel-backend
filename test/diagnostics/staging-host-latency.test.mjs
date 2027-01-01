@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseCpu,cpuDelta,parseDisk,diskDelta,cgroupDelta,stagingDbUrl,pgSample,summarize,bucketMoves} from '../../tools/staging-host-latency.mjs';
+import {parseCpu,cpuDelta,parseDisk,diskDelta,cgroupDelta,stagingDbUrl,pgSample,summarize,bucketMoves,summarizeFlows} from '../../tools/staging-host-latency.mjs';
 test('CPU distinguishes steal, iowait and workload without double counting guest',()=>{
  const a=parseCpu('cpu 10 0 10 40 10 0 0 10 8 0');
  const b=parseCpu('cpu 20 0 20 90 20 0 0 30 18 0');
@@ -17,6 +17,8 @@ test('disk uses only eligible devices, null on absent or reset, no device names 
 test('cgroup throttling metric reports missing and counter resets honestly',()=>{
  assert.deepEqual(cgroupDelta({nr_throttled:2,throttled_usec:1000},{nr_throttled:5,throttled_usec:8000}),{throttled_periods:3,throttled_ms:7});
  assert.equal(cgroupDelta({},{}),null);
+ assert.deepEqual(cgroupDelta({nr_throttled:2,throttled_usec:1000,usage_usec:100000},{nr_throttled:5,throttled_usec:8000,usage_usec:900000},1000),{throttled_periods:3,throttled_ms:7,usage_pct_one_cpu:80});
+ assert.equal(cgroupDelta({usage_usec:1},{usage_usec:0},1000),null);
 });
 test('database target only loopback exact staging, never arbitrary options or malformed target',()=>{
  const cfg=(x)=>'PZD_STAGING_DATABASE_URL='+x;
@@ -42,4 +44,35 @@ test('capture correlates aggregate command completion buckets without identity o
  const b=bucketMoves([e(1,3143),e(1,56),e(2,3162),e(2,10,'other'),e(-1,500),'broken'],start,start+3000);
  assert.deepEqual(b,[{second:1,completed:2,slow_over_1000_ms:1,max_ms:3143},{second:2,completed:1,slow_over_1000_ms:1,max_ms:3162}]);
  assert.ok(!JSON.stringify(b).includes('private-id'));
+});
+
+test('capture separates claim, board, result, calendar, move, advance and publication; safe background intervals only',()=>{
+ const start=Date.parse('2027-01-01T00:00:00Z');
+ const event=(sec,e)=>JSON.stringify({timestamp:new Date(start+sec*1000).toISOString(),requestId:'private-id',playerId:'private-player',...e});
+ const http=(sec,route,durationMs,performance={})=>event(sec,{code:'http_completed',route,durationMs,performance,status:200,method:route==='tournament_command'?'POST':'GET'});
+ const t={durationMs:120,count:1};
+ const rows=[
+   http(-1,'tournament_calendar',99),
+   http(1,'tournament_claim',700,{claim_plan_verify:t,private_stage:t}),
+   http(2,'tournament_board',200),
+   http(3,'tournament_results',1000,{results_authorization:t}),
+   http(4,'tournament_calendar',8),
+   http(5,'tournament_command',75,{move_authorization:t}),
+   http(6,'tournament_command',900,{advance_admission:t}),
+   http(7,'tournament_command',1200,{publication_proof:t}),
+   event(8,{code:'background_started',operation:'league_lifecycle'}),
+   event(9,{code:'background_completed',operation:'league_lifecycle',durationMs:1500,processCpuMs:1300,outcome:'completed',performance:{settlement_lock_held:t,private_stage:t},settlementOutcomes:[{outcome:'provisional',reason:'AUTHORIZATION_FAILED',playerId:'private-player'},{outcome:'error',reason:'private-stage'}]}),
+   event(10,{code:'background_completed',operation:'private-operation',durationMs:100,processCpuMs:50,outcome:'completed'}),
+   http(100,'tournament_claim',3000)
+ ];
+ const result=summarizeFlows(rows,start,start+11000);
+ assert.equal(result.window_start_covered,true);
+ assert.deepEqual(result.flows.map(x=>x.route),['command_advance','command_move','command_publication','tournament_board','tournament_calendar','tournament_claim','tournament_results']);
+ assert.equal(result.flows.find(x=>x.route==='tournament_claim').p95_ms,700);
+ assert.equal(result.background.length,2);
+ assert.equal(result.background[1].process_cpu_ms,1300);
+ assert.deepEqual(result.background[1].settlement_outcomes,[{outcome:'provisional',reason:'AUTHORIZATION_FAILED'},{outcome:'error'}]);
+ assert.deepEqual(Object.keys(result.background[1].performance),['settlement_lock_held']);
+ assert.doesNotMatch(JSON.stringify(result),/private-id|private-player|private-operation|private_stage|timestamp/);
+ assert.equal(summarizeFlows(rows.slice(1),start,start+11000).window_start_covered,false);
 });
