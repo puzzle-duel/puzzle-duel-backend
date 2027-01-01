@@ -1,0 +1,166 @@
+# PZD-79 — PostgreSQL-backed asynchronous Tournament verification
+
+Status: **owner-selected architecture; foundation candidate, NOT runtime-ready**.
+Target: version/0.0.10 staging only. This draft changes no live routes, rule identity,
+economy, migration registry, role grants, deployment, or feature settings.
+The owner selected client-first + durable PostgreSQL queue + dedicated Node
+worker + one canonical replay + verified evidence certificate (no Redis/RabbitMQ).
+
+## Why and what is already in place
+
+The current publication path in `src/tournament/results/f2b-publication.mts`
+calls `loadProof` on publication and authorization; the canonical ingress/UoW
+also adjudicates moves. This stacks expensive engine operations onto HTTP and
+settlement. The existing PZD-66 certificate implementation
+(`verified-evidence-certificate.mts`, `certificate-key-policy.mts`,
+0016/0017) is a prototype; its test-only activation is not production authority.
+Reuse/harden it; do not issue a new parallel token or trust a client signature.
+Do not mistake the existing committed-board fast path for this architecture.
+
+## Authority and client flow (next integration phase)
+
+1. Reserve the same existing immutable, account-scoped official claim and
+   E1/E2/E3/M1/M2/H1 challenge manifests; server pins rules, generator and
+   supply identity. The client may render local predicted results immediately.
+2. Admit compact commands using existing auth, writer generation, session,
+   idempotency, ordered sequence, trusted durable receipt, size/shape limits,
+   server time window and deadline/weekly barriers. Do not run the engine in
+   this admission path. Do not accept a client score, terminal claim or local
+   timestamp as authoritative. Persist the accepted command and receipt
+   before responding. Repeated same key/bytes gives same outcome; conflicting
+   bytes fail closed. Disconnect, account switch and restart must replay no
+   unacknowledged command twice. Fence stale writers and never expose private
+   evidence through telemetry.
+3. **Private supply constraint:** never send the unrevealed future row plan,
+   seed or secrets wholesale to the app. Preserve the existing commitment
+   and bounded reveal; a reveal requires a durably consumed sequence slot
+   and must be impossible to fork, rewind, retry for different rows or use
+   to peek ahead. Client may animate a prediction before the acknowledgement
+   but must wait for a genuinely unknown next row, if required. If the secure
+   reveal cannot be achieved without local canonical replay, keep that
+   indispensable online gate until designed and proven; no security downgrade.
+   Full offline ranked play is not authorized by this architecture.
+4. Six subgames and Advance are sequential including natural completion and
+   existing recovery. A locally declared terminal board is only provisional;
+   preserve original time rules and one attempt, including valid trustworthy
+   pre-cutoff final receipt eligible when worker is delayed. Do not extend
+   time based on client or verifier timestamps. No speculative alternate
+   attempts or ranking side effects. Protect admission capacity with bounded
+   transcripts, per-account rate/quota and global backlog limits; never
+   silently drop accepted pre-deadline evidence.
+5. Trusted final ingress seals the immutable receipt/transcript identity
+   (server canonical encoding, digest pins final admission + all ordered
+   evidence + owner + manifest/rules/generator). In the same transaction
+   enqueue one series job. This is the proposed boundary of the foundation.
+   A receipt acknowledges durable admission, not validation or publication.
+   Duplicate identical identity is idempotent; changed evidence on retry
+   is a conflict, not a new chance. Never enqueue from a raw client digest.
+6. Separate process claims one job using PG row lock / SKIP LOCKED, lease,
+   bounded retries and fencing. Perform full canonical replay of all six boards
+   once under exact pinned rules, including every move/Advance, all row reveals,
+   legal/terminal state, score and receipt/deadline integrity. Compute summary
+   outside settlement/admission long locks. Final transaction reacquires
+   existing weekly and series fences in canonical order, checks immutable
+   evidence and fresh lease, and atomically publishes F2-B and a trusted
+   existing-format certificate. Reusing the certificate is permissible only
+   after all durable evidence binding, rotation and tamper tests pass.
+   Proof is generated from server replay, not from the client's certificate.
+   A worker lost before commit may have to replay again: exactly-once
+   externally visible effects, not an impossible exactly-once CPU guarantee.
+7. Durable published result and projections are queried without engine replay;
+   certificate integrity/binding and authorization remain mandatory.
+   Missing/corrupt/unsupported certificate must fail closed or enqueue bounded
+   repair work, never run arbitrary full replay on every request. Historical
+   data must be backfilled/reconciled only via a separate authorized plan.
+   Private pending status is read-only, cheap and account-bound; do not flood
+   the service with polling (foreground, bounded backoff with jitter, refresh
+   on foreground or navigation). No socket required. Wire parity and client
+   contracts must be reviewed together, not unilaterally changed.
+
+## Official effects: preserve existing semantics and ledgers
+
+| Effect | While pending | After trusted verification | Dedup / authoritative source |
+| --- | --- | --- | --- |
+| Gameplay, local result animation | Predicted board/score, explicitly provisional | Canonical board scores | Existing ordered immutable admission and six proofs |
+| Personal record (PZD-53) | No confirmed new tournament record | Max individual completed board score per difficulty+rules/generator, not summed series; equality does not replace metadata | Existing F2-B verified_subgame_score and max-only player_personal_best transaction |
+| Level and XP (PZD-63) | No grant and no permanent level advancement | Existing +100 XP per verified completed official series; level/frame math unchanged | Existing global UNIQUE (source_type, source_id), source_id canonical series UUID; immutable award receipt and existing durable outbox |
+| Badges (PZD-56) | No official grant or prestige bump | Existing on-time badge and verified milestone/reconciliation, original date semantics | Existing publication rows and player_badge_award uniqueness by player/badge/evidence |
+| Daily/weekly league | No official score, rank, promotion or count | F2-B atomic all-six totals; existing league projection/outbox and settlement | Existing series publication identity and league projection seals |
+| Home/calendar/manifest | Show local pending verification so the player can navigate away; do not show a confirmed completion or duplicate play entitlement | Read authoritative completed status, refreshed immediately from result/state API after confirmation | Same immutable daily claim/UTC date, account boundary |
+| Practice/Wombo | Existing offline & sync behavior, reward economy and provenance unchanged | Existing authorized flows untouched; no new cross-mode grants | Existing independent ledgers |
+
+Publication, record projection, on-time and the durable projection/outbox
+intents MUST commit atomically. XP and other derived asynchronous awards may
+commit later via existing idempotent outbox/reconciliation; do not falsely
+claim they commit in the same transaction today (XP currently fail-soft after
+commit). Persist a recovery trigger before publication commit. A certificate
+must not make a missing required durable intent look completed. Return confirmed
+score and actual award receipt separately; show pending XP if grant not yet
+committed. Do not compute XP from client score or grant it on GET. Retries,
+concurrent workers, device switches and historical backfill must not grant
+another award. Rejected or quarantined jobs never publish, grant records/XP/badges,
+or leak into lig totals. Quarantine is an operational fault, not an accusation
+of cheating, and needs bounded audited recovery. User-facing pending, confirmed,
+invalid and verification-delayed states should be distinguishable, with no
+permanent spinner.
+
+League settlement may not mark the week FINAL while a durably admitted
+pre-cutoff job is pending/running/quarantined until adjudicated according to
+existing accepted-write barrier/compensation rules. Avoid holding settlement
+locks while engine replay runs. A final result for a prior week requires
+existing trusted cutoff evidence; no retroactive silent mutation of FINAL.
+Home may allow returning and starting another legitimately eligible day
+without waiting for XP/league projection, subject to existing one-active-claim
+policy. Any change to that claim policy is an explicit separate decision.
+
+## Foundation included in this draft
+
+- Unregistered SQL proposal: one job per series, immutable identity inputs
+  in the queue API, certificate FK, pending/running/published/rejected/
+  quarantined states, ready/expired indexes, bounded attempts.
+- Queue operations: trusted-transaction enqueue, idempotent duplicate,
+  conflict rejection, SKIP LOCKED claim, lease renewal and fencing,
+  backoff/retry, expiry recovery and quarantine. Stale completion throws;
+  callers must roll back the entire canonical publication transaction.
+  Final publication must not be implemented as a standalone queue status update.
+- Dedicated worker loop abstraction: one job at a time; cooperative
+  CPU pacing (default target 25% of one core), idle polling and bounded
+  structured telemetry. OS CPU quota/cgroup, long job timeout/heartbeat,
+  actual server replay adapter, error classification and supervised entrypoint
+  are still integration requirements; cooperative pacing is not a hard cap.
+- Unit tests and disposable PG queue contract test with fixture-only
+  referenced tables. This is NOT a full PostgreSQL HTTP gameplay test.
+- No migration registration, grants, runtime wiring, client package or changes
+  to existing score/award/publication paths in this draft.
+
+## Integration/release acceptance (must prove, no bypass)
+
+- Canonical replay parity for all six boards, old/new rules, tamper/fork,
+  stale writer, fabricated local score, illegal terminal/Advance, supply
+  disclosure and cutoff/final-receipt replay; HTTP schema + client parity.
+- PG concurrency and crash before receipt/queue commit; crash before/after
+  proof/publish/award; expired worker lease; duplicate enqueue; altered evidence;
+  partial/rejected/quarantined; key rotation and immutable certificate verification.
+- Verify one official 100 XP award, no duplicate from GET/retry/crash, correct
+  level and profile revision; record max-only/equal, individual difficulty,
+  badges/on-time, league recovery and settlement barrier. Include next-day/home,
+  account switching and rejected/pending/confirmed UI. Existing Practice and
+  Wombo XP/records/badges unaffected.
+- Real Oracle staging baseline and active UAT after approved migration and
+  deployment; keep observability gate, 32-hex correlation and privacy.
+  Capture CPU for HTTP vs worker, replay count, queue depth/age/oldest,
+  verifier p95/p99, retries/quarantine, claim/lease/settlement lock wait, PG
+  utilization, move/advance/result/home/personal-record/profile/league latency.
+  No private plans, full transcripts, tokens, player IDs or exception text in telemetry.
+- Load model in completed series/sec, not only concurrent users. With average
+  verified series CPU cost C milliseconds, one-core worker fraction f has
+  ideal service capacity 1000*f/C series/sec before DB/overheads; queue
+  smooths bursts but cannot remove work or guarantee 100k player capacity.
+  Benchmark measured C, verify overload/backpressure and check resource isolation,
+  scale/extended load, protected CI. Separate hard quota/replay timeout and
+  migration/role design must be reviewed before activation. No Redis/RabbitMQ
+  until measurements warrant it.
+
+The design intentionally changes the server adjudication timing described in
+ADR-T02 TD-09/10 only after review of client/backend contract and security
+invariants. Existing runtime remains unchanged until the remaining gates pass.
