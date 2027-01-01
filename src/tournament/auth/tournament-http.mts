@@ -334,7 +334,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
       // Account-scoped profile/diagnostics: Bearer + exact-family (when present).
       // Does not require an active tournament gameplay session secret.
       if (isAccountScopedReadPath(path)) {
-        const account = await authenticateAccountScoped(deps, identity);
+        const account = await timeAsync('request_account_auth', () => authenticateAccountScoped(deps, identity));
         if (!account) {
           send(res, 401, { error: 'UNAUTHENTICATED' });
           return;
@@ -576,7 +576,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
             return;
           }
-          await sendLeagueStandings(res, deps, account.playerId);
+          await timeAsync('league_read', () => sendLeagueStandings(res, deps, account.playerId));
           return;
         }
         if (path === '/v1/tournament/league/today' && method === 'GET') {
@@ -584,7 +584,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
             return;
           }
-          await sendLeagueToday(res, deps, account.playerId, url);
+          await timeAsync('league_read', () => sendLeagueToday(res, deps, account.playerId, url));
           return;
         }
         if (path === '/v1/tournament/league/summit' && method === 'GET') {
@@ -592,15 +592,15 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
             send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
             return;
           }
-          await sendLeagueSummit(res, deps, account.playerId, url);
+          await timeAsync('league_read', () => sendLeagueSummit(res, deps, account.playerId, url));
           return;
         }
         if (path === WEEKLY_CALENDAR_PATH && method === 'GET') {
           const verified = accountScopedRequiresVerified(identity);
-          const overview = await loadWeeklyTournamentOverview(deps.pool, {
+          const overview = await timeAsync('calendar_overview', () => loadWeeklyTournamentOverview(deps.pool, {
             playerId: account.playerId,
             accountScoped: verified,
-          });
+          }));
           send(res, 200, {
             weekStartUtc: overview.weekStartUtc,
             weekEndUtc: overview.weekEndUtc,
@@ -622,10 +622,10 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         send(res, 401, { error: 'UNAUTHENTICATED' });
         return;
       }
-      const session = await deps.sessions.authenticateVerifiedSession(
+      const session = await timeAsync('request_session_auth', () => deps.sessions.authenticateVerifiedSession(
         identity,
         secret,
-      );
+      ));
       if (!session) {
         send(res, 401, { error: 'UNAUTHENTICATED' });
         return;
@@ -785,12 +785,12 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           return;
         }
         // Reject client authority fields if smuggled somehow.
-        const result = await deps.claims.claimAndBootstrap({
+        const result = await timeAsync('claim_bootstrap', () => deps.claims.claimAndBootstrap({
           session,
           originalUtcDate,
           clientRankedRules: declaredRankedRules(req),
           celestialWireTestAllowed: celestialWireEnabled(deps),
-        });
+        }));
         if (!result.ok) {
           const status =
             result.reason === 'CLAIM_WINDOW_CLOSED'
@@ -995,7 +995,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
           return;
         }
-        await sendLeagueStandings(res, deps, session.playerId);
+        await timeAsync('league_read', () => sendLeagueStandings(res, deps, session.playerId));
         return;
       }
       if (path === '/v1/tournament/league/today' && method === 'GET') {
@@ -1003,7 +1003,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
           return;
         }
-        await sendLeagueToday(res, deps, session.playerId, url);
+        await timeAsync('league_read', () => sendLeagueToday(res, deps, session.playerId, url));
         return;
       }
       if (path === '/v1/tournament/league/summit' && method === 'GET') {
@@ -1011,7 +1011,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           send(res, 403, { error: RANKED_AUTH_REQUIRED_ERROR });
           return;
         }
-        await sendLeagueSummit(res, deps, session.playerId, url);
+        await timeAsync('league_read', () => sendLeagueSummit(res, deps, session.playerId, url));
         return;
       }
       send(res, 404, { error: 'NOT_FOUND' });
@@ -1329,20 +1329,20 @@ async function sendOwnedResults(
     send(res, 404, { error: 'SERIES_NOT_OWNED' });
     return;
   }
-  const games = await deps.pool.query(
+  const games = await timeAsync('results_score_read', () => deps.pool.query(
     `SELECT subgame_ordinal, score
      FROM tournament_verified_subgame_score
      WHERE series_id = $1
      ORDER BY subgame_ordinal`,
     [seriesId],
-  );
+  ));
   let progressionAward: Awaited<ReturnType<typeof progressionAwardWireForOfficialSeries>>;
   try {
-    progressionAward = await progressionAwardWireForOfficialSeries(
+    progressionAward = await timeAsync('results_progression_read', () => progressionAwardWireForOfficialSeries(
       deps.pool,
       playerId,
       seriesId,
-    );
+    ));
   } catch {
     progressionAward = undefined;
   }

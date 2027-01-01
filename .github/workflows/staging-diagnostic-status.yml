@@ -88,7 +88,7 @@ jobs:
           d=root+'/diagnostic-reports'
           base=root+'/http-diagnostics.log'
           allowed_codes=set('UNAUTHENTICATED NOT_FOUND MALFORMED_REQUEST RATE_LIMITED AUTH_UNAVAILABLE TOURNAMENT_UNAVAILABLE STALE_WRITER WRITER_NOT_AUTHORIZED WRITER_STILL_ACTIVE SERIES_NOT_OWNED SERIES_STATE_INCONSISTENT SERIES_STATE_CORRUPT SERIES_TERMINAL RECOVERY_NOT_ELIGIBLE RECOVERY_PROOF_INVALID PLAYER_MISMATCH IDLE_EXPIRED HARD_CUTOFF_EXPIRED SNAPSHOT_CHANGED INVALID_REFRESH REFRESH_REPLAY REFRESH_EXPIRED TOKEN_FORMAT_INVALID TOKEN_NOT_FOUND FAMILY_REVOKED FAMILY_MISSING GUEST_LOGOUT_REVOKED RANKED_AUTH_REQUIRED ACCOUNT_CONFLICT GUEST_PROOF_REQUIRED INVALID_PROVIDER_ASSERTION INVALID_PROVIDER_CHALLENGE PROVIDER_CONFIG_MISSING AUTH_CHALLENGE_ISSUED AUTH_LOGIN_SUCCESS AUTH_LINK_SUCCESS PROVIDER_KEYS_UNAVAILABLE ACCOUNT_SWITCH_CONFIRMATION_REQUIRED INVALID_CONTINUATION AUTH_CONTINUE_SUCCESS AUTH_CONTINUE_CONFIRMED RECOVERY_NOT_LINKED RECOVERY_OPERATION_INCOMPLETE SCHEMA_NOT_READY BADGE_SYNC_FAILED BATCH_TOO_LARGE INVALID_UTC_DATE INVALID_COMPLETED_AT_MS CLIENT_UPGRADE_REQUIRED PRACTICE_RECORD_REJECTED ADVANCE_NOT_ELIGIBLE IDEMPOTENCY_PAYLOAD_CONFLICT NO_NEXT_ORDINAL LEAGUE_DISABLED LEAGUE_SEASON_MISSING PROJECTION_TAMPERED WEEK_NOT_FINAL LOTTERY_COMMITMENT_MISMATCH'.split())
-          allowed_routes=set('tournament_session tournament_manifest tournament_command tournament_series tournament_calendar tournament_device_register tournament_recovery_challenge tournament_writer_recovery tournament_writer_reclaim tournament_other leaderboard_daily leaderboard_weekly league_standings league_today league_summit guest_auth provider_auth diagnostic_report profile_badges profile_badge_sync profile_personal_records public_profile public_profile_avatar public_profile_report public_profile_block profile_other other'.split())
+          allowed_routes=set('tournament_session tournament_manifest tournament_command tournament_series tournament_claim tournament_board tournament_results tournament_calendar tournament_device_register tournament_recovery_challenge tournament_writer_recovery tournament_writer_reclaim tournament_other leaderboard_daily leaderboard_weekly league_standings league_today league_summit guest_auth provider_auth diagnostic_report profile_badges profile_badge_sync profile_personal_records public_profile public_profile_avatar public_profile_report public_profile_block profile_other other'.split())
           allowed_events=set('applicationStarted httpCompleted httpFailed authExpired authRefreshSucceeded authRefreshFailed sessionRestored sessionRestoreFailed writerBindingRejected diagnosticFailure'.split())
           allowed_badge_codes=set('badge_sync_received badge_sync_completed badge_sync_failed practice_completion_persisted practice_master_awarded'.split())
           import re as _re
@@ -182,6 +182,7 @@ jobs:
               return b'\n'.join(chunks).splitlines()
           http=[]
           badge_ops=[]
+          background=[]
           if recent:
               lines=latest_http_bytes()
           else:
@@ -198,6 +199,12 @@ jobs:
               if code in allowed_badge_codes:
                   if not recent and e.get('requestId') not in req_ids: continue
                   badge_ops.append(e)
+                  continue
+              if code=='background_completed':
+                  # Background events have no request or player subject; never
+                  # mix unrelated work into exact request/report inspection.
+                  if recent and e.get('operation') in ('league_lifecycle','official_series_recovery'):
+                      background.append(e)
                   continue
               if code!='http_completed': continue
               if not recent and e.get('requestId') not in req_ids: continue
@@ -234,7 +241,7 @@ jobs:
           print()
           def safe_performance(value):
               if not isinstance(value, dict): return []
-              stages='pool_acquire weekly_lock_wait series_lock_wait engine_replay publication publication_proof post_commit_awards board_projection command results_authorization ranking_claims ranking_epoch ranking_authorization ranking_compute ranking_read ranking_enrichment admission_pool_acquire admission_weekly_lock_wait admission_series_lock_wait admission_lookup admission_clock admission_sequence admission_insert admission_commit advance_authorization advance_admission advance_checkpoint_read advance_transaction fence_admission_row_lock fence_state_row_lock fence_snapshot_materialize fence_outcome_write fence_commit board_projection_receipt board_projection_fallback move_authorization move_admission_gate move_admission_row move_fence_row move_challenge_read move_history_read move_snapshot_read move_plan_load move_ledger_write move_snapshot_write move_fence_write move_presentation move_outcome_write move_commit'.split()
+              stages='pool_acquire weekly_lock_wait series_lock_wait engine_replay publication publication_proof post_commit_awards board_projection command results_authorization ranking_claims ranking_epoch ranking_authorization ranking_compute ranking_read ranking_enrichment admission_pool_acquire admission_weekly_lock_wait admission_series_lock_wait admission_lookup admission_clock admission_sequence admission_insert admission_commit advance_authorization advance_admission advance_checkpoint_read advance_transaction fence_admission_row_lock fence_state_row_lock fence_snapshot_materialize fence_outcome_write fence_commit board_projection_receipt board_projection_fallback move_authorization move_admission_gate move_admission_row move_fence_row move_challenge_read move_history_read move_snapshot_read move_plan_load move_ledger_write move_snapshot_write move_fence_write move_presentation move_outcome_write move_commit request_account_auth request_session_auth calendar_overview claim_bootstrap claim_pool_acquire claim_player_lock claim_manifest_lock claim_manifest_prepare claim_plan_verify claim_writer_bind claim_commit results_score_read results_progression_read league_read league_tick_ready league_tick_open_weeks league_tick_finalize league_tick_projection league_tick_current league_tick_outbox settlement_pool_acquire settlement_lock_held settlement_sessions settlement_pending settlement_authorization settlement_commit settlement_provisional settlement_projection_pending recovery_batch recovery_activation_sweep recovery_award'.split()
               rows=[]
               for stage in stages:
                   item=value.get(stage)
@@ -251,6 +258,35 @@ jobs:
               for stage,duration,count in safe_performance(e.get('performance')):
                   print('| %d | %s | %dms | %d |' % (n,stage,duration,count))
           print()
+          if recent:
+              print('### Background tick performance (process CPU overlaps concurrent work)')
+              print('| # | Operation | Outcome | Wall | Process CPU |')
+              print('| ---: | --- | --- | ---: | ---: |')
+              def safe_ms(v):
+                  return str(v)+'ms' if type(v) is int and 0<=v<=900000 else 'n/a'
+              for n,e in enumerate(background[:1000],1):
+                  print('| %d | %s | %s | %s | %s |' % (n,safe(e.get('operation'),{'league_lifecycle','official_series_recovery'}),safe(e.get('outcome'),{'completed','error'}),safe_ms(e.get('durationMs')),safe_ms(e.get('processCpuMs'))))
+              if not background: print('| — | — | Not retained | — | — |')
+              print()
+              print('| Tick # | Stage | Duration | Count |')
+              print('| ---: | --- | ---: | ---: |')
+              for n,e in enumerate(background[:1000],1):
+                  for stage,duration,count in safe_performance(e.get('performance')):
+                      print('| %d | %s | %dms | %d |' % (n,stage,duration,count))
+              print()
+              print('| Tick # | Settlement outcome | Provisional reason |')
+              print('| ---: | --- | --- |')
+              settlement_reasons=set('CUTOFF_NOT_REACHED PENDING_ADMISSION UNKNOWN_OUTCOME WATERMARK_UNAVAILABLE AUTHORIZATION_FAILED ELIGIBLE_SESSION_OPEN UNCERTAIN_SERIES UNCERTAIN_TIMESTAMP INVALID_PERIOD LOCK_NOT_ACQUIRED WEEKLY_SCORE_OVERFLOW DUPLICATE_DAILY_CREDIT INCOMPLETE_SNAPSHOT PUBLICATION_UNSETTLED ORPHAN_ADMISSION NOT_WRITABLE_PRIMARY'.split())
+              for n,e in enumerate(background[:1000],1):
+                  if e.get('operation')!='league_lifecycle' or not isinstance(e.get('settlementOutcomes'),list): continue
+                  for item in e['settlementOutcomes'][:2]:
+                      if not isinstance(item,dict): continue
+                      outcome=item.get('outcome')
+                      if outcome not in ('final','provisional','projection_pending','error'): continue
+                      reason=item.get('reason')
+                      reason=reason if isinstance(reason,str) and reason in settlement_reasons else 'not_recorded'
+                      print('| %d | %s | %s |' % (n,outcome,reason))
+              print()
           print('### HTTP status counts')
           for code,count in sorted(collections.Counter(e['status'] for e in http).items()):
               print('- HTTP %d: %d' % (code,count))

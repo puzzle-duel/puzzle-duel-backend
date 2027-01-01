@@ -33,6 +33,7 @@ import {
   weekLeagueProjectionComplete,
   writeVerifiedLeagueProjection,
 } from '../../../src/tournament/league/league-store.mts';
+import { advanceLeagueCalendar } from '../../../src/tournament/league/league-lifecycle.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
 import { F2CRankingService } from '../../../src/tournament/results/f2c-rankings.mts';
 
@@ -427,6 +428,12 @@ test('canonical F2-B awarded schema, projection completeness and week-boundary o
   try {
     await assert.rejects(() => rankings.finalizeWeek('2026-12-14'),
       /TEST_LEAGUE_PROJECTION_UNAVAILABLE/);
+    // The lifecycle owns the post-commit continuation exactly once. Even
+    // while projection is unavailable, deferral must return the trusted FINAL
+    // and must not attempt the failing post-commit projection.
+    const deferred = await rankings.finalizeWeek('2026-12-14', { deferLeagueSettlement: true });
+    assert.equal(deferred.outcome, 'final');
+    if (deferred.outcome === 'final') assert.equal(deferred.alreadyFinal, true);
   } finally {
     await pool.query('DROP TRIGGER pzd_test_projection_outage ON league_verified_score_projection');
     await pool.query('DROP FUNCTION pzd_test_reject_league_projection()');
@@ -467,8 +474,18 @@ test('canonical F2-B awarded schema, projection completeness and week-boundary o
     [nextWeek.seriesId],
   );
   assert.equal(keptAfterDrain.rows[0]?.n, 1);
+  let finalCalls = 0;
+  await advanceLeagueCalendar(pool, {
+    async finalizeWeek(weekStart, options) {
+      finalCalls++;
+      assert.equal(weekStart, '2026-12-14');
+      assert.equal(options?.deferLeagueSettlement, true);
+      return rankings.finalizeWeek(weekStart, options);
+    },
+  }, Date.parse('2026-12-21T01:01:00Z'), KEY);
+  assert.equal(finalCalls, 1);
   const settled = await settleLeagueAfterTrustedFinal(pool, '2026-12-14', KEY);
-  assert.equal(settled === 'settled' || settled === 'already_final', true);
+  assert.equal(settled, 'already_final');
   const nextSeason = await pool.query(
     `SELECT season_id FROM league_season WHERE week_start = '2026-12-21'`,
   );

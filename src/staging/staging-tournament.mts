@@ -107,6 +107,7 @@ export async function createStagingTournamentHandler(
     provenanceKey,
     intervalMs: 15_000,
     limit: 25,
+    diagnosticSink: options?.diagnosticSink,
     onBatchDiagnostic: (summary) => {
       // Aggregate typed counts only — never raw series/player identifiers.
       options?.diagnosticSink?.(
@@ -119,7 +120,7 @@ export async function createStagingTournamentHandler(
   });
   const diagnosticFiles = new StagingDiagnosticReportFiles();
   const rankings = new F2CRankingService(pool, { provenanceKey });
-  startAdaptiveLeagueLifecycleLoop(pool, rankings, { provenanceKey });
+  startAdaptiveLeagueLifecycleLoop(pool, rankings, { provenanceKey, diagnosticSink: options?.diagnosticSink });
   return createTournamentHttpHandler({
     diagnosticReportPersist: (reportId, events) => diagnosticFiles.save(reportId, events),
     ...(options?.diagnosticSink ? { diagnosticSink: options.diagnosticSink } : {}),

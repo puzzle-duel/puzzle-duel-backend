@@ -829,13 +829,14 @@ export async function settleLeagueAfterTrustedFinal(
   if (season.rows.length !== 1) return 'skipped';
   await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
   if (String(season.rows[0]!.state) === 'FINAL') {
-    await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
     await awardFinalizedLeagueBadges(pool, {
       seasonId: String(season.rows[0]!.season_id),
     });
     return 'already_final';
   }
-  if (!(await weekLeagueProjectionComplete(pool, weekStart, provenanceKey))) return 'skipped';
+  // The authoritative transactional check in persistLeagueSettlement already
+  // verifies every replay and projection. An identical preflight would replay
+  // the full week twice without adding a correctness guarantee.
   try {
     const result = await persistLeagueSettlement(pool, String(season.rows[0]!.season_id), provenanceKey);
     await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);

@@ -80,6 +80,12 @@ class PerformanceMetadataTest(unittest.TestCase):
             "unknown_token": {"durationMs": 1, "count": 1},
         }), [("pool_acquire", 12, 1)])
         self.assertEqual(safe(None), [])
+        self.assertEqual(safe({
+            'settlement_lock_held': {'durationMs': 45, 'count': 1, 'playerId': 'never'},
+            'claim_plan_verify': {'durationMs': 3, 'count': 1},
+            'recovery_award': {'durationMs': 120001, 'count': 1},
+        }), [('claim_plan_verify', 3, 1), ('settlement_lock_held', 45, 1)])
+        self.assertIn("if recent and e.get('operation') in ('league_lifecycle','official_series_recovery')", source)
 
 
 if __name__ == "__main__":

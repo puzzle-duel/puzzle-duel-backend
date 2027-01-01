@@ -135,6 +135,9 @@ export function diagnosticRoute(url: string | undefined): string {
   if (path === '/v1/tournament/league/today') return 'league_today';
   if (path === '/v1/tournament/league/summit') return 'league_summit';
   if (path === '/v1/tournament/calendar') return 'tournament_calendar';
+  if (path === '/v1/tournament/claims/daily') return 'tournament_claim';
+  if (/^\/v1\/tournament\/series\/[^/]+\/board$/.test(path)) return 'tournament_board';
+  if (/^\/v1\/tournament\/series\/[^/]+\/results$/.test(path)) return 'tournament_results';
   if (path.includes('/manifests/')) return 'tournament_manifest';
   if (path === '/v1/tournament/devices/register') return 'tournament_device_register';
   if (/\/series\/[^/]+\/recovery-challenge$/.test(path)) {
