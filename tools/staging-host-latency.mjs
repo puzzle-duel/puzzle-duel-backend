@@ -51,9 +51,12 @@ export function diskDelta(a,b,elapsedMs) {
 function pairs(s) {
   return Object.fromEntries((s??'').split('\n').map(l=>l.trim().split(/\s+/)).filter(x=>x.length===2).map(([k,v])=>[k,number(v)]));
 }
-export function cgroupDelta(a,b) {
+export function cgroupDelta(a,b,elapsedMs) {
   const n=delta(a?.nr_throttled,b?.nr_throttled), u=delta(a?.throttled_usec,b?.throttled_usec);
-  return n===null||u===null?null:{throttled_periods:n,throttled_ms:round(u/1000)};
+  const usage=delta(a?.usage_usec,b?.usage_usec);
+  const cpu=usage!==null && elapsedMs>0 ? round(usage/(elapsedMs*1000)*100) : null;
+  if((n===null||u===null) && cpu===null)return null;
+  return {throttled_periods:n,throttled_ms:u===null?null:round(u/1000),...(elapsedMs>0?{usage_pct_one_cpu:cpu}:{})};
 }
 function pressure(s) {
   const m=s?.match(/^some\s+avg10=(\d+(?:\.\d+)?)/m);
@@ -121,7 +124,7 @@ export function summarize(rows) {
   const fields={
     host_steal_pct:r=>r.cpu?.steal_pct,host_busy_pct:r=>r.cpu?.busy_pct,
     host_iowait_pct:r=>r.cpu?.iowait_pct,host_disk_await_ms:r=>r.disk?.max_await_ms,
-    staging_throttle_ms:r=>r.cgroup?.throttled_ms,pg_query_ms:r=>r.pg?.query_ms,
+    staging_throttle_ms:r=>r.cgroup?.throttled_ms,staging_service_cpu_pct_one_cpu:r=>r.cgroup?.usage_pct_one_cpu,pg_query_ms:r=>r.pg?.query_ms,
     pg_lock_wait:r=>r.pg?.lock_wait,pg_lwlock_wait:r=>r.pg?.lwlock_wait,
     pg_io_wait:r=>r.pg?.io_wait,pg_wal_wait:r=>r.pg?.wal_wait,pg_visibility_unknown:r=>r.pg?.visibility_unknown};
   for(const [k,f] of Object.entries(fields)){const a=rows.map(f);summary[k]={p50:percentile(a,.5),p95:percentile(a,.95),max:percentile(a,1)};}
@@ -143,12 +146,87 @@ export function bucketMoves(lines, startMs, endMs) {
   }
   return [...buckets.values()].sort((a,b)=>a.second-b.second);
 }
+// Only fixed route/phase labels and bounded numerics leave the staging host.
+// This is a backend elapsed-time measurement, not Flutter view rendering time.
+const FLOW_ROUTES = new Set(['tournament_claim','tournament_board','tournament_results','tournament_calendar',
+  'tournament_session','tournament_manifest','tournament_series','tournament_other',
+  'league_standings','league_today','league_summit','leaderboard_daily','leaderboard_weekly',
+  'profile_badges','profile_personal_records','public_profile','guest_auth','provider_auth','wombo_replay','diagnostic_report']);
+const FLOW_STAGES = ["pool_acquire","weekly_lock_wait","series_lock_wait","engine_replay","publication","publication_proof","post_commit_awards","board_projection","command","results_authorization","ranking_claims","ranking_epoch","ranking_authorization","ranking_compute","ranking_read","ranking_enrichment","admission_pool_acquire","admission_weekly_lock_wait","admission_series_lock_wait","admission_lookup","admission_clock","admission_sequence","admission_insert","admission_commit","advance_authorization","advance_admission","advance_checkpoint_read","advance_transaction","fence_admission_row_lock","fence_state_row_lock","fence_snapshot_materialize","fence_outcome_write","fence_commit","board_projection_receipt","board_projection_fallback","move_authorization","move_admission_gate","move_admission_row","move_fence_row","move_challenge_read","move_history_read","move_snapshot_read","move_plan_load","move_ledger_write","move_snapshot_write","move_fence_write","move_presentation","move_outcome_write","move_commit","request_account_auth","request_session_auth","calendar_overview","claim_bootstrap","claim_pool_acquire","claim_player_lock","claim_manifest_lock","claim_manifest_prepare","claim_plan_verify","claim_writer_bind","claim_commit","results_score_read","results_progression_read","league_read","league_tick_ready","league_tick_open_weeks","league_tick_finalize","league_tick_projection","league_tick_current","league_tick_outbox","settlement_pool_acquire","settlement_lock_held","settlement_sessions","settlement_pending","settlement_authorization","settlement_commit","settlement_provisional","settlement_projection_pending","recovery_batch","recovery_activation_sweep","recovery_award"];
+const BACKGROUND_OPS = new Set(['league_lifecycle','official_series_recovery']);
+const SETTLEMENT_REASONS = new Set(["CUTOFF_NOT_REACHED","PENDING_ADMISSION","UNKNOWN_OUTCOME","WATERMARK_UNAVAILABLE","AUTHORIZATION_FAILED","ELIGIBLE_SESSION_OPEN","UNCERTAIN_SERIES","UNCERTAIN_TIMESTAMP","INVALID_PERIOD","LOCK_NOT_ACQUIRED","WEEKLY_SCORE_OVERFLOW","DUPLICATE_DAILY_CREDIT","INCOMPLETE_SNAPSHOT","PUBLICATION_UNSETTLED","ORPHAN_ADMISSION","NOT_WRITABLE_PRIMARY"]);
+function safeSettlementOutcomes(raw) {
+  if(!Array.isArray(raw))return [];
+  return raw.slice(0,2).filter(x=>x && ['final','provisional','projection_pending','error'].includes(x.outcome))
+    .map(x=>({outcome:x.outcome,...(SETTLEMENT_REASONS.has(x.reason)?{reason:x.reason}:{})}));
+}
+const safeMs = (v,max=120000) => typeof v==='number' && Number.isFinite(v) && v>=0 && v<=max ? round(v) : null;
+function safeStages(value) {
+  const result={};
+  if(!value || typeof value!=='object' || Array.isArray(value)) return result;
+  for(const stage of FLOW_STAGES){
+    const item=value[stage], ms=safeMs(item?.durationMs);
+    if(ms!==null && Number.isInteger(item?.count) && item.count>=1 && item.count<=1000000)
+      result[stage]={durationMs:ms,count:item.count};
+  }
+  return result;
+}
+export function summarizeFlows(lines,startMs,endMs) {
+  const routes=new Map(), background=[];
+  let windowStartCovered=false;
+  for(const line of lines){
+    let e;try{e=JSON.parse(line);}catch{continue;}
+    if(!e || typeof e!=='object')continue;
+    const t=Date.parse(e.timestamp);
+    if(!Number.isFinite(t))continue;
+    if(t<=startMs && ['http_completed','background_started','background_completed'].includes(e.code))windowStartCovered=true;
+    if(t<startMs || t>endMs)continue;
+    const second=Math.floor((t-startMs)/1000);
+    if(BACKGROUND_OPS.has(e.operation) && (e.code==='background_started' || e.code==='background_completed')){
+      if(e.code==='background_started')background.push({second,operation:e.operation,phase:'start'});
+      else {
+        const ms=safeMs(e.durationMs,900000),cpu=safeMs(e.processCpuMs,900000);
+        if(ms!==null && cpu!==null && ['completed','error'].includes(e.outcome))
+          background.push({second,operation:e.operation,phase:'end',outcome:e.outcome,duration_ms:ms,
+            process_cpu_ms:cpu,performance:safeStages(e.performance),
+            ...(e.operation==='league_lifecycle'?{settlement_outcomes:safeSettlementOutcomes(e.settlementOutcomes)}:{})});
+      }
+      continue;
+    }
+    if(e.code!=='http_completed')continue;
+    const ms=safeMs(e.durationMs);
+    if(ms===null || !Number.isInteger(e.status) || e.status<100 || e.status>599)continue;
+    const timings=safeStages(e.performance);
+    let route=FLOW_ROUTES.has(e.route)?e.route:null;
+    if(e.route==='tournament_command' && e.method==='POST'){
+      route=timings.publication_proof || timings.publication ? 'command_publication'
+        : timings.advance_admission || timings.advance_transaction || timings.advance_authorization ? 'command_advance'
+        : timings.move_authorization || timings.move_admission_row || timings.move_fence_row ? 'command_move' : 'command_other';
+    }
+    if(!route)continue;
+    const r=routes.get(route)??{durations:[],status: {},stages: new Map()};
+    r.durations.push(ms);
+    const status=Math.floor(e.status/100)+'xx';r.status[status]=(r.status[status]??0)+1;
+    for(const [stage,x] of Object.entries(timings)){
+      const times=r.stages.get(stage)??[];times.push(x.durationMs);r.stages.set(stage,times);
+    }
+    routes.set(route,r);
+  }
+  const stats=a=>({count:a.length,p50_ms:percentile(a,.5),p95_ms:percentile(a,.95),max_ms:percentile(a,1)});
+  return {window_start_covered:windowStartCovered,
+    flows:[...routes].sort(([a],[b])=>a.localeCompare(b)).map(([route,r])=>({
+      route,...stats(r.durations),http_status_counts:r.status,
+      stages:Object.fromEntries([...r.stages].map(([stage,a])=>[stage,stats(a)]))})),
+    background:background.sort((a,b)=>a.second-b.second)};
+}
 function logTail(path) {
   let fd;
   try {
     fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);
     const st=fstatSync(fd); if(!st.isFile())return null;
-    const size=Math.min(st.size,1024*1024), buf=Buffer.alloc(size), start=st.size-size;
+    // The staging writer rotates at 5 MiB. Read at most two complete log files
+    // *on the host*, after sampling; only allowlisted aggregates leave it.
+    const size=Math.min(st.size,5*1024*1024), buf=Buffer.alloc(size), start=st.size-size;
     const n=readSync(fd,buf,0,size,start);
     const lines=buf.subarray(0,n).toString('utf8').split('\n');
     if(start>0)lines.shift();
@@ -187,7 +265,7 @@ async function main() {
       }
       const row={elapsed_ms:Math.round(now.time-start),interval_ms:Math.round(elapsed),
         cpu:cpuDelta(prev.cpu,now.cpu),disk:diskDelta(prev.disk,now.disk,elapsed),
-        cgroup:cgroupDelta(prev.cg,now.cg),mem_available_mib:now.mem,
+        cgroup:cgroupDelta(prev.cg,now.cg,elapsed),mem_available_mib:now.mem,
         psi_avg10_pct:{cpu:now.cpuPsi,io:now.ioPsi,memory:now.memPsi},pg:ps,pg_error:pgError};
       rows.push(row);console.log('SAMPLE '+JSON.stringify(row));prev=now;
       target=start+(Math.floor((performance.now()-start)/step)+1)*step;
@@ -197,9 +275,14 @@ async function main() {
   const base='/home/pzd-staging/pzd-staging/http-diagnostics.log';
   const logs=[logTail(base+'.1'),logTail(base)].filter(Boolean);
   if(logs.length) {
-    const buckets=bucketMoves(logs.flatMap(x=>x.lines),startWall,endWall);
+    const lines=logs.flatMap(x=>x.lines);
+    const buckets=bucketMoves(lines,startWall,endWall);
     for(const b of buckets)console.log('MOVE_BUCKET '+JSON.stringify(b));
     console.log('MOVE_BUCKET_SUMMARY '+JSON.stringify({buckets:buckets.length,completed:buckets.reduce((n,b)=>n+b.completed,0),bounded_tail_truncated:logs.some(x=>x.truncated),note:'aggregate staging commands; completion-second buckets; correlate individual device with report mode'}));
+    const flows=summarizeFlows(lines,startWall,endWall);
+    for(const flow of flows.flows)console.log('FLOW_SUMMARY '+JSON.stringify(flow));
+    for(const event of flows.background)console.log('BACKGROUND_EVENT '+JSON.stringify(event));
+    console.log('FLOW_CAPTURE_COVERAGE '+JSON.stringify({window_start_covered:flows.window_start_covered&&!logs.some(x=>x.truncated),bounded_tail_truncated:logs.some(x=>x.truncated),background_events:flows.background.length,route_groups:flows.flows.length,note:'process CPU is process-wide during each tick; stages nested; absence is not proof of inactivity'}));
   } else console.log('MOVE_BUCKET_UNAVAILABLE');
   const summary=summarize(rows);
   console.log('SUMMARY '+JSON.stringify(summary));
