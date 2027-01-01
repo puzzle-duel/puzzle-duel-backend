@@ -6,6 +6,7 @@
 import type pg from 'pg';
 import { utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { weeklyFinalCutoffMs } from '../results/f2c-rankings.mts';
+import { LeagueSettlementRetrySchedule } from './league-settlement-retry.mts';
 import {
   drainLeagueProjectionOutboxUntilIdle,
   leagueSchemaReady,
@@ -25,7 +26,7 @@ export function dueLeagueSettlementWeeks(
 }
 
 type LeagueRankings = {
-  finalizeWeek(weekStart: string, options?: { lockTimeoutMs?: number }): Promise<{ outcome: string }>;
+  finalizeWeek(weekStart: string, options?: { lockTimeoutMs?: number; deferLeagueSettlement?: boolean }): Promise<{ outcome: string; reason?: string }>;
 };
 
 /** Try the immediately preceding FINAL first; if it cannot settle, the calendar
@@ -35,6 +36,7 @@ export async function advanceLeagueCalendar(
   rankings: LeagueRankings,
   nowMs: number,
   provenanceKey: string,
+  retry = new LeagueSettlementRetrySchedule(),
 ): Promise<void> {
   const mondayMs = utcWeekMondayMs(Math.floor(nowMs / 86400000) * 86400000);
   const currentMonday = new Date(mondayMs).toISOString().slice(0, 10);
@@ -51,23 +53,40 @@ export async function advanceLeagueCalendar(
     open.rows.map((row) => String(row.week_start).slice(0, 10)),
     currentMonday,
   );
+  retry.retain(due);
   const attempt = async (weekStart: string): Promise<void> => {
+    if (!retry.isReady(weekStart)) return;
     try {
-      const result = await rankings.finalizeWeek(weekStart, { lockTimeoutMs: 5_000 });
+      // F2-C still performs strict replay, all barriers and the original FINAL
+      // transaction. Only defer the post-commit league continuation to here.
+      const result = await rankings.finalizeWeek(weekStart, {
+        lockTimeoutMs: 5_000, deferLeagueSettlement: true,
+      });
       if (result.outcome === 'final') {
-        await settleLeagueAfterTrustedFinal(pool, weekStart, provenanceKey);
+        const league = await settleLeagueAfterTrustedFinal(pool, weekStart, provenanceKey);
+        if (league !== 'skipped') {
+          retry.succeeded(weekStart);
+          return;
+        }
       }
+      retry.failed(weekStart);
+      console.warn('LEAGUE_SETTLEMENT_RETRY', weekStart);
     } catch {
-      // Retry independently on the next tick. Never invent a trusted FINAL.
+      // Never invent a trusted FINAL. Back off instead of repeatedly replaying
+      // the same unresolved week under the global settlement lock.
+      retry.failed(weekStart);
       console.warn('LEAGUE_SETTLEMENT_RETRY', weekStart);
     }
   };
+  // Preserve the predecessor's first opportunity to finalize before calendar
+  // rollover; an unresolved old week cannot starve the new/current season.
   if (due.includes(previousMonday)) await attempt(previousMonday);
   await ensureCurrentLeagueSeason(pool, nowMs);
   await drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey);
-  for (const weekStart of due) {
-    if (weekStart !== previousMonday) await attempt(weekStart);
-  }
+  // Bound historical catch-up to one eligible older week per tick. The
+  // oldest eligible week advances first; failed weeks enter bounded backoff.
+  const older = due.find(weekStart => weekStart !== previousMonday && retry.isReady(weekStart));
+  if (older !== undefined) await attempt(older);
 }
 
 export function startAdaptiveLeagueLifecycleLoop(
@@ -77,6 +96,7 @@ export function startAdaptiveLeagueLifecycleLoop(
 ): { stop: () => void } {
   const intervalMs = options?.intervalMs ?? 60_000;
   const provenanceKey = options?.provenanceKey ?? process.env.PZD_F2B_PROVENANCE_KEY ?? '';
+  const retry = new LeagueSettlementRetrySchedule();
   let stopped = false;
   let running = false;
   const tick = async (): Promise<void> => {
@@ -89,7 +109,7 @@ export function startAdaptiveLeagueLifecycleLoop(
       );
       const nowMs = Number(nowRow.rows[0]?.ms);
       if (!Number.isSafeInteger(nowMs)) return;
-      await advanceLeagueCalendar(pool, rankings, nowMs, provenanceKey);
+      await advanceLeagueCalendar(pool, rankings, nowMs, provenanceKey, retry);
     } catch {
       // The next tick retries. Staging time is not accelerated.
       console.warn('LEAGUE_CALENDAR_RETRY');
