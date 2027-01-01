@@ -17,7 +17,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { timeAsync, timeSync } from '../../diagnostics/request-performance.mts';
+import { beginPerformanceStage, timeAsync, timeSync } from '../../diagnostics/request-performance.mts';
 import { CELESTIAL_RANKED_RULES, isCelestialRankedRules, celestialGeneratorFor } from '../../engine/dynamic-fun/celestial-ranked.mts';
 import { LEGACY_RANKED_RULES, DYNAMIC_FUN_RANKED_RULES } from '../ruleset/ranked-ruleset.mts';
 import { parseUtcDateMs, utcWeekMondayMs } from '../claims/hard-cutoff.mts';
@@ -532,8 +532,9 @@ export class F2CRankingService {
       if (err instanceof SettlementClosed) return { outcome: 'provisional', reason: err.reason };
       throw err;
     }
-    const client = await this.#pool.connect();
+    const client = await timeAsync('settlement_pool_acquire', () => this.#pool.connect());
     let committed = false;
+    let endLockTiming = () => {};
     try {
       await client.query('BEGIN');
       const primary = await client.query(
@@ -552,6 +553,7 @@ export class F2CRankingService {
         await client.query(`SELECT set_config('lock_timeout', $1, true)`, [`${options.lockTimeoutMs}ms`]);
       }
       await lockWeeklySettlement(client);
+      endLockTiming = beginPerformanceStage('settlement_lock_held');
       const existing = await client.query(
         `SELECT settlement_id::text AS settlement_id, cutoff_ms, observed_at_ms, watermark_max_admission_seq
          FROM tournament_f2c_settlement WHERE week_start = $1::date`,
@@ -559,7 +561,8 @@ export class F2CRankingService {
       );
       if (existing.rows.length === 1) {
         const row = existing.rows[0]!;
-        await client.query('COMMIT');
+        await timeAsync('settlement_commit', () => client.query('COMMIT'));
+        endLockTiming();
         committed = true;
         if (!options?.deferLeagueSettlement) await settleLeagueAfterTrustedFinal(this.#pool, weekStart, this.#key);
         return {
@@ -580,9 +583,9 @@ export class F2CRankingService {
       for (const seriesId of seriesIds) await lockSeriesForTransaction(client, seriesId);
       const lockedClaims = await this.#loadClaims(client, dates);
       await this.#assertCelestialEpochHomogeneous(client, lockedClaims);
-      await this.#assertSessionsSettled(client, lockedClaims, now);
-      const watermark = await this.#pendingBarrier(client, lockedClaims.map((claim) => claim.seriesId), cutoffMs);
-      const authorized = await this.#authorizeCompleted(client, lockedClaims, true);
+      await timeAsync('settlement_sessions', () => this.#assertSessionsSettled(client, lockedClaims, now));
+      const watermark = await timeAsync('settlement_pending', () => this.#pendingBarrier(client, lockedClaims.map((claim) => claim.seriesId), cutoffMs));
+      const authorized = await timeAsync('settlement_authorization', () => this.#authorizeCompleted(client, lockedClaims, true));
       const settlementId = randomUUID();
       await client.query(
         `INSERT INTO tournament_f2c_settlement (
@@ -610,7 +613,8 @@ export class F2CRankingService {
         throw new SettlementClosed('INCOMPLETE_SNAPSHOT');
       }
       if (options?.inject) await options.inject('before_commit');
-      await client.query('COMMIT');
+      await timeAsync('settlement_commit', () => client.query('COMMIT'));
+      endLockTiming();
       committed = true;
       if (!options?.deferLeagueSettlement) await settleLeagueAfterTrustedFinal(this.#pool, weekStart, this.#key);
       return {
@@ -639,6 +643,7 @@ export class F2CRankingService {
       }
       throw err;
     } finally {
+      endLockTiming();
       client.release();
     }
   }
