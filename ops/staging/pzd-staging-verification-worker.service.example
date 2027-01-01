@@ -1,0 +1,23 @@
+[Unit]
+Description=Puzzle Duel isolated staging verification worker
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/pzd-staging/current
+EnvironmentFile=%h/pzd-staging/verification-worker.env
+ExecStart=/opt/pzd-node26/bin/node --experimental-strip-types src/staging/staging-verification-worker.mts
+Restart=on-failure
+RestartSec=10
+CPUQuota=25%
+CPUQuotaPeriodSec=100ms
+CPUWeight=10
+Nice=10
+MemoryMax=512M
+TasksMax=64
+TimeoutStopSec=150
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

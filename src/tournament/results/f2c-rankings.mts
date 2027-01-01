@@ -1,3 +1,5 @@
+import { StagingVerificationApiAuthority } from '../verification/staging-verification-api.mts';
+import { assertVerificationSettlementBarrier } from '../verification/claim-verification-protocol.mts';
 /**
  * PZD-41 Stage F2-C — daily/weekly competition ranks and immutable weekly FINAL.
  *
@@ -475,16 +477,25 @@ export class F2CRankingService {
   readonly #key: string;
   readonly #certifiedCandidate: boolean;
   readonly #resultAuthorityCandidate:CertifiedResultAuthorityCandidate|null;
+  readonly #runtimeVerification: StagingVerificationApiAuthority | null;
   readonly #rotation: Readonly<{policy:CertificateKeyPolicy;keyId:string}> | null;
 
-  constructor(pool: pg.Pool, options: { readonly provenanceKey: string; readonly testOnlyCertifiedProvisionalCandidate?: boolean; readonly testOnlyRotation?: Readonly<{config:readonly CertificateKeyConfig[];keyId:string}>; readonly testOnlyCertificateAuthorityCandidate?:CertifiedResultAuthorityCandidate }) {
+  constructor(pool: pg.Pool, options: { readonly provenanceKey: string; readonly testOnlyCertifiedProvisionalCandidate?: boolean; readonly testOnlyRotation?: Readonly<{config:readonly CertificateKeyConfig[];keyId:string}>; readonly testOnlyCertificateAuthorityCandidate?:CertifiedResultAuthorityCandidate; readonly stagingVerification?: Readonly<{authority:StagingVerificationApiAuthority;certificates:CertifiedResultAuthorityCandidate}> }) {
     if (typeof options.provenanceKey !== 'string' || options.provenanceKey.length < 32) {
       throw new Error('F2B_PROVENANCE_KEY_UNCONFIGURED');
     }
     this.#pool = pool;
     this.#key = options.provenanceKey;
     this.#certifiedCandidate = options.testOnlyCertifiedProvisionalCandidate === true;
-    this.#resultAuthorityCandidate=options.testOnlyCertificateAuthorityCandidate??null;
+    this.#runtimeVerification = options.stagingVerification?.authority ?? null;
+    if (options.stagingVerification) {
+      if (options.testOnlyCertificateAuthorityCandidate || this.#certifiedCandidate || options.testOnlyRotation ||
+          !(this.#runtimeVerification instanceof StagingVerificationApiAuthority) ||
+          !options.stagingVerification.certificates.usesPublishedQueue)
+        throw new Error('VERIFICATION_API_AUTHORITY_REQUIRED');
+      this.#runtimeVerification.assertFor(pool);
+    }
+    this.#resultAuthorityCandidate=options.stagingVerification?.certificates??options.testOnlyCertificateAuthorityCandidate??null;
     if(this.#resultAuthorityCandidate &&
       (!(this.#resultAuthorityCandidate instanceof CertifiedResultAuthorityCandidate)||this.#certifiedCandidate||options.testOnlyRotation))
       throw new Error('CERTIFICATE_TEST_ONLY_REQUIRED');
@@ -588,7 +599,10 @@ export class F2CRankingService {
       for (const seriesId of seriesIds) await lockSeriesForTransaction(client, seriesId);
       const lockedClaims = await this.#loadClaims(client, dates);
       await this.#assertCelestialEpochHomogeneous(client, lockedClaims);
-      if(this.#resultAuthorityCandidate){
+      if (this.#runtimeVerification) {
+        try { await assertVerificationSettlementBarrier(client, lockedClaims.map(c=>c.seriesId)); }
+        catch { throw new SettlementClosed('PUBLICATION_UNSETTLED'); }
+      } else if(this.#resultAuthorityCandidate){
         const blocking=await client.query(
           `SELECT 1 FROM public.tournament_verification_job q
              JOIN public.tournament_daily_claim c ON c.series_id=q.series_id
@@ -1208,3 +1222,4 @@ function rankWeekly(rows: readonly AuthorizedDaily[], dates: readonly string[], 
     onTimeAwarded: null,
   }));
 }
+

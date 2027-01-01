@@ -393,6 +393,7 @@ export class CertifiedResultAuthorityCandidate {
   readonly #policy:CertificateKeyPolicy;
   readonly #keyId:string;
   readonly #publishedQueue:boolean;
+  get usesPublishedQueue(): boolean { return this.#publishedQueue; }
   /** Existing fixed-key path remains for historical test fixtures. Runtime
    * reads the immutable published queue's exact key epoch, in one snapshot. */
   constructor(provenanceKey:string,config:readonly CertificateKeyConfig[],keyId:string,publishedQueue=false){
@@ -427,3 +428,4 @@ export class CertifiedResultAuthorityCandidate {
     return (await this.readBatch(db,[seriesId]))[0]??null;
   }
 }
+

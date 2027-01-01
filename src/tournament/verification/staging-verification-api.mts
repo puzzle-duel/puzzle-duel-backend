@@ -1,0 +1,60 @@
+/** Server-owned runtime capability: no client flag or test seam can enable
+ * deferred staging claims. The migration/deploy operator remains separate. */
+import type pg from 'pg';
+import { assertStagingVerificationProfile } from './staging-verification-config.mts';
+
+const capability = Symbol('pzd79-staging-verification-api');
+
+export class StagingVerificationApiAuthority {
+  readonly #pool: pg.Pool;
+  private constructor(token: symbol, pool: pg.Pool) {
+    if (token !== capability) throw new Error('VERIFICATION_API_AUTHORITY_REQUIRED');
+    this.#pool = pool;
+  }
+
+  static async authorize(pool: pg.Pool): Promise<StagingVerificationApiAuthority> {
+    assertStagingVerificationProfile();
+    const result = await pool.query<{ ready: boolean }>(`
+      SELECT current_database()='pzd_staging' AND NOT pg_is_in_recovery()
+        AND current_setting('server_version_num')::int BETWEEN 180000 AND 189999
+        AND current_user='pzd_app_runtime'
+        AND (inet_server_addr() IS NULL OR inet_server_addr() IN ('127.0.0.1'::inet,'::1'::inet))
+        AND NOT pg_has_role(current_user,'pzd_migration_owner','MEMBER')
+        AND NOT pg_has_role(current_user,'pzd_verification_worker','MEMBER')
+        AND NOT has_schema_privilege(current_user,'public','CREATE')
+        AND EXISTS(SELECT 1 FROM pg_attribute
+          WHERE attrelid='public.tournament_daily_claim'::regclass
+            AND attname='verification_protocol' AND attnotnull AND NOT attisdropped)
+        AND EXISTS(SELECT 1 FROM pg_trigger
+          WHERE tgrelid='public.tournament_daily_claim'::regclass
+            AND tgname='trg_pzd_verification_protocol_immutable'
+            AND tgenabled IN ('O','A') AND NOT tgisinternal)
+        AND EXISTS(SELECT 1 FROM pg_trigger
+          WHERE tgrelid='public.tournament_verification_job'::regclass
+            AND tgname='trg_pzd_verification_job_requires_protocol'
+            AND tgenabled IN ('O','A') AND NOT tgisinternal)
+        AND has_column_privilege(current_user,'public.tournament_daily_claim','verification_protocol','INSERT')
+        AND has_column_privilege(current_user,'public.tournament_verification_job','series_id','INSERT')
+        AND NOT has_any_column_privilege(current_user,'public.tournament_verification_job','UPDATE')
+        AND NOT has_table_privilege(current_user,'public.tournament_verification_job','DELETE,TRUNCATE')
+        AND has_table_privilege(current_user,'public.tournament_rotatable_evidence_certificate','SELECT')
+        AS ready
+    `);
+    if (result.rows[0]?.ready !== true) throw new Error('VERIFICATION_API_SCHEMA_OR_ROLE_NOT_READY');
+    // The owner elected a clean isolated staging epoch rather than mixed
+    // historical ranking. Never guess legacy from a missing queue row or
+    // silently discard prior rewards. A DB operator must separately prepare
+    // the isolated environment before this new-runtime startup can succeed.
+    const incompatible = await pool.query(`
+      SELECT 1 FROM public.tournament_daily_claim
+      WHERE verification_protocol <> 'deferred_v1' LIMIT 1
+    `);
+    if (incompatible.rows.length !== 0) throw new Error('VERIFICATION_CLEAN_STAGING_REQUIRED');
+    return new StagingVerificationApiAuthority(capability, pool);
+  }
+
+  assertFor(pool: pg.Pool): void {
+    assertStagingVerificationProfile();
+    if (pool !== this.#pool) throw new Error('VERIFICATION_API_AUTHORITY_REQUIRED');
+  }
+}

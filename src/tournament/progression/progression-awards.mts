@@ -683,3 +683,4 @@ function isMissingRelation(error: unknown): boolean {
     && 'code' in error
     && (error as { code?: string }).code === '42P01';
 }
+

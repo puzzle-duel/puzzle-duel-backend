@@ -1,3 +1,4 @@
+import { StagingVerificationApiAuthority } from '../verification/staging-verification-api.mts';
 /**
  * PZD-40 atomic daily claim + Stage E series bootstrap.
  *
@@ -141,6 +142,7 @@ export class AtomicDailyClaimBootstrap {
   readonly #enableUtcDailyManifests: boolean;
   readonly #dynamicFun: RankedDynamicFunActivation;
   readonly #celestialTestEnabled: boolean;
+  readonly #stagingVerification: StagingVerificationApiAuthority | null;
 
   constructor(
     pool: pg.Pool,
@@ -150,8 +152,14 @@ export class AtomicDailyClaimBootstrap {
       enableUtcDailyManifests?: boolean;
       rankedDynamicFun?: RankedDynamicFunActivation;
       celestialTestEnabled?: boolean;
+      stagingVerification?: StagingVerificationApiAuthority;
     } = {},
   ) {
+    this.#stagingVerification = options.stagingVerification ?? null;
+    if (this.#stagingVerification) {
+      if (!(this.#stagingVerification instanceof StagingVerificationApiAuthority) || options.celestialTestEnabled) throw new Error('VERIFICATION_API_AUTHORITY_REQUIRED');
+      this.#stagingVerification.assertFor(pool);
+    }
     this.#celestialTestEnabled = options.celestialTestEnabled === true;
     this.#dynamicFun = options.rankedDynamicFun ?? rankedDynamicFunActivation();
     this.#anchorOriginalDevice = options.anchorOriginalDevice === true;
@@ -280,11 +288,17 @@ export class AtomicDailyClaimBootstrap {
         await timeAsync('claim_plan_verify', () => loadCelestialEnginesForProof(client, manifest));
       }
 
+      if (this.#stagingVerification) {
+        this.#stagingVerification.assertFor(this.#pool);
+        if (!isCelestialRankedRules(manifestRules)) throw new Error('VERIFICATION_DEFERRED_RULES_REQUIRED');
+      }
       const seriesId = randomUUID();
       const inserted = await client.query(
         `INSERT INTO tournament_daily_claim
-           (series_id, player_id, original_utc_date, started_at_ms, manifest_digest)
-         VALUES ($1, $2, $3::date, $4, $5)
+           (series_id, player_id, original_utc_date, started_at_ms, manifest_digest
+            ${this.#stagingVerification ? ', verification_protocol' : ''})
+         VALUES ($1, $2, $3::date, $4, $5
+            ${this.#stagingVerification ? ", 'deferred_v1'" : ''})
          ON CONFLICT (player_id, original_utc_date) DO NOTHING
          RETURNING *, to_char(original_utc_date, 'YYYY-MM-DD') AS original_utc_date_text`,
         [
@@ -304,6 +318,7 @@ export class AtomicDailyClaimBootstrap {
           [args.session.playerId, args.originalUtcDate],
         );
         if (!existing.rowCount) throw new Error('CLAIM_CONFLICT_MISSING');
+        if (this.#stagingVerification && existing.rows[0]?.verification_protocol !== 'deferred_v1') throw new Error('VERIFICATION_PROTOCOL_INVALID');
         const claim = mapClaim(existing.rows[0]);
         const writer = await timeAsync('claim_writer_bind', () => this.#writers.bindInitial(client, {
           seriesKey: claim.seriesId,
@@ -456,6 +471,7 @@ export class AtomicDailyClaimBootstrap {
       [seriesId, playerId],
     );
     if (!res.rowCount) return null;
+    if (this.#stagingVerification && res.rows[0]?.verification_protocol !== 'deferred_v1') throw new Error('VERIFICATION_PROTOCOL_INVALID');
     return mapClaim(res.rows[0]);
   }
 }

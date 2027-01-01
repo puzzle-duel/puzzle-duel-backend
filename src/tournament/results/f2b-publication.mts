@@ -61,6 +61,8 @@ import { enqueueOfficialSeriesLiveRecoveryInTx } from '../progression/progressio
 import { enqueueLeagueProjectionInTx } from '../league/league-store.mts';
 import { assertCommittedEvidenceMatches, readCommittedVerificationEvidence } from '../verification/committed-evidence.mts';
 import { markVerificationPublished, renewVerification, type VerificationLease } from '../verification/verification-queue.mts';
+import { readOwnedVerificationProtocol } from '../verification/claim-verification-protocol.mts';
+import { StagingVerificationWorkerAuthority } from '../verification/staging-verification-authority.mts';
 
 export const F2B_PROVENANCE_KEY_MIN_LENGTH = 32;
 
@@ -946,6 +948,8 @@ export class F2BPublicationService {
   readonly #enableUtcDailyManifests: boolean;
   readonly #hooks: F2BHooks;
   readonly testOnlyAtomicCertificateCandidate: boolean;
+  readonly #stagingWorker:StagingVerificationWorkerAuthority|null;
+  get dedicatedVerificationPublisher():boolean { return this.testOnlyAtomicCertificateCandidate || this.#stagingWorker!==null; }
   readonly #rotation: Readonly<{keyId:string;secret:Buffer}> | null;
 
   constructor(
@@ -957,6 +961,7 @@ export class F2BPublicationService {
       readonly hooks?: F2BHooks;
       readonly testOnlyAtomicCertificateCandidate?: boolean;
       readonly testOnlyRotation?: readonly CertificateKeyConfig[];
+      readonly stagingVerification?: Readonly<{authority:StagingVerificationWorkerAuthority;rotation:readonly CertificateKeyConfig[]}>;
     },
   ) {
     if (
@@ -971,10 +976,19 @@ export class F2BPublicationService {
     this.#enableUtcDailyManifests = options.enableUtcDailyManifests === true;
     this.#hooks = options.hooks ?? {};
     this.testOnlyAtomicCertificateCandidate = options.testOnlyAtomicCertificateCandidate === true;
+    this.#stagingWorker=null;
+    if(options.stagingVerification){
+      if(this.testOnlyAtomicCertificateCandidate||options.testOnlyRotation||options.hooks||
+         !(options.stagingVerification.authority instanceof StagingVerificationWorkerAuthority)||
+         !this.#enableUtcDailyManifests)throw new Error('VERIFICATION_RUNTIME_AUTHORITY_REQUIRED');
+      options.stagingVerification.authority.assertFor(pool);
+      this.#stagingWorker=options.stagingVerification.authority;
+    }
     this.#rotation=null;
-    if(options.testOnlyRotation){
-      if(!this.testOnlyAtomicCertificateCandidate)throw new Error('CERTIFICATE_ROTATION_CONFIG_INVALID');
-      const config=options.testOnlyRotation.map(k=>({...k}));
+    const rotation=options.stagingVerification?.rotation??options.testOnlyRotation;
+    if(rotation){
+      if(!this.dedicatedVerificationPublisher)throw new Error('CERTIFICATE_ROTATION_CONFIG_INVALID');
+      const config=rotation.map(k=>({...k}));
       const policy=new CertificateKeyPolicy(config,this.#key);
       this.#rotation=Object.freeze({keyId:policy.activeKeyId,secret:Buffer.from(config.find(k=>k.id===policy.activeKeyId)!.secretHex!,'hex')});
     }
@@ -986,7 +1000,7 @@ export class F2BPublicationService {
   }
 
   async publish(input: F2BPublishInput): Promise<F2BPublishResult> {
-    if (this.testOnlyAtomicCertificateCandidate) throw new Error('CERTIFICATE_UOW_REQUIRED');
+    if (this.dedicatedVerificationPublisher) throw new Error('CERTIFICATE_UOW_REQUIRED');
     const prepared = this.#prepare(input);
     if ('outcome' in prepared) return prepared;
     const client = await this.#pool.connect();
@@ -1082,6 +1096,7 @@ export class F2BPublicationService {
     input: F2BPublishInput,
     registerCertificateFinalizer?: (finalize: () => Promise<void>) => void,
   ): Promise<F2BPublishResult> {
+    if(this.#stagingWorker)throw new Error('VERIFICATION_WORKER_ONLY');
     if (this.testOnlyAtomicCertificateCandidate && !registerCertificateFinalizer) throw new Error('CERTIFICATE_UOW_REQUIRED');
     const prepared = this.#prepare(input);
     if ('outcome' in prepared) return prepared;
@@ -1105,9 +1120,10 @@ export class F2BPublicationService {
    * All failures remain operational retries; this bridge cannot declare cheat.
    */
   async verifyAndPublishCommittedCandidate(lease: VerificationLease): Promise<F2BPublishedBody> {
-    if (!this.testOnlyAtomicCertificateCandidate || !this.#rotation || !this.#enableUtcDailyManifests) {
+    if (!this.dedicatedVerificationPublisher || !this.#rotation || !this.#enableUtcDailyManifests) {
       throw new Error('VERIFICATION_DEFERRED_CANDIDATE_REQUIRED');
     }
+    this.#stagingWorker?.assertFor(this.#pool);
     if (!await renewVerification(this.#pool,lease)) throw new Error('VERIFICATION_LEASE_LOST');
     const readClient=await this.#pool.connect();
     let destroyReader=false;
@@ -1117,6 +1133,8 @@ export class F2BPublicationService {
       await readClient.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const evidence=await readCommittedVerificationEvidence(readClient,lease.seriesId,lease.finalAdmissionId);
       assertCommittedEvidenceMatches(lease,evidence);
+      if (this.#stagingWorker && await readOwnedVerificationProtocol(readClient,lease.seriesId,evidence.playerId) !== 'deferred_v1')
+        throw new Error('VERIFICATION_PROTOCOL_INVALID');
       generation=evidence.writerGeneration;
       proof=await timeAsync('publication_proof',()=>loadProof(readClient,lease.seriesId,this.#manifests,{
         playerId:evidence.playerId,writerGeneration:evidence.writerGeneration,
@@ -1212,10 +1230,15 @@ export class F2BPublicationService {
     await client.query(`SELECT 1 FROM series_fence_state WHERE series_key = $1 FOR UPDATE`, [
       input.seriesId,
     ]);
-    await client.query(
-      `SELECT 1 FROM tournament_series_writer WHERE series_key = $1 FOR UPDATE`,
-      [input.seriesId],
-    );
+    if(this.#stagingWorker){
+      // Worker cannot mutate writer identity. The narrow SQL function takes
+      // the same writer row lock after the weekly/series/fence locks.
+      const locked=await client.query<{locked:boolean}>(
+        'SELECT public.pzd_verification_lock_writer($1::uuid) AS locked',[input.seriesId]);
+      if(locked.rows[0]?.locked!==true)fail('WRITER_UNBOUND');
+    }else{
+      await client.query(`SELECT 1 FROM tournament_series_writer WHERE series_key = $1 FOR UPDATE`,[input.seriesId]);
+    }
     await client.query(`SELECT 1 FROM tournament_daily_claim WHERE series_id = $1 FOR UPDATE`, [
       input.seriesId,
     ]);
@@ -1234,7 +1257,7 @@ export class F2BPublicationService {
     }
 
     let certificateTransactionId: string | null = null;
-    if (this.testOnlyAtomicCertificateCandidate) {
+    if (this.dedicatedVerificationPublisher) {
       const tx = await client.query("SELECT pg_current_xact_id()::text AS xid, current_setting('transaction_isolation') AS isolation");
       if (tx.rows[0]?.isolation !== 'repeatable read' || typeof tx.rows[0]?.xid !== 'string') throw new Error('CERTIFICATE_SNAPSHOT_REQUIRED');
       certificateTransactionId = tx.rows[0].xid;
@@ -1297,7 +1320,7 @@ export class F2BPublicationService {
       // verified_subgame_score insert above is never inside this SAVEPOINT.
       // Recoverable projection failures emit a privacy-safe diagnostic and
       // continue; connection/transaction failures rethrow.
-      await projectTournamentBoardPersonalBestIsolated(client, {
+      const recordProjection=await projectTournamentBoardPersonalBestIsolated(client, {
         playerId: proof.playerId,
         seriesId: proof.seriesId,
         subgameOrdinal: game.ordinal,
@@ -1308,6 +1331,8 @@ export class F2BPublicationService {
           ? { rulesVersion: game.rulesVersion, generatorVersion: game.generatorVersion }
           : { rulesVersion: TOURNAMENT_RULES_VERSION, generatorVersion: TOURNAMENT_GENERATOR_VERSION }),
       });
+      // Deferred publication must not silently omit a verified personal best.
+      if(deferred && recordProjection!=='projected')throw new Error('VERIFICATION_RECORD_PROJECTION_REQUIRED');
       await this.#step(`after_subgame_${game.ordinal}` as F2BFaultPoint, client);
     }
 

@@ -1,3 +1,6 @@
 0019_wombo_completion
 0020_wombo_final_replay_fence
 0021_wombo_extended_replay_fence
+0022_tournament_verification_queue
+0023_tournament_verification_worker_grants
+0024_tournament_verification_protocol

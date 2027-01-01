@@ -4,6 +4,8 @@
  * older OPEN season is retried after that week's own cutoff.
  */
 import type pg from 'pg';
+import { StagingVerificationApiAuthority } from '../verification/staging-verification-api.mts';
+import type { CertifiedResultAuthorityCandidate } from '../results/verified-evidence-certificate.mts';
 import { timeAsync, timeSync, withBackgroundPerformance, recordSettlementOutcome } from '../../diagnostics/request-performance.mts';
 import { utcWeekMondayMs } from '../claims/hard-cutoff.mts';
 import { weeklyFinalCutoffMs } from '../results/f2c-rankings.mts';
@@ -38,6 +40,7 @@ export async function advanceLeagueCalendar(
   nowMs: number,
   provenanceKey: string,
   retry = new LeagueSettlementRetrySchedule(),
+  certificates?: CertifiedResultAuthorityCandidate,
 ): Promise<void> {
   const mondayMs = utcWeekMondayMs(Math.floor(nowMs / 86400000) * 86400000);
   const currentMonday = new Date(mondayMs).toISOString().slice(0, 10);
@@ -64,7 +67,7 @@ export async function advanceLeagueCalendar(
         lockTimeoutMs: 5_000, deferLeagueSettlement: true,
       }));
       if (result.outcome === 'final') {
-        const league = await timeAsync('league_tick_projection', () => settleLeagueAfterTrustedFinal(pool, weekStart, provenanceKey));
+        const league = await timeAsync('league_tick_projection', () => settleLeagueAfterTrustedFinal(pool, weekStart, provenanceKey, certificates));
         if (league !== 'skipped') {
           recordSettlementOutcome('final');
           retry.succeeded(weekStart);
@@ -90,7 +93,7 @@ export async function advanceLeagueCalendar(
   // rollover; an unresolved old week cannot starve the new/current season.
   if (due.includes(previousMonday)) await attempt(previousMonday);
   await timeAsync('league_tick_current', () => ensureCurrentLeagueSeason(pool, nowMs));
-  await timeAsync('league_tick_outbox', () => drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey));
+  await timeAsync('league_tick_outbox', () => drainLeagueProjectionOutboxUntilIdle(pool, provenanceKey, 25, certificates));
   // Bound historical catch-up to one eligible older week per tick. The
   // oldest eligible week advances first; failed weeks enter bounded backoff.
   const older = due.find(weekStart => weekStart !== previousMonday && retry.isReady(weekStart));
@@ -100,8 +103,13 @@ export async function advanceLeagueCalendar(
 export function startAdaptiveLeagueLifecycleLoop(
   pool: pg.Pool,
   rankings: LeagueRankings,
-  options?: { readonly intervalMs?: number; readonly provenanceKey?: string; readonly diagnosticSink?: (line: string) => void },
+  options?: { readonly intervalMs?: number; readonly provenanceKey?: string; readonly diagnosticSink?: (line: string) => void; readonly stagingVerification?: Readonly<{authority:StagingVerificationApiAuthority;certificates:CertifiedResultAuthorityCandidate}> },
 ): { stop: () => void } {
+  if (options?.stagingVerification) {
+    if (!(options.stagingVerification.authority instanceof StagingVerificationApiAuthority) ||
+        !options.stagingVerification.certificates.usesPublishedQueue) throw new Error('VERIFICATION_API_AUTHORITY_REQUIRED');
+    options.stagingVerification.authority.assertFor(pool);
+  }
   const intervalMs = options?.intervalMs ?? 60_000;
   const provenanceKey = options?.provenanceKey ?? process.env.PZD_F2B_PROVENANCE_KEY ?? '';
   const retry = new LeagueSettlementRetrySchedule();
@@ -118,7 +126,7 @@ export function startAdaptiveLeagueLifecycleLoop(
         );
         const nowMs = Number(nowRow.rows[0]?.ms);
         if (!Number.isSafeInteger(nowMs)) return;
-        await advanceLeagueCalendar(pool, rankings, nowMs, provenanceKey, retry);
+        await advanceLeagueCalendar(pool, rankings, nowMs, provenanceKey, retry, options?.stagingVerification?.certificates);
       });
     } catch {
       // The next tick retries. Staging time is not accelerated.
@@ -139,3 +147,4 @@ export function startAdaptiveLeagueLifecycleLoop(
     },
   };
 }
+

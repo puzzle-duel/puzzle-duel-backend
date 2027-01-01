@@ -11,7 +11,7 @@ export function createCommittedWorkerPortCandidate(
   publisher: F2BPublicationService,
   report: VerificationWorkerPort['report'],
 ): VerificationWorkerPort {
-  if(!publisher.testOnlyAtomicCertificateCandidate) throw new Error('VERIFICATION_DEFERRED_CANDIDATE_REQUIRED');
+  if(!publisher.dedicatedVerificationPublisher) throw new Error('VERIFICATION_DEFERRED_CANDIDATE_REQUIRED');
   return {
     claim:()=>claimVerification(pool),
     async verifyAndFinalize(lease){

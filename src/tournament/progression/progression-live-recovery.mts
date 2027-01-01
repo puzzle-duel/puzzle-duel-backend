@@ -1,3 +1,4 @@
+import { StagingVerificationApiAuthority } from '../verification/staging-verification-api.mts';
 /**
  * PZD-63 durable live XP recovery (distinct from historical backfill).
  *
@@ -510,8 +511,14 @@ export function startOfficialSeriesLiveRecoveryLoop(
     readonly onDiagnostic?: (d: LiveRecoveryDiagnostic) => void;
     readonly onBatchDiagnostic?: (d: LiveRecoveryBatchDiagnostic) => void;
     readonly diagnosticSink?: (line: string) => void;
+    readonly stagingVerification?: Readonly<{authority:StagingVerificationApiAuthority;certificates:CertifiedResultAuthorityCandidate}>;
   },
 ): { stop: () => void } {
+  if (options.stagingVerification) {
+    if (!(options.stagingVerification.authority instanceof StagingVerificationApiAuthority) ||
+        !options.stagingVerification.certificates.usesPublishedQueue) throw new Error('VERIFICATION_API_AUTHORITY_REQUIRED');
+    options.stagingVerification.authority.assertFor(pool);
+  }
   const intervalMs = options.intervalMs ?? 15_000;
   let stopped = false;
   let running = false;
@@ -527,6 +534,7 @@ export function startOfficialSeriesLiveRecoveryLoop(
           provenanceKey: options.provenanceKey,
           env: options.env ?? process.env,
           onDiagnostic: options.onDiagnostic,
+          testOnlyCertificateAuthorityCandidate: options.stagingVerification?.certificates,
         })));
       options.onBatch?.(result);
       const summary = summarizeLiveRecoveryBatch(result);
@@ -572,3 +580,4 @@ function isMissingRelation(error: unknown): boolean {
     && 'code' in error
     && (error as { code?: string }).code === '42P01';
 }
+

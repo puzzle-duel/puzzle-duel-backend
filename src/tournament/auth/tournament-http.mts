@@ -25,6 +25,7 @@ import { loadCelestialPublicBoard } from '../adjudication/celestial-public-board
 import { isCelestialRankedRules } from '../ruleset/ranked-ruleset.mts';
 import { stagingCelestialWireEnabled } from '../ruleset/ranked-celestial-flag.mts';
 import { resolveActiveSubgameOrdinal } from '../claims/active-ordinal.mts';
+import { StagingVerificationApiAuthority } from '../verification/staging-verification-api.mts';
 import { readOwnedVerificationStatusCandidate } from '../verification/verification-status.mts';
 import type { PostgresSeriesWriterStore } from './series-writer-binding.mts';
 import { SessionAuthorizationGateway, type WriterDenialCategory } from './session-authorization-gateway.mts';
@@ -250,6 +251,8 @@ export interface TournamentHttpDeps {
   provenanceKey?: string;
   /** Test-only server-constructed certificate read authority; never request-configurable. */
   testOnlyCertificateAuthorityCandidate?: CertifiedResultAuthorityCandidate;
+  /** Server-constructed runtime capability, never request-controlled. */
+  stagingVerification?: Readonly<{ authority: StagingVerificationApiAuthority; certificates: CertifiedResultAuthorityCandidate }>;
   /** Accepted Practice record identities; absent = legacy `gen-001.v1` only. */
   practiceRecordPolicy?: PracticeRecordIdentityPolicy;
   /** Staging-only durable persistence hook for validated diagnostic events. */
@@ -287,6 +290,10 @@ function celestialWireEnabled(deps: TournamentHttpDeps): boolean {
     resolveRankedHttpFeatureGate(deps.rankedHttpGate, { injectedRuntimeEnv: deps.actualRuntimeEnv }).enabled;
 }
 
+function certificateAuthority(deps: TournamentHttpDeps): CertifiedResultAuthorityCandidate | undefined {
+  return deps.stagingVerification?.certificates ?? deps.testOnlyCertificateAuthorityCandidate;
+}
+
 type RateBucket = { count: number; resetAt: number };
 
 export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
@@ -294,6 +301,15 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
      (!(deps.testOnlyCertificateAuthorityCandidate instanceof CertifiedResultAuthorityCandidate) ||
        deps.rankedHttpGate?.runtimeProfile!=='test' || !celestialWireEnabled(deps))) {
     throw new Error('CERTIFICATE_TEST_ONLY_REQUIRED');
+  }
+  if (deps.stagingVerification) {
+    if (deps.testOnlyCertificateAuthorityCandidate ||
+        !(deps.stagingVerification.authority instanceof StagingVerificationApiAuthority) ||
+        !(deps.stagingVerification.certificates instanceof CertifiedResultAuthorityCandidate) ||
+        !deps.stagingVerification.certificates.usesPublishedQueue ||
+        deps.rankedHttpGate?.runtimeProfile !== 'staging' || !celestialWireEnabled(deps))
+      throw new Error('VERIFICATION_API_AUTHORITY_REQUIRED');
+    deps.stagingVerification.authority.assertFor(deps.pool);
   }
   const buckets = new Map<string, RateBucket>();
   const diagnosticReports = new DiagnosticReportStore(Date.now, deps.diagnosticReportPersist);
@@ -609,7 +625,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           const overview = await timeAsync('calendar_overview', () => loadWeeklyTournamentOverview(deps.pool, {
             playerId: account.playerId,
             accountScoped: verified,
-            testOnlyDeferredVerificationCandidate:!!deps.testOnlyCertificateAuthorityCandidate,
+            testOnlyDeferredVerificationCandidate:!!certificateAuthority(deps),
           }));
           send(res, 200, {
             weekStartUtc: overview.weekStartUtc,
@@ -899,7 +915,7 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
           loadOwnedClaim: (playerId, key) =>
             deps.claims.getClaimForPlayer(playerId, key),
           resolveActiveOrdinal: (key, playerId) =>
-            resolveActiveSubgameOrdinal(deps.pool, key, playerId, !!deps.testOnlyCertificateAuthorityCandidate),
+            resolveActiveSubgameOrdinal(deps.pool, key, playerId, !!certificateAuthority(deps)),
         });
         const gameplay = deps.gameplayForSession(gateway);
         const writerHint =
@@ -1067,7 +1083,7 @@ async function loadOwnedBoard(
   }
   let ordinal: number;
   try {
-    ordinal = await resolveActiveSubgameOrdinal(deps.pool, seriesId, playerId, !!deps.testOnlyCertificateAuthorityCandidate);
+    ordinal = await resolveActiveSubgameOrdinal(deps.pool, seriesId, playerId, !!certificateAuthority(deps));
   } catch (error) {
     if (error instanceof OrdinalIntegrityError) {
       return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
@@ -1108,7 +1124,7 @@ async function loadOwnedBoard(
       return { status: 409, body: { error: 'SERIES_STATE_INCONSISTENT' } };
     }
   }
-  const verificationState=deps.testOnlyCertificateAuthorityCandidate && ordinal===6 &&
+  const verificationState=certificateAuthority(deps) && ordinal===6 &&
     fence.status==='AWAIT_ADVANCE' && !fence.resultsPublished
     ? await readOwnedVerificationStatusCandidate(deps.pool,seriesId,playerId):null;
   return { status: 200, body: {
@@ -1332,7 +1348,7 @@ async function sendOwnedResults(
     return;
   }
   const provenanceKey = deps.provenanceKey;
-  if(deps.testOnlyCertificateAuthorityCandidate && claim.status!=='COMPLETED'){
+  if(certificateAuthority(deps) && claim.status!=='COMPLETED'){
     const verificationState=await readOwnedVerificationStatusCandidate(deps.pool,seriesId,playerId);
     if(verificationState){
       // HTTP 202 is durable admission, not a verified result. Delayed and
@@ -1341,10 +1357,11 @@ async function sendOwnedResults(
       return;
     }
   }
-  const certified = deps.testOnlyCertificateAuthorityCandidate
-    ? await timeAsync('results_authorization', () => deps.testOnlyCertificateAuthorityCandidate!.readOne(deps.pool,seriesId))
+  const authority = certificateAuthority(deps);
+  const certified = authority
+    ? await timeAsync('results_authorization', () => authority.readOne(deps.pool,seriesId))
     : null;
-  const eligibility = deps.testOnlyCertificateAuthorityCandidate
+  const eligibility = authority
     ? certified?.result ?? {authorized:false as const,reason:'F2B_PROVENANCE_SEAL_UNVERIFIED' as const}
     : await timeAsync('results_authorization', () => evaluateLeaderboardReadEligibility(deps.pool, seriesId, {
       provenanceKey,
@@ -1700,3 +1717,4 @@ async function handleSession(
 
 /** Backward-compatible alias for earlier internal session path tests. */
 export { createInternalSessionHttpHandler } from './internal-session-http.mts';
+

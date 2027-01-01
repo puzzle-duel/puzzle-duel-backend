@@ -104,3 +104,4 @@ main().catch(error=>{
     ?'XP_CONFIG_REQUIRED':'WORKER_FAILED';
   console.error('PZD79_ISOLATED_WORKER_FAILED '+category);process.exitCode=1;
 });
+
