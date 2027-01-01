@@ -59,6 +59,7 @@ jobs:
           assert len(rows) == 4
           assert {(r['players'],r['board']) for r in rows} == {(n,b) for n in (25,100) for b in ('standings','summit')}
           assert all(r['errors']==0 and r['parity']=='exact' and r['elapsedMs']>=30000 and r['requests']>=r['concurrency'] and r['leagueReads']==r['requests'] and r['groups']>=1 and r['summitRows']==min(20,r['eligiblePlayers']) and r['readCpuMs']>0 for r in rows)
+          assert all(r['configuredViewers']==r['players'] and r['concurrency']<=r['actualViewerCount']<=r['configuredViewers'] and r['pacingWaitMs']>=0 for r in rows)
           assert all(r['latency']['n']==r['requests'] and 0<r['latency']['p50Ms']<=r['latency']['p95Ms']<=r['latency']['p99Ms']<=r['latency']['maxMs'] and r['lockSamples']['samples']>=2 for r in rows)
           assert all(all(isinstance(v,(int,float)) and v>=0 for v in r['pgContainerCpuMs'].values()) for r in rows)
           assert all(r['readReplays']==0 and r['jobs']==r['proofs']>0 and 0<r['workerQuotaCores']<=0.25 and r['workerCpuMs']>0 and r['workerElapsedMs']>0 and r['xpAwards']==r['leagueProjections']==r['loyaltyAwards']==r['players'] for r in rows)
@@ -105,6 +106,7 @@ jobs:
           assert len(rows) == 4
           assert {(r['players'],r['board']) for r in rows} == {(n,b) for n in (500,1000) for b in ('standings','summit')}
           assert all(r['errors']==0 and r['parity']=='exact' and r['elapsedMs']>=30000 and r['requests']>=r['concurrency'] and r['leagueReads']==r['requests'] and r['groups']>=1 and r['summitRows']==min(20,r['eligiblePlayers']) and r['readCpuMs']>0 for r in rows)
+          assert all(r['configuredViewers']==r['players'] and r['concurrency']<=r['actualViewerCount']<=r['configuredViewers'] and r['pacingWaitMs']>=0 for r in rows)
           assert all(r['latency']['n']==r['requests'] and 0<r['latency']['p50Ms']<=r['latency']['p95Ms']<=r['latency']['p99Ms']<=r['latency']['maxMs'] and r['lockSamples']['samples']>=2 for r in rows)
           assert all(all(isinstance(v,(int,float)) and v>=0 for v in r['pgContainerCpuMs'].values()) for r in rows)
           assert all(r['readReplays']==0 and r['jobs']==r['proofs']>0 and 0<r['workerQuotaCores']<=0.25 and r['workerCpuMs']>0 and r['workerElapsedMs']>0 and r['xpAwards']==r['leagueProjections']==r['loyaltyAwards']==r['players'] for r in rows)

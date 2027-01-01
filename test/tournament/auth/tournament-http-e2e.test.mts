@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { LeagueLoadPacer } from '../verification/league-load-pacing.mts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequestPerformance, withRequestPerformance, finishRequestPerformance } from '../../../src/diagnostics/request-performance.mts';
@@ -437,32 +439,6 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         assert.equal(binding.rulesVersion,FINAL_CELESTIAL_RANKED_RULES);
         assert.equal(binding.generatorVersion,FINAL_CELESTIAL_RANKED_GENERATOR);
         const engine=await loadBoundCelestialEngine(env.pool,binding);
-        if(scenario==='deferred'&&ordinal===1){
-          // Real disposable PG: warm both caches then verify fresh ownership
-          // and persisted-byte checks still fail closed. The test transaction
-          // rolls back the deliberately corrupted private row.
-          const client=await env.pool.connect();
-          try{
-            await client.query('BEGIN');
-            const {rows}=await client.query<{manifest_digest:string;manifest_text:string;content_version:string}>(`
-              SELECT m.manifest_digest,m.manifest_text,m.content_version FROM public.tournament_daily_claim c
-                JOIN public.tournament_utc_daily_manifest m ON m.manifest_digest=c.manifest_digest
-                WHERE c.series_id=$1::uuid AND c.player_id=$2`,[first.seriesId,first.playerId]);
-            assert.equal(rows.length,1);
-            const manifest=parseStored(rows[0]!.manifest_text,rows[0]!.manifest_digest.trim(),rows[0]!.content_version);
-            assert.equal((await loadCelestialEnginesForProof(client,manifest)).length,6);
-            assert.equal(await loadBoundCelestialEngine(client,binding),engine);
-            await assert.rejects(loadBoundCelestialEngine(client,{...binding,playerId:'not-the-claim-owner'}),/CELESTIAL_PLAN_BINDING_INVALID/);
-            await client.query("SET LOCAL session_replication_role = 'replica'");
-            const changed=await client.query(`UPDATE public.tournament_celestial_row_plan
-              SET row_payload=set_byte(row_payload,0,255) WHERE manifest_digest=$1 AND subgame_ordinal=1`,[manifest.digest]);
-            assert.equal(changed.rowCount,1);
-            await assert.rejects(loadBoundCelestialEngine(client,binding));
-            await assert.rejects(loadCelestialEnginesForProof(client,manifest));
-          }finally{await client.query('ROLLBACK');client.release();}
-          const restored=await loadBoundCelestialEngine(env.pool,binding);
-          assert.deepEqual(restored.restore(binding.rankedInitialJson,true),engine.restore(binding.rankedInitialJson,true));
-        }
         let state=engine.restore(binding.rankedInitialJson,true);
         let view=await read();
         assert.equal(view.ordinal,ordinal);
@@ -667,6 +643,32 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         const binding=await store.get(first.seriesId,first.playerId,ordinal);
         assert.ok(binding?.rankedInitialJson);
         const engine=await loadBoundCelestialEngine(env.pool,binding);
+        if(scenario==='deferred'&&ordinal===1){
+          // Real disposable PG: warm both caches then verify fresh ownership
+          // and persisted-byte checks still fail closed. The test transaction
+          // rolls back the deliberately corrupted private row.
+          const client=await env.pool.connect();
+          try{
+            await client.query('BEGIN');
+            const {rows}=await client.query<{manifest_digest:string;manifest_text:string;content_version:string}>(`
+              SELECT m.manifest_digest,m.manifest_text,m.content_version FROM public.tournament_daily_claim c
+                JOIN public.tournament_utc_daily_manifest m ON m.manifest_digest=c.manifest_digest
+                WHERE c.series_id=$1::uuid AND c.player_id=$2`,[first.seriesId,first.playerId]);
+            assert.equal(rows.length,1);
+            const manifest=parseStored(rows[0]!.manifest_text,rows[0]!.manifest_digest.trim(),rows[0]!.content_version);
+            assert.equal((await loadCelestialEnginesForProof(client,manifest)).length,6);
+            assert.equal(await loadBoundCelestialEngine(client,binding),engine);
+            await assert.rejects(loadBoundCelestialEngine(client,{...binding,playerId:'not-the-claim-owner'}),/CELESTIAL_PLAN_BINDING_INVALID/);
+            await client.query("SET LOCAL session_replication_role = 'replica'");
+            const changed=await client.query(`UPDATE public.tournament_celestial_row_plan
+              SET row_payload=set_byte(row_payload,0,255) WHERE manifest_digest=$1 AND subgame_ordinal=1`,[manifest.digest]);
+            assert.equal(changed.rowCount,1);
+            await assert.rejects(loadBoundCelestialEngine(client,binding));
+            await assert.rejects(loadCelestialEnginesForProof(client,manifest));
+          }finally{await client.query('ROLLBACK');client.release();}
+          const restored=await loadBoundCelestialEngine(env.pool,binding);
+          assert.deepEqual(restored.restore(binding.rankedInitialJson,true),engine.restore(binding.rankedInitialJson,true));
+        }
         let state=engine.restore(binding.rankedInitialJson,true);
         let boards=await Promise.all(players.map(read));
         assert.equal(boards[0]!.ordinal,ordinal);
@@ -1217,6 +1219,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           env.uow.setSixGamePublisher(null);
           env.uow.setTestOnlyDeferredVerificationCandidate(true);
           const allPlayers=[...players];
+          const leagueLoadPacer=new LeagueLoadPacer(()=>performance.now(),ms=>sleep(ms));
           const total=scores.reduce((sum,score)=>sum+score,0);
           const key='test-only-celestial-http-publication-key';
           const weekStart=formatUtcDate(utcWeekMondayMs(Date.parse(env.today+'T00:00:00Z')));
@@ -1350,20 +1353,26 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             };
             // Verify each real competition group using its own authorized
             // viewer; verify inclusion/exclusion at the Summit boundary.
-            for(const group of groups.values())await fetchBoard('standings',getFresh(group[0]!.player_id));
+            for(const group of groups.values()){
+              await leagueLoadPacer.beforeRequest(group[0]!.player_id);
+              await fetchBoard('standings',getFresh(group[0]!.player_id));
+            }
+            await leagueLoadPacer.beforeRequest(top20[0]!.player_id);
             await fetchBoard('summit',getFresh(top20[0]!.player_id));
+            await leagueLoadPacer.beforeRequest(top20[0]!.player_id);
             const rejectedCursor=await fetch(env.base+'/v1/tournament/league/summit?cursor=old',
               {headers:getFresh(top20[0]!.player_id).headers});
             assert.equal(rejectedCursor.status,400);
             assert.deepEqual(await rejectedCursor.json(),{error:'MALFORMED_REQUEST'});
             await new Promise<void>(resolve=>setImmediate(resolve));
             const outside=membership.rows.find(r=>!top20.some(t=>t.player_id===r.player_id));
-            if(outside)await fetchBoard('summit',getFresh(outside.player_id));
+            if(outside){await leagueLoadPacer.beforeRequest(outside.player_id);await fetchBoard('summit',getFresh(outside.player_id));}
             const concurrency=target===25?5:10;
             // Spread load over real accounts and competition groups, keep
             // all sessions fresh for the 30-second measured interval.
             const coverage=[...groups.values()].map(g=>g[0]!.player_id);
-            const viewerIds=[...new Set([...coverage,...membership.rows.map(r=>r.player_id)])].slice(0,Math.min(target,100));
+            const viewerIds=[...new Set([...coverage,...membership.rows.map(r=>r.player_id)])];
+            assert.equal(viewerIds.length,target);
             assert.ok(viewerIds.length>=concurrency);
             for(const board of ['standings','summit'] as const){
               const viewers=viewerIds.map(getFresh);
@@ -1371,13 +1380,17 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               const pgCpuBeforeRead=await pgContainerCpuUsec();
               const before={...env.leagueReadMetrics[board]};
               const readCpu=process.cpuUsage(),begin=performance.now();
-              let requests=0;
+              let requests=0,pacingWaitMs=0;
+              const seenViewers=new Set<string>();
               const latencySamples:number[]=[];
               await Promise.all(Array.from({length:concurrency},async(_,lane)=>{
                 let i=lane;
                 do{
+                  const viewer=viewers[i]!;
+                  pacingWaitMs+=await leagueLoadPacer.beforeRequest(viewer.playerId);
                   const requestStart=performance.now();
-                  await fetchBoard(board,viewers[i]!);
+                  await fetchBoard(board,viewer);
+                  seenViewers.add(viewer.playerId);
                   assert.ok(latencySamples.length<100_000,'request latency sample bound exceeded');
                   latencySamples.push(performance.now()-requestStart);
                   requests++;i+=concurrency;if(i>=viewers.length)i=lane;
@@ -1398,7 +1411,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
                 summitRows:top20.length,jobs:metrics.jobs,proofs:metrics.proofs,workerQuotaCores:metrics.quotaCores,workerCpuMs:metrics.cpuMs,workerElapsedMs:metrics.elapsedMs,
                 workerFirst25:metrics.first25,workerLast25:metrics.last25,
                 pgSamples:{before:pgBefore,afterIngress:pgAfterIngress,afterWorker:pgAfterWorker,beforeRead:pgBeforeRead,afterRead:await pgLoadSample(env.pool)},
-                queueBefore:queueBefore.rows[0],lockSamples,latency,
+                queueBefore:queueBefore.rows[0],lockSamples,latency,pacingWaitMs,actualViewerCount:seenViewers.size,configuredViewers:viewerIds.length,
                 pgContainerCpuMs:{ingress:cpuDeltaMs(pgCpuBefore,pgCpuAfterIngress),
                   worker:cpuDeltaMs(pgCpuAfterIngress,pgCpuAfterWorker),read:cpuDeltaMs(pgCpuBeforeRead,pgCpuAfterRead)},
                 httpCpuMs:(usage.user+usage.system)/1000,httpElapsedMs,readCpuMs:(readUsage.user+readUsage.system)/1000,elapsedMs,requests,concurrency,

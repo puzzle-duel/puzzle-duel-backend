@@ -4,7 +4,7 @@
  * results and retries never scan other players. */
 export type SummitTierState=Readonly<{tierIndex:number;leagueId:string;division:number;eligibleCount:number}>;
 export type SummitPlayerChange=Readonly<{tierIndex:number;leagueId:string;division:number;beforeCount:number;afterCount:number;changed:boolean}>;
-type Outcome=Readonly<{kind:'repair'|'unchanged'}>|Readonly<{kind:'update';tier:SummitTierState}>;
+type Outcome=Readonly<{kind:'repair'}>|Readonly<{kind:'unchanged'}>|Readonly<{kind:'update';tier:SummitTierState}>;
 export function nextSummitTier(current:SummitTierState|null,change:SummitPlayerChange):Outcome{
   const valid=(n:number)=>Number.isSafeInteger(n)&&n>=0;
   if(!valid(change.tierIndex)||!valid(change.division)||!valid(change.beforeCount)||!valid(change.afterCount)||
