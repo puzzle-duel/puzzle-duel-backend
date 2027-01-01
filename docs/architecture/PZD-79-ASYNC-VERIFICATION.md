@@ -291,3 +291,12 @@ worker CPU/elapsed and HTTP CPU/elapsed are reported separately. Historical
 synchronous regression remains in Stage E. These are real CI workload
 measurements, not staging host capacity or 100,000-user guarantees. CI
 execution and full results must be observed; no PASS from source alone.
+
+Run 53127421787 reached the real isolated worker with the measured cgroup
+quota of 0.25 cores; both load jobs failed before the first separate-worker
+publication. The Docker arguments omitted the parent fixture's required
+PZD_PLAYER_PROGRESSION_ENABLED setting. The deferred publisher deliberately
+rejects publication without the atomic XP intent. The remediation propagates
+that setting and fails fast if it is missing, with bounded test-only failure
+categories. Fresh exact-head CI must confirm the diagnosis; no load PASS or
+throughput is inferred from the failed run.

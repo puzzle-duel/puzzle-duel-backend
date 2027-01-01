@@ -26,6 +26,9 @@ async function main(){
     const database=await pool.query('SELECT current_database() AS name, current_setting(\'server_version_num\')::int AS version');
     assert.equal(database.rows[0].name,url.pathname.slice(1));
     assert.ok(database.rows[0].version>=180000&&database.rows[0].version<190000);
+    // The parent HTTP fixture must explicitly propagate the approved reward
+    // configuration into the independent process. Never silently omit XP.
+    assert.equal(process.env.PZD_PLAYER_PROGRESSION_ENABLED,'true','PZD79_TEST_WORKER_XP_CONFIG_REQUIRED');
     const fixture=JSON.parse(readFileSync(new URL('../../../docs/contracts/gameplay/v3/fixtures/V3-01-legal-placement.json',import.meta.url),'utf8'));
     const subgames=Array.from({length:6},(_,i)=>({ordinal:i+1,challengeId:'chal-'+(i+1),
       generatorVersion:'gen-001.v1-adapter-test',contentVersion:'f1-http',initialState:fixture.initialState}));
@@ -54,9 +57,24 @@ async function main(){
       },
       verifyAndFinalize:async lease=>{
         const perf=createRequestPerformance();
-        await withRequestPerformance(perf,()=>port.verifyAndFinalize(lease));
-        assert.equal(finishRequestPerformance(perf).publication_proof?.count,1);
-        proofs++;
+        try {
+          await withRequestPerformance(perf,()=>port.verifyAndFinalize(lease));
+          if(finishRequestPerformance(perf).publication_proof?.count!==1)throw new Error('VERIFICATION_PROOF_COUNT_MISMATCH');
+          proofs++;
+        } catch(error) {
+          // Test-only allowlist: never print exception messages, identities,
+          // SQL, URLs, transcripts, or secrets.
+          const allowed=new Set(['VERIFICATION_LEASE_LOST','VERIFICATION_DEFERRED_EVIDENCE_INVALID',
+            'VERIFICATION_DEFERRED_PUBLICATION_FAILED','VERIFICATION_PUBLICATION_ALREADY_EXISTS',
+            'VERIFICATION_EVIDENCE_CHANGED','VERIFICATION_XP_INTENT_REQUIRED',
+            'VERIFICATION_AWARD_INTENT_REQUIRED','VERIFICATION_PROOF_COUNT_MISMATCH',
+            'CERTIFICATE_PUBLICATION_TRANSACTION_REQUIRED','CERTIFICATE_PUBLICATION_MISMATCH',
+            'CERTIFICATE_EVIDENCE_MISSING','CERTIFICATE_INSERT_FAILED','CERTIFICATE_SNAPSHOT_REQUIRED',
+            'CERTIFICATE_CELESTIAL_UOW_REQUIRED']);
+          const category=error instanceof Error&&allowed.has(error.message)?error.message:'UNCLASSIFIED';
+          console.log('PZD79_TEST_WORKER_FAILURE '+JSON.stringify({category}));
+          throw error;
+        }
       },
     },{signal:stop.signal,cpuFraction:0.25,pollMs:100});
     const usage=process.cpuUsage(cpu);
@@ -66,4 +84,8 @@ async function main(){
     assert.equal(jobs,proofs);
   }finally{await pool.end();}
 }
-main().catch(()=>{console.error('PZD79_ISOLATED_WORKER_FAILED');process.exitCode=1;});
+main().catch(error=>{
+  const category=error instanceof Error&&error.message==='PZD79_TEST_WORKER_XP_CONFIG_REQUIRED'
+    ?'XP_CONFIG_REQUIRED':'WORKER_FAILED';
+  console.error('PZD79_ISOLATED_WORKER_FAILED '+category);process.exitCode=1;
+});

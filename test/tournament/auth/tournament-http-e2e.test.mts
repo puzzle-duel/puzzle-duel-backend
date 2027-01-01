@@ -536,6 +536,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           '--cap-drop','ALL','--security-opt','no-new-privileges','--read-only',
           '-v',process.cwd()+':/workspace:ro','-w','/workspace',
           '-e','PZD_ASYNC_TEST_DB_URL','-e','PZD_ASYNC_REQUIRE_CPU_QUOTA=1',
+          '-e','PZD_PLAYER_PROGRESSION_ENABLED',
           'node:26-bookworm','node','--experimental-strip-types',
           'test/tournament/verification/isolated-worker-harness.mts',
         ]:['--experimental-strip-types',join(__dirname,'../verification/isolated-worker-harness.mts')],
