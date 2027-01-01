@@ -425,10 +425,13 @@ async function loadProof(
   }
 
   let verifiedPinned: PinnedDailyManifest | null = null;
+  // Only a manifest actually fetched from durable storage may be reused for Celestial proof binding.
+  let celestialManifest: PinnedDailyManifest | null = null;
   if (manifests) {
     verifiedPinned = manifests.get(manifestDigest);
     if (!verifiedPinned && enableUtcDailyManifests) {
       verifiedPinned = await findUtcDailyManifestByDigest(db as pg.PoolClient, manifestDigest);
+      celestialManifest = verifiedPinned;
     }
     if (!verifiedPinned || verifiedPinned.subgames.length !== 6) fail('MANIFEST_UNPINNED');
   }
@@ -496,7 +499,6 @@ async function loadProof(
   let seriesRules: RankedRulesVersion | null = null;
   // Proof-local only: the owned claim above already pins this manifest. Read
   // the durable manifest once, not once per ordinal. Never cache across proofs.
-  let celestialManifest: PinnedDailyManifest | null = null;
   let celestialEngines: readonly BoundCelestialRankedEngine[] | null = null;
 
   for (let index = 0; index < 6; index += 1) {
