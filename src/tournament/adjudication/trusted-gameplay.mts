@@ -325,7 +325,7 @@ export class TrustedGameplayService {
     });
     const authDecision = command.commandType === 'advance'
       ? await timeAsync('advance_authorization', authorize)
-      : await authorize();
+      : command.commandType === 'move' ? await timeAsync('move_authorization', authorize) : await authorize();
     if (!authDecision.ok) {
       return { decision: 'reject', reason: authDecision.reason };
     }
@@ -373,7 +373,7 @@ export class TrustedGameplayService {
       return this.#duplicateFromAdmission(admit.command.admissionId, auth);
     }
 
-    return this.#withAdmissionLock(admit.command.admissionId, async () => {
+    return timeAsync('move_admission_gate', () => this.#withAdmissionLock(admit.command.admissionId, async () => {
       const existingResult = await this.#journal.getResult(
         admit.command.admissionId,
       );
@@ -395,7 +395,7 @@ export class TrustedGameplayService {
         admit.command.admissionSeq,
         admit.command.trustedReceivedAt,
       );
-    });
+    }));
   }
 
   async #duplicateFromAdmission(

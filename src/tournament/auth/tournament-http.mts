@@ -8,6 +8,7 @@
  * MemoryVerifiedAuthorizationGateway is never used on these routes.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { loadCommittedMoveBoard } from './committed-move-board.mts';
 import { timeAsync } from '../../diagnostics/request-performance.mts';
 import { DiagnosticReportStore } from '../../diagnostics/report-store.mts';
 import { safeDiagnosticErrorCode } from '../../diagnostics/http-correlation.mts';
@@ -928,9 +929,15 @@ export function createTournamentHttpHandler(deps: TournamentHttpDeps) {
         let authoritativeBoard: Record<string, unknown> | null = null;
         if (validated.command.commandType === 'move') {
           try {
-            const latest = await timeAsync('board_projection', () => loadOwnedBoard(
-              deps, session.playerId, seriesId, session.sessionId, declaredRankedRules(req),
-            ));
+            const latest = await timeAsync('board_projection', async () => {
+              const fast = await timeAsync('board_projection_receipt', () => loadCommittedMoveBoard(deps.pool, {
+                decision, seriesId, playerId: session.playerId, sessionId: session.sessionId,
+                celestialWire: celestialWireEnabled(deps), declaredRules: declaredRankedRules(req),
+              })).catch(() => null);
+              return fast === null
+                ? timeAsync('board_projection_fallback', () => loadOwnedBoard(deps, session.playerId, seriesId, session.sessionId, declaredRankedRules(req)))
+                : { status: 200, body: fast };
+            });
             if (latest.status === 200 &&
                 latest.body.boardRevision === decision.boardRevision &&
                 latest.body.stateHash === decision.stateHash) {
