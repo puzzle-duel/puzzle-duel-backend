@@ -60,23 +60,31 @@ export async function enqueueVerification(
 
 /** Atomic, bounded expiry cleanup and claim. No replay or engine work in this transaction. */
 export async function claimVerification(db: Db): Promise<VerificationLease | null> {
-  await db.query(
-    `WITH expired AS (
+  // One round trip. Pending ready and expired retryable jobs use their
+  // separate partial indexes; each candidate scan locks at most one row.
+  // Exhausted and retryable attempt predicates are disjoint, so the
+  // quarantine UPDATE cannot target the row chosen by the claim UPDATE.
+  const result=await db.query<JobRow>(
+    `WITH expired AS MATERIALIZED (
       SELECT series_id FROM public.tournament_verification_job
-      WHERE state='running' AND lease_until <= clock_timestamp() AND attempts >= $1
+      WHERE state='running' AND lease_until<=statement_timestamp() AND attempts >= $1
       ORDER BY lease_until,series_id FOR UPDATE SKIP LOCKED LIMIT 32
-    )
-    UPDATE public.tournament_verification_job j SET state='quarantined',
-      failure_code='RETRY_EXHAUSTED', finished_at=clock_timestamp(), lease_id=NULL, lease_until=NULL
-    FROM expired WHERE j.series_id=expired.series_id`, [MAX_ATTEMPTS],
-  );
-  const result = await db.query<JobRow>(
-    `WITH candidate AS (
-      SELECT series_id FROM public.tournament_verification_job
-      WHERE attempts < $1 AND
-       ((state='pending' AND available_at <= clock_timestamp())
-         OR (state='running' AND lease_until <= clock_timestamp()))
+    ), quarantined AS (
+      UPDATE public.tournament_verification_job j SET state='quarantined',
+        failure_code='RETRY_EXHAUSTED',finished_at=clock_timestamp(),lease_id=NULL,lease_until=NULL
+      FROM expired WHERE j.series_id=expired.series_id RETURNING j.series_id
+    ), ready AS MATERIALIZED (
+      SELECT series_id,available_at,enqueued_at FROM public.tournament_verification_job
+      WHERE state='pending' AND available_at<=statement_timestamp() AND attempts<$1
       ORDER BY available_at,enqueued_at,series_id FOR UPDATE SKIP LOCKED LIMIT 1
+    ), recoverable AS MATERIALIZED (
+      SELECT series_id,available_at,enqueued_at FROM public.tournament_verification_job
+      WHERE state='running' AND lease_until<=statement_timestamp() AND attempts<$1
+      ORDER BY lease_until,series_id FOR UPDATE SKIP LOCKED LIMIT 1
+    ), candidate AS (
+      SELECT series_id FROM (
+        SELECT * FROM ready UNION ALL SELECT * FROM recoverable
+      ) eligible ORDER BY available_at,enqueued_at,series_id LIMIT 1
     )
     UPDATE public.tournament_verification_job j SET state='running',attempts=j.attempts+1,
       lease_id=$2,lease_until=clock_timestamp()+($3::integer * interval '1 millisecond')

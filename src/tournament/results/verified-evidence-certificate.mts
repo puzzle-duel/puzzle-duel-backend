@@ -3,6 +3,7 @@
  * Issue only after strict replay in the same repeatable-read snapshot. */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { CertificateKeyPolicy, type CertificateKeyConfig } from './certificate-key-policy.mts';
+import { BATCH_VERIFIED_EVIDENCE_SQL } from './batch-evidence-sql.mts';
 import { decodeStoredCertificate, rotationPayload, decodeCertifiedResultSnapshot, type CertifiedResultSnapshot } from './certificate-codec.mts';
 import type pg from 'pg';
 import { authorizePublishedSeries } from './f2b-publication.mts';
@@ -98,6 +99,13 @@ export async function assertEvidenceQueryParityCandidate(client:pg.PoolClient,se
   const baseline=await client.query(BASELINE_EVIDENCE_SQL,[seriesIds]);
   const candidate=await verifiedEvidenceDigests(client,seriesIds);
   if(baseline.rows.length!==candidate.size||baseline.rows.some(row=>candidate.get(row.series_id)!==row.digest))throw new Error('CERTIFICATE_DIGEST_PARITY_MISMATCH');
+  // Compare the actual batch plan for every input size, including singletons
+  // and missing/unpublished evidence, with the original exact digest.
+  if(seriesIds.length<=1){
+    const batch=await client.query(BATCH_VERIFIED_EVIDENCE_SQL,[seriesIds]);
+    if(batch.rows.length!==candidate.size||new Set(batch.rows.map(row=>row.series_id)).size!==batch.rows.length||
+       batch.rows.some(row=>candidate.get(row.series_id)!==row.digest))throw new Error('CERTIFICATE_BATCH_DIGEST_PARITY_MISMATCH');
+  }
 }
 
 /** Diagnostic only: executes the identical digest query, never changes authority. */
@@ -105,14 +113,18 @@ export async function explainVerifiedEvidenceCandidate(client:pg.PoolClient,seri
   if(!seriesIds.length||seriesIds.length>1000||new Set(seriesIds).size!==seriesIds.length)throw new Error('CERTIFICATE_BATCH_INVALID');
   const isolation=await client.query("SELECT current_setting('transaction_isolation') AS isolation, current_setting('transaction_read_only') AS read_only");
   if(isolation.rows[0]?.isolation!=='repeatable read'||isolation.rows[0]?.read_only!=='on')throw new Error('CERTIFICATE_SNAPSHOT_REQUIRED');
-  const result=await client.query('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON, TIMING OFF) '+VERIFIED_EVIDENCE_SQL,[seriesIds]);
+  const result=await client.query('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON, TIMING OFF) '+evidenceSql(seriesIds.length),[seriesIds]);
   return result.rows[0]?.['QUERY PLAN'];
+}
+
+function evidenceSql(count:number):string {
+  return count>1?BATCH_VERIFIED_EVIDENCE_SQL:VERIFIED_EVIDENCE_SQL;
 }
 
 export async function verifiedEvidenceDigests(db: Db, seriesIds: readonly string[]): Promise<Map<string, string>> {
   if (seriesIds.length > 1000 || new Set(seriesIds).size !== seriesIds.length) throw new Error('CERTIFICATE_BATCH_INVALID');
   if (seriesIds.length === 0) return new Map();
-  const response = await db.query<{ series_id: string; digest: string }>(VERIFIED_EVIDENCE_SQL, [seriesIds]);
+  const response = await db.query<{ series_id: string; digest: string }>(evidenceSql(seriesIds.length), [seriesIds]);
   const digests = new Map<string,string>();
   const requested = new Set(seriesIds);
   for (const row of response.rows) {
@@ -356,9 +368,9 @@ export async function readRotatedCertificateBatchCandidate(client:pg.PoolClient,
  * The returned projection is for immediate use by server-owned paths; it is
  * not an authorization token that a caller can store and later submit.
  */
-const CERTIFIED_RESULT_SNAPSHOT_SQL = `
+const certifiedResultSnapshotSql=(publishedQueue:boolean, count:number)=>`
   WITH evidence AS MATERIALIZED (
-    ${VERIFIED_EVIDENCE_SQL}
+    ${evidenceSql(count)}
   )
   SELECT e.series_id,e.digest,c.revision,c.certificate_version,c.key_id,
     c.evidence_digest,c.result_json,c.certificate_seal,
@@ -369,8 +381,9 @@ const CERTIFIED_RESULT_SNAPSHOT_SQL = `
     (SELECT jsonb_agg(jsonb_build_array(x.subgame_ordinal,x.score::text) ORDER BY x.subgame_ordinal)
        FROM public.tournament_verified_subgame_score x WHERE x.series_id=done.series_id) AS subgame_scores
   FROM evidence e
+  ${publishedQueue?`JOIN public.tournament_verification_job q ON q.series_id=e.series_id::uuid AND q.state='published'`:''}
   JOIN public.tournament_rotatable_evidence_certificate c
-    ON c.series_id=e.series_id::uuid AND c.key_id=$2
+    ON c.series_id=e.series_id::uuid AND c.key_id=${publishedQueue?'q.certificate_key_id':'$2'}
   JOIN public.tournament_daily_series_completion done ON done.series_id=c.series_id
   JOIN public.tournament_f2b_trusted_provenance p ON p.series_id=done.series_id AND p.revision=done.revision
 `;
@@ -379,25 +392,32 @@ const CANONICAL_UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 export class CertifiedResultAuthorityCandidate {
   readonly #policy:CertificateKeyPolicy;
   readonly #keyId:string;
-  constructor(provenanceKey:string,config:readonly CertificateKeyConfig[],keyId:string){
+  readonly #publishedQueue:boolean;
+  /** Existing fixed-key path remains for historical test fixtures. Runtime
+   * reads the immutable published queue's exact key epoch, in one snapshot. */
+  constructor(provenanceKey:string,config:readonly CertificateKeyConfig[],keyId:string,publishedQueue=false){
     this.#policy=new CertificateKeyPolicy(config,provenanceKey);
     if(!/^cert-v[1-9][0-9]{0,8}$/.test(keyId))throw new Error('CERTIFICATE_KEY_CONFIG_INVALID');
     this.#keyId=keyId;
+    this.#publishedQueue=publishedQueue;
   }
 
   async readBatch(db:Db,seriesIds:readonly string[]):Promise<CertifiedResultSnapshot[]>{
     if(seriesIds.length>1000||new Set(seriesIds).size!==seriesIds.length||
        seriesIds.some(id=>typeof id!=='string'||!CANONICAL_UUID.test(id)))throw new Error('CERTIFICATE_BATCH_INVALID');
-    if(!seriesIds.length||!this.#policy.canVerifyWith(this.#keyId))return [];
+    if(!seriesIds.length||(!this.#publishedQueue&&!this.#policy.canVerifyWith(this.#keyId)))return [];
     const requested=new Set(seriesIds);
     const seen=new Set<string>();
-    const rows=await db.query<Record<string,unknown>>(CERTIFIED_RESULT_SNAPSHOT_SQL,[seriesIds,this.#keyId]);
+    const rows=await db.query<Record<string,unknown>>(certifiedResultSnapshotSql(this.#publishedQueue,seriesIds.length),
+      this.#publishedQueue?[seriesIds]:[seriesIds,this.#keyId]);
     const valid:CertifiedResultSnapshot[]=[];
     for(const row of rows.rows){
       if(typeof row.series_id!=='string'||!requested.has(row.series_id)||seen.has(row.series_id))
         throw new Error('CERTIFICATE_BATCH_INVALID');
       seen.add(row.series_id);
-      const snapshot=decodeCertifiedResultSnapshot(row,this.#policy,this.#keyId);
+      const expectedKeyId=this.#publishedQueue?row.key_id:this.#keyId;
+      if(typeof expectedKeyId!=='string'||!this.#policy.canVerifyWith(expectedKeyId))continue;
+      const snapshot=decodeCertifiedResultSnapshot(row,this.#policy,expectedKeyId);
       if(snapshot)valid.push(snapshot);
     }
     return valid;

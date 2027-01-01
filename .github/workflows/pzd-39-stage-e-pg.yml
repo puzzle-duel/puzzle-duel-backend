@@ -46,8 +46,10 @@ jobs:
         with:
           node-version: '26'
       - run: npm ci
-      - name: Extended real HTTP/verification worker and certified ranking benchmark
+      - name: Extended real HTTP/verification worker and League + Summit benchmark
         shell: bash
+        env:
+          PZD79_PG_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           node --experimental-strip-types --test --test-name-pattern='committed H1 stays pending, deferred replay and certificate publish atomically' test/tournament/auth/tournament-http-e2e.test.mts | tee /tmp/pzd66-load.log
@@ -55,8 +57,10 @@ jobs:
           import json
           rows = [json.loads(line.split('PZD79_ASYNC_LOAD ',1)[1]) for line in open('/tmp/pzd66-load.log') if 'PZD79_ASYNC_LOAD ' in line]
           assert len(rows) == 4
-          assert {(r['players'],r['board']) for r in rows} == {(n,b) for n in (25,100) for b in ('daily','weekly')}
-          assert all(r['errors']==0 and r['parity']=='exact' and r['elapsedMs']>=30000 and r['requests']>=r['concurrency'] for r in rows)
+          assert {(r['players'],r['board']) for r in rows} == {(n,b) for n in (25,100) for b in ('standings','summit')}
+          assert all(r['errors']==0 and r['parity']=='exact' and r['elapsedMs']>=30000 and r['requests']>=r['concurrency'] and r['leagueReads']==r['requests'] and r['groups']>=1 and r['summitRows']==min(20,r['eligiblePlayers']) and r['readCpuMs']>0 for r in rows)
+          assert all(r['latency']['n']==r['requests'] and 0<r['latency']['p50Ms']<=r['latency']['p95Ms']<=r['latency']['p99Ms']<=r['latency']['maxMs'] and r['lockSamples']['samples']>=2 for r in rows)
+          assert all(all(isinstance(v,(int,float)) and v>=0 for v in r['pgContainerCpuMs'].values()) for r in rows)
           assert all(r['readReplays']==0 and r['jobs']==r['proofs']>0 and 0<r['workerQuotaCores']<=0.25 and r['workerCpuMs']>0 and r['workerElapsedMs']>0 and r['xpAwards']==r['leagueProjections']==r['loyaltyAwards']==r['players'] for r in rows)
           PY
   pzd66-scale-load:
@@ -88,8 +92,10 @@ jobs:
         with:
           node-version: '26'
       - run: npm ci
-      - name: Scale real HTTP/verification worker and certified ranking benchmark
+      - name: Scale real HTTP/verification worker and League + Summit benchmark
         shell: bash
+        env:
+          PZD79_PG_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           node --experimental-strip-types --test --test-name-pattern='committed H1 stays pending, deferred replay and certificate publish atomically' test/tournament/auth/tournament-http-e2e.test.mts | tee /tmp/pzd66-load.log
@@ -97,8 +103,10 @@ jobs:
           import json
           rows = [json.loads(line.split('PZD79_ASYNC_LOAD ',1)[1]) for line in open('/tmp/pzd66-load.log') if 'PZD79_ASYNC_LOAD ' in line]
           assert len(rows) == 4
-          assert {(r['players'],r['board']) for r in rows} == {(n,b) for n in (500,1000) for b in ('daily','weekly')}
-          assert all(r['errors']==0 and r['parity']=='exact' and r['elapsedMs']>=30000 and r['requests']>=r['concurrency'] for r in rows)
+          assert {(r['players'],r['board']) for r in rows} == {(n,b) for n in (500,1000) for b in ('standings','summit')}
+          assert all(r['errors']==0 and r['parity']=='exact' and r['elapsedMs']>=30000 and r['requests']>=r['concurrency'] and r['leagueReads']==r['requests'] and r['groups']>=1 and r['summitRows']==min(20,r['eligiblePlayers']) and r['readCpuMs']>0 for r in rows)
+          assert all(r['latency']['n']==r['requests'] and 0<r['latency']['p50Ms']<=r['latency']['p95Ms']<=r['latency']['p99Ms']<=r['latency']['maxMs'] and r['lockSamples']['samples']>=2 for r in rows)
+          assert all(all(isinstance(v,(int,float)) and v>=0 for v in r['pgContainerCpuMs'].values()) for r in rows)
           assert all(r['readReplays']==0 and r['jobs']==r['proofs']>0 and 0<r['workerQuotaCores']<=0.25 and r['workerCpuMs']>0 and r['workerElapsedMs']>0 and r['xpAwards']==r['leagueProjections']==r['loyaltyAwards']==r['players'] for r in rows)
           PY
   stage-e-pg:

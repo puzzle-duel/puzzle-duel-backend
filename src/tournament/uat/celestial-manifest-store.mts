@@ -3,6 +3,7 @@
  * private plans or initial supply state through public HTTP serializers.
  */
 import type pg from 'pg';
+import { ExactCelestialPlanCache } from '../adjudication/exact-celestial-plan-cache.mts';
 import { lockWeeklySettlement } from '../ingress/series-fence.mts';
 import { lockUtcManifestPublication } from '../claims/manifest-publication-lock.mts';
 import { createHash } from 'node:crypto';
@@ -144,7 +145,7 @@ function validateManifest(manifest: PinnedDailyManifest): void {
 /** Server-only load: verifies the persisted bytes and manifest binding.
  * No secret required after publication; rotation cannot change a pinned plan.
  */
-type CelestialPlanRow = {
+export type CelestialPlanRow = {
   manifest_id: string; row_plan_version: string; board_size: number; move_limit: number;
   row_capacity: number; row_payload: Buffer; row_plan_digest: string;
 };
@@ -167,6 +168,12 @@ function validateStoredPlan(
   const engine = (manifestEpoch(manifest.contentVersion) === FINAL_CELESTIAL_RANKED_RULES ? bindFinalCelestialRankedEngine : bindCelestialRankedEngine)(plan, String(initial.rowPlanDigest), difficulty);
   engine.restore(initial, true);
   return { plan, engine };
+}
+
+/** Used only with an owned fresh row selected by a caller in its transaction. */
+export function validateFreshCelestialPlanRow(manifest:PinnedDailyManifest,ordinal:number,row:CelestialPlanRow):BoundCelestialRankedEngine{
+  validateManifest(manifest);
+  return validateStoredPlan(manifest,ordinal,row).engine;
 }
 
 async function loadValidatedCelestialPlan(
@@ -196,8 +203,10 @@ export async function loadValidatedCelestialEngine(
   return (await loadValidatedCelestialPlan(db, manifest, ordinal)).engine;
 }
 
-/** Proof-local batch, not a cache. All six durable rows must be present,
- * ordered, and individually validated with the same checks as a single load. */
+const proofPlanCompilation = new ExactCelestialPlanCache<BoundCelestialRankedEngine>(48);
+/** Every proof reads and validates a fresh manifest and all six durable rows.
+ * Only immutable engine compilation is reusable across byte-identical rows;
+ * owner, certificate, initial-state and replay checks still run for each proof. */
 export async function loadCelestialEnginesForProof(
   db: pg.Pool | pg.PoolClient, manifest: PinnedDailyManifest,
 ): Promise<readonly BoundCelestialRankedEngine[]> {
@@ -209,10 +218,18 @@ export async function loadCelestialEnginesForProof(
   if (result.rowCount !== 6 || result.rows.length !== 6) {
     throw new Error('CELESTIAL_PLAN_BINDING_INVALID');
   }
+  const manifestText = JSON.stringify(manifest);
   return Object.freeze(result.rows.map((row, index) => {
     const ordinal = index + 1;
     if (row.subgame_ordinal !== ordinal) throw new Error('CELESTIAL_PLAN_BINDING_INVALID');
-    return validateStoredPlan(manifest, ordinal, row).engine;
+    return proofPlanCompilation.resolve({
+      key: manifest.digest + ':' + ordinal,
+      manifestText,
+      bindingIdentity: 'proof-plan-compile-v1',
+      rowIdentity: JSON.stringify([ordinal,row.manifest_id,row.row_plan_version,row.board_size,
+        row.move_limit,row.row_capacity,row.row_plan_digest]),
+      planBytes: row.row_payload,
+    }, () => validateStoredPlan(manifest, ordinal, row).engine);
   }));
 }
 

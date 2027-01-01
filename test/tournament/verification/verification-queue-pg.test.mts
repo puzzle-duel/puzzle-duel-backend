@@ -85,6 +85,27 @@ test('PZD-79 durable queue: concurrent claim, replay identity, retry fencing and
       assert.equal(await claimVerification(pool),null);
       assert.equal((await pool.query('SELECT state FROM public.tournament_verification_job WHERE series_id=$1',[other.seriesId])).rows[0]?.state,'quarantined');
 
+      // An exhausted expired row and a new pending row coexist. Both
+      // disjoint writes commit in the single claim call, no stale lease can
+      // interfere, and a healthy player is not blocked behind quarantine.
+      const exhausted:VerificationIdentity={seriesId:randomUUID(),evidenceDigest:'e'.repeat(64),finalAdmissionId:'receipt-exhausted'};
+      const healthy:VerificationIdentity={seriesId:randomUUID(),evidenceDigest:'f'.repeat(64),finalAdmissionId:'receipt-healthy'};
+      await tx.query('BEGIN');
+      for(const id of [exhausted,healthy]){
+        await tx.query('INSERT INTO public.tournament_daily_claim VALUES ($1)',[id.seriesId]);
+        await enqueueVerification(tx,id);
+      }
+      await tx.query('COMMIT');
+      await pool.query(`UPDATE public.tournament_verification_job SET state='running',attempts=3,
+        lease_id=$2,lease_until=clock_timestamp()-interval '1 second' WHERE series_id=$1`,
+        [exhausted.seriesId,randomUUID()]);
+      const healthyLease=await claimVerification(pool);
+      assert.equal(healthyLease?.seriesId,healthy.seriesId);
+      assert.equal((await pool.query('SELECT state FROM public.tournament_verification_job WHERE series_id=$1',[exhausted.seriesId])).rows[0]?.state,'quarantined');
+      await tx.query('BEGIN');
+      await markVerificationRejected(tx,healthyLease!);
+      await tx.query('COMMIT');
+
       const invalid: VerificationIdentity = {seriesId:randomUUID(),evidenceDigest:'d'.repeat(64),finalAdmissionId:'receipt-c'};
       await tx.query('BEGIN');
       await tx.query('INSERT INTO public.tournament_daily_claim VALUES ($1)',[invalid.seriesId]);

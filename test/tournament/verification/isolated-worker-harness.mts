@@ -44,6 +44,15 @@ async function main(){
     process.once('SIGTERM',()=>stop.abort());
     process.once('SIGINT',()=>stop.abort());
     let jobs=0,proofs=0,errors=0,maxJobMs=0;
+    // Fixed-size windows: distinguish growth within one cohort from differences
+    // in workload between cohorts, without logging players or replay payloads.
+    type Sample = {cpuMs:number; elapsedMs:number};
+    const first25:Sample[]=[],last25:Sample[]=[];
+    const summarize=(samples:Sample[])=>({
+      count:samples.length,
+      cpuMs:samples.reduce((n,sample)=>n+sample.cpuMs,0),
+      elapsedMs:samples.reduce((n,sample)=>n+sample.elapsedMs,0),
+    });
     const cpu=process.cpuUsage(),started=performance.now();
     const port=createCommittedWorkerPortCandidate(pool,publisher,(event,_cpuMs,elapsedMs)=>{
       if(event==='job_finished'){jobs++;maxJobMs=Math.max(maxJobMs,elapsedMs);}
@@ -57,17 +66,23 @@ async function main(){
       },
       verifyAndFinalize:async lease=>{
         const perf=createRequestPerformance();
+        const jobCpu=process.cpuUsage(),jobStarted=performance.now();
         try {
           await withRequestPerformance(perf,()=>port.verifyAndFinalize(lease));
           if(finishRequestPerformance(perf).publication_proof?.count!==1)throw new Error('VERIFICATION_PROOF_COUNT_MISMATCH');
           proofs++;
+          const delta=process.cpuUsage(jobCpu);
+          const sample={cpuMs:(delta.user+delta.system)/1000,elapsedMs:performance.now()-jobStarted};
+          if(first25.length<25)first25.push(sample);
+          if(last25.length===25)last25.shift();
+          last25.push(sample);
         } catch(error) {
           // Test-only allowlist: never print exception messages, identities,
           // SQL, URLs, transcripts, or secrets.
           const allowed=new Set(['VERIFICATION_LEASE_LOST','VERIFICATION_DEFERRED_EVIDENCE_INVALID',
             'VERIFICATION_DEFERRED_PUBLICATION_FAILED','VERIFICATION_PUBLICATION_ALREADY_EXISTS',
             'VERIFICATION_EVIDENCE_CHANGED','VERIFICATION_XP_INTENT_REQUIRED',
-            'VERIFICATION_AWARD_INTENT_REQUIRED','VERIFICATION_PROOF_COUNT_MISMATCH',
+            'VERIFICATION_AWARD_INTENT_REQUIRED','VERIFICATION_RECORD_PROJECTION_REQUIRED','VERIFICATION_PROOF_COUNT_MISMATCH',
             'CERTIFICATE_PUBLICATION_TRANSACTION_REQUIRED','CERTIFICATE_PUBLICATION_MISMATCH',
             'CERTIFICATE_EVIDENCE_MISSING','CERTIFICATE_INSERT_FAILED','CERTIFICATE_SNAPSHOT_REQUIRED',
             'CERTIFICATE_CELESTIAL_UOW_REQUIRED']);
@@ -79,7 +94,7 @@ async function main(){
     },{signal:stop.signal,cpuFraction:0.25,pollMs:100});
     const usage=process.cpuUsage(cpu);
     console.log('PZD79_WORKER_SUMMARY '+JSON.stringify({jobs,proofs,errors,quotaCores:quota,
-      cpuMs:(usage.user+usage.system)/1000,elapsedMs:performance.now()-started,maxJobMs}));
+      cpuMs:(usage.user+usage.system)/1000,elapsedMs:performance.now()-started,maxJobMs,first25:summarize(first25),last25:summarize(last25)}));
     assert.equal(errors,0);
     assert.equal(jobs,proofs);
   }finally{await pool.end();}

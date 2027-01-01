@@ -13,7 +13,7 @@ import { generateUtcDailyDynamicFunManifest } from './utc-daily-dynamic-fun-mani
 
 // Table and immutable trigger are installed by versioned migration 0012.
 
-function parseStored(text: string, digest: string, version: string): PinnedDailyManifest {
+export function parseStored(text: string, digest: string, version: string): PinnedDailyManifest {
   const payload: unknown = JSON.parse(text);
   if (!payload || typeof payload !== 'object') throw new Error('DAILY_MANIFEST_CORRUPT');
   const manifest = payload as PinnedDailyManifest;
