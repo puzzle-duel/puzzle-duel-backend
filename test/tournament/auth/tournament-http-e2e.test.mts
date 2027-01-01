@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LeagueLoadPacer } from '../verification/league-load-pacing.mts';
-import { leagueEvidenceCacheMetrics } from '../../../src/tournament/league/league-evidence-cache.mts';
+import { leagueEvidenceCacheMetrics, withFullLeagueEvidenceBenchmark } from '../../../src/tournament/league/league-evidence-cache.mts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequestPerformance, withRequestPerformance, finishRequestPerformance } from '../../../src/diagnostics/request-performance.mts';
@@ -332,6 +332,7 @@ async function boot(celestial = false, finalEpoch = false, testOnlyCertificateAu
   // player IDs, request bodies, keys or SQL. No production handler changes.
   const profiles: { kind: 'command' | 'board' | 'results'; elapsedMs: number; stages: ReturnType<typeof finishRequestPerformance> }[] = [];
   const leagueReadMetrics={standings:{requests:0,replays:0,readStages:0,errors:0},summit:{requests:0,replays:0,readStages:0,errors:0}};
+  let fullLeagueEvidenceControl=false;
   const server = createServer((req, res) => {
     const path = (req.url ?? '').split('?')[0]!;
     const kind = req.method === 'POST' && path.endsWith('/commands') ? 'command' :
@@ -343,7 +344,8 @@ async function boot(celestial = false, finalEpoch = false, testOnlyCertificateAu
       const context=createRequestPerformance();
       // The outer league_read timing is complete only after the awaited
       // handler returns (response finish can occur before that finally).
-      void withRequestPerformance(context,()=>handler(req,res)).then(()=>{
+      void withRequestPerformance(context,()=>fullLeagueEvidenceControl
+        ?withFullLeagueEvidenceBenchmark(pool,()=>handler(req,res)):handler(req,res)).then(()=>{
         const stages=finishRequestPerformance(context),metrics=leagueReadMetrics[leagueKind];
         metrics.requests++;metrics.replays+=stages.publication_proof?.count??0;
         metrics.readStages+=stages.league_read?.count??0;
@@ -374,6 +376,7 @@ async function boot(celestial = false, finalEpoch = false, testOnlyCertificateAu
     today,
     profiles,
     leagueReadMetrics,
+    setFullLeagueEvidenceControl:(enabled:boolean)=>{fullLeagueEvidenceControl=enabled;},
     uow,
     setCandidatePublisher,
     close: async () => {
@@ -636,7 +639,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.deepEqual(initialCheckpoint, { count: 0, last: null });
       const scores:number[]=[];
       const loadMoves: {ordinal:number;move:{offerIndex:0|1|2;tap:{row:number;column:number}}}[]=[];
-      const runIsolatedWorker=async(expected:number)=>{
+      const runIsolatedWorker=async(expected:number,waitForArrivals=false)=>{
         assert.ok(env.disposableDbUrl);
         const docker=process.env.PZD79_ASYNC_DOCKER_WORKER==='1';
         const result=await promisify(execFile)(docker?'docker':process.execPath,docker?[
@@ -645,11 +648,13 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           '-v',process.cwd()+':/workspace:ro','-w','/workspace',
           '-e','PZD_ASYNC_TEST_DB_URL','-e','PZD_ASYNC_REQUIRE_CPU_QUOTA=1',
           '-e','PZD_PLAYER_PROGRESSION_ENABLED',
+          '-e','PZD_ASYNC_TEST_EXPECTED_ARRIVALS',
           'node:26-bookworm','node','--experimental-strip-types',
           'test/tournament/verification/isolated-worker-harness.mts',
         ]:['--experimental-strip-types',join(__dirname,'../verification/isolated-worker-harness.mts')],
-        {env:{...process.env,PZD_ASYNC_TEST_DB_URL:env.disposableDbUrl},
-          timeout:120*60_000,maxBuffer:64*1024});
+        {env:{...process.env,PZD_ASYNC_TEST_DB_URL:env.disposableDbUrl,
+          PZD_ASYNC_TEST_EXPECTED_ARRIVALS:waitForArrivals?String(expected):''},
+          timeout:waitForArrivals?180_000:120*60_000,maxBuffer:64*1024});
         const lines=result.stdout.split('\n').filter(line=>line.startsWith('PZD79_WORKER_SUMMARY '));
         assert.equal(lines.length,1);
         const metrics=JSON.parse(lines[0]!.slice('PZD79_WORKER_SUMMARY '.length)) as {
@@ -1270,26 +1275,40 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
           const total=scores.reduce((sum,score)=>sum+score,0);
           const key='test-only-celestial-http-publication-key';
           const weekStart=formatUtcDate(utcWeekMondayMs(Date.parse(env.today+'T00:00:00Z')));
-          const add=async(index:number)=>{
+          const prepare=async(index:number)=>{
             const player=await claim(await open('pzd79-async-load-'+index));
             for(let ordinal=1;ordinal<=6;ordinal++){
               let view=await read(player);
               assert.equal(view.ordinal,ordinal);
               let turn=0;
-              for(const step of loadMoves.filter(m=>m.ordinal===ordinal)){
-                await command(player,{commandType:'move',idempotencyKey:'async-'+ordinal+'-'+turn++,
+              const moves=loadMoves.filter(m=>m.ordinal===ordinal);
+              for(const step of moves){
+                const body={commandType:'move',idempotencyKey:'async-'+ordinal+'-'+turn++,
                   move:{offerIndex:step.move.offerIndex,tap:[step.move.tap.row,step.move.tap.column],
-                    expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}});
+                    expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}};
+                if(ordinal===6&&turn===moves.length)return {player,body};
+                await command(player,body);
                 view=await read(player);
               }
               if(ordinal<6)await command(player,{commandType:'advance',idempotencyKey:'async-advance-'+ordinal});
-              else assert.equal(view.verificationState,'pending');
             }
+            throw new Error('PZD79_FINAL_MOVE_MISSING');
+          };
+          const finish=async({player,body}:Awaited<ReturnType<typeof prepare>>,parallelWorker=false)=>{
+            await command(player,body);
+            if(!parallelWorker)assert.equal((await read(player)).verificationState,'pending');
             const receipt=await fetch(path(player,'/results'),{headers:player.headers});
-            assert.equal(receipt.status,202);
-            assert.deepEqual(await receipt.json(),{seriesId:player.seriesId,verificationState:'pending'});
+            if(parallelWorker&&receipt.status===200){
+              // A fast concurrently running verifier may already have committed.
+              const result=await receipt.json() as {games:{score:number}[];all:number};
+              assert.deepEqual(result.games.map(game=>game.score),scores);assert.equal(result.all,total);
+            }else{
+              assert.equal(receipt.status,202);
+              assert.deepEqual(await receipt.json(),{seriesId:player.seriesId,verificationState:'pending'});
+            }
             return player;
           };
+          const add=async(index:number)=>finish(await prepare(index));
           for(const target of process.env.PZD66_SCALE_LOAD==='1'?[500,1000]:[25,100]){
             const previous=allPlayers.length;
             const pgBefore=await pgLoadSample(env.pool);
@@ -1519,7 +1538,154 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
                 leagueReads:after.readStages-before.readStages,errors:0,parity:'exact',readReplays:after.replays-before.replays,
                 xpAwards:target,leagueProjections:target,loyaltyAwards:target}));
             }
+            // Matched same-runner A/B: identical 1000 authenticated requests,
+            // same viewers/order, at a planned 100 RPS in five-request batches.
+            // ABBA counterbalances drift; full evidence control never skips
+            // validation or populates cache. Keep existing 30s stress above.
+            for(const board of ['standings','summit'] as const){
+              const reference=new Map<string,Awaited<ReturnType<typeof fetchBoard>>>();
+              for(const [phase,mode] of (['full','cached','cached','full'] as const).entries()){
+                env.setFullLeagueEvidenceControl(mode==='full');
+                try{
+                  const before={...env.leagueReadMetrics[board]},cacheBefore=leagueEvidenceCacheMetrics(env.pool);
+                  const pgBefore=await pgLoadSample(env.pool),cpuBefore=await pgContainerCpuUsec();
+                  const begin=performance.now(),samples:number[]=[];
+                  let maxScheduleLagMs=0;
+                  for(let i=0;i<1000;i+=5){
+                    const due=begin+i*10;
+                    if(due>performance.now())await sleep(Math.ceil(due-performance.now()));
+                    maxScheduleLagMs=Math.max(maxScheduleLagMs,performance.now()-due);
+                    await Promise.all(Array.from({length:5},async(_,lane)=>{
+                      const id=viewerIds[(i+lane)%viewerIds.length]!;
+                      await leagueLoadPacer.beforeRequest(id);
+                      const start=performance.now(),payload=await fetchBoard(board,getFresh(id));
+                      samples.push(performance.now()-start);
+                      const prior=reference.get(id);
+                      if(prior)assert.deepEqual(payload,prior);else reference.set(id,payload);
+                    }));
+                  }
+                  const elapsedMs=performance.now()-begin;
+                  await new Promise<void>(resolve=>setImmediate(resolve));
+                  const cpuAfter=await pgContainerCpuUsec(),pgAfter=await pgLoadSample(env.pool);
+                  const after=env.leagueReadMetrics[board],cacheAfter=leagueEvidenceCacheMetrics(env.pool);
+                  const hits=cacheAfter.headerHits-cacheBefore.headerHits,fullReads=cacheAfter.fullReads-cacheBefore.fullReads;
+                  assert.equal(after.requests-before.requests,1000);assert.equal(after.readStages-before.readStages,1000);
+                  assert.equal(after.errors-before.errors,0);assert.equal(after.replays-before.replays,0);
+                  assert.equal(hits,mode==='cached'?1000:0);assert.equal(fullReads,mode==='full'?1000:0);
+                  assert.equal(cacheAfter.headerMisses-cacheBefore.headerMisses,0);
+                  const pgCpuMs=cpuDeltaMs(cpuBefore,cpuAfter);
+                  console.log('PZD79_LEAGUE_AB '+JSON.stringify({players:target,board,phase,mode,requests:1000,
+                    concurrency:5,offeredRps:100,actualRps:1_000_000/elapsedMs,elapsedMs,maxScheduleLagMs,
+                    pgCpuMs,pgCpuPerRequestMs:pgCpuMs===null?null:pgCpuMs/1000,
+                    pgBefore,pgAfter,latency:latencySummary(samples),hits,fullReads,errors:0,readReplays:0,parity:'exact'}));
+                }finally{env.setFullLeagueEvidenceControl(false);}
+              }
+            }
           }
+          // Separate from the mandatory bulk enqueue/drain cohorts: stage real
+          // games one move before completion, then start a continuously polling
+          // 0.25-core worker BEFORE the first final move. 1 and 3 finishes/sec
+          // are explicit hypothetical traffic rates, not observed production.
+          const arrivalCount=60,arrivalPlayers:Awaited<ReturnType<typeof prepare>>[]=[];
+          while(arrivalPlayers.length<arrivalCount){
+            const offset=arrivalPlayers.length;
+            arrivalPlayers.push(...await Promise.all(Array.from({length:Math.min(4,arrivalCount-offset)},(_,i)=>
+              prepare(allPlayers.length+offset+i))));
+          }
+          const arrivalIds=arrivalPlayers.map(entry=>entry.player.seriesId);
+          const sampleQueue=async()=>{
+            const row=(await env.pool.query<{pending:number;running:number;published:number;oldest_ms:number}>(`
+              SELECT count(*) FILTER(WHERE state='pending')::int AS pending,
+                count(*) FILTER(WHERE state='running')::int AS running,
+                count(*) FILTER(WHERE state='published')::int AS published,
+                COALESCE(EXTRACT(EPOCH FROM (clock_timestamp()-min(enqueued_at)
+                  FILTER(WHERE state IN ('pending','running'))))*1000,0)::float8 AS oldest_ms
+              FROM tournament_verification_job WHERE series_id=ANY($1::uuid[])`,[arrivalIds])).rows[0]!;
+            return row;
+          };
+          assert.deepEqual(await sampleQueue(),{pending:0,running:0,published:0,oldest_ms:0});
+          let finished=false,backgroundReads=0,maxOpen=0,maxOldestMs=0,samples=0;
+          const phaseEnds:Array<Awaited<ReturnType<typeof sampleQueue>>>=[];
+          const measure=async()=>{const q=await sampleQueue();samples++;maxOpen=Math.max(maxOpen,q.pending+q.running);maxOldestMs=Math.max(maxOldestMs,q.oldest_ms);};
+          const pgCpuBefore=await pgContainerCpuUsec();
+          const worker=runIsolatedWorker(arrivalCount,true).finally(()=>{finished=true;});
+          // Hold the rejection until joined, including a failed readiness check.
+          void worker.catch(()=>{});
+          const traffic=async()=>{
+            const readyUntil=performance.now()+30_000;
+            while(true){
+              assert.ok(!finished,'paced worker exited before arrivals');
+              const ready=await env.pool.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                WHERE datname=current_database() AND application_name='pzd79-paced-verification-test') AS ready`);
+              if(ready.rows[0]?.ready===true)break;
+              assert.ok(performance.now()<readyUntil,'paced worker startup timeout');await sleep(100);
+            }
+            const arrivals=async()=>{
+              const phases=[{count:30,rate:1},{count:30,rate:3}];
+              let index=0;
+              for(const phase of phases){
+                const start=performance.now();
+                for(let i=0;i<phase.count;i++){
+                  const due=start+i*1000/phase.rate;
+                  if(due>performance.now())await sleep(Math.ceil(due-performance.now()));
+                  await finish(arrivalPlayers[index++]!,true);
+                  await measure();
+                }
+                phaseEnds.push(await sampleQueue());
+              }
+            };
+            const readTraffic=async()=>{
+              while(!finished){
+                const start=performance.now(),viewer=allPlayers[backgroundReads%allPlayers.length]!;
+                const board=backgroundReads%2===0?'standings':'summit';
+                const response=await fetch(env.base+'/v1/tournament/league/'+board,
+                  {headers:{authorization:env.bearer(viewer.subject)}});
+                assert.equal(response.status,200);
+                const result=await response.json() as {rows:unknown[];engineReplayCount:number;nextCursor?:string|null};
+                assert.ok(result.rows.length<=20);assert.equal(result.engineReplayCount,0);
+                if(board==='summit')assert.equal(result.nextCursor,null);
+                backgroundReads++;
+                if(backgroundReads%10===0)await measure();
+                const delay=100-(performance.now()-start);if(delay>0&&!finished)await sleep(Math.ceil(delay));
+              }
+            };
+            const settled=await Promise.allSettled([arrivals(),readTraffic()]);
+            for(const result of settled)if(result.status==='rejected')throw result.reason;
+          };
+          const settled=await Promise.allSettled([worker,traffic()]);
+          if(settled[0].status==='rejected')throw settled[0].reason;
+          if(settled[1].status==='rejected')throw settled[1].reason;
+          const pacedWorker=settled[0].value;
+          const pgCpuAfter=await pgContainerCpuUsec();
+          const completions=await env.pool.query<{state:string;attempts:number;duration_ms:number;enqueued_ms:number;finished_ms:number}>(`
+            SELECT state,attempts,EXTRACT(EPOCH FROM (finished_at-enqueued_at))*1000::float8 AS duration_ms,
+              EXTRACT(EPOCH FROM enqueued_at)*1000::float8 AS enqueued_ms,
+              EXTRACT(EPOCH FROM finished_at)*1000::float8 AS finished_ms
+              FROM tournament_verification_job WHERE series_id=ANY($1::uuid[]) ORDER BY enqueued_at,series_id`,[arrivalIds]);
+          assert.equal(completions.rows.length,arrivalCount);
+          assert.ok(completions.rows.every(r=>r.state==='published'&&r.attempts===1&&Number(r.duration_ms)>0));
+          const terminal=await sampleQueue();assert.deepEqual(terminal,{pending:0,running:0,published:arrivalCount,oldest_ms:0});
+          const durations=completions.rows.map(r=>Number(r.duration_ms));
+          const actualArrivalRps=(start:number,end:number)=>(end-start)/(Number(completions.rows[end]!.enqueued_ms)-Number(completions.rows[start]!.enqueued_ms))*1000;
+          const drainMs=Math.max(...completions.rows.map(r=>Number(r.finished_ms)))-Number(completions.rows.at(-1)!.enqueued_ms);
+          for(let i=0;i<Math.ceil(arrivalCount/25)+1;i++){
+            const reward=await runOfficialSeriesLiveRecoveryBatch(env.pool,{limit:25,env:{PZD_PLAYER_PROGRESSION_ENABLED:'true'},provenanceKey:key,testOnlyCertificateAuthorityCandidate:certificateAuthority});
+            assert.equal(reward.quarantined,0);assert.equal(reward.deferred,0);if(reward.scanned===0)break;
+          }
+          for(let i=0;i<Math.ceil(arrivalCount/25)+1;i++){if(await drainLeagueProjectionOutbox(env.pool,25,key,certificateAuthority)===0)break;}
+          for(let i=0;i<arrivalCount;i++)assert.equal(await drainCertifiedBadgeProjectionCandidate(env.pool,certificateAuthority),'projected');
+          assert.equal(await drainCertifiedBadgeProjectionCandidate(env.pool,certificateAuthority),'idle');
+          const expectedTotal=allPlayers.length+arrivalCount;
+          assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_progression_award WHERE source_type='official_series'")).rows[0].n,expectedTotal);
+          assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM league_verified_score_projection')).rows[0].n,expectedTotal);
+          assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_badge_award WHERE badge_id='loyalty'")).rows[0].n,expectedTotal);
+          await checkEvidenceParity(arrivalIds);
+          assert.ok(backgroundReads>0&&samples>=arrivalCount);
+          console.log('PZD79_PACED_QUEUE '+JSON.stringify({basePlayers:allPlayers.length,arrivals:arrivalCount,
+            offeredFinishRps:[1,3],actualFinishRps:[actualArrivalRps(0,29),actualArrivalRps(30,59)],backgroundReads,
+            samples,maxOpen,maxOldestMs,phaseEnds,drainMs,terminal,completionLatency:latencySummary([...durations]),
+            completionLatencyByPhase:[latencySummary(durations.slice(0,30)),latencySummary(durations.slice(30))],worker:pacedWorker,
+            pgCpuMs:cpuDeltaMs(pgCpuBefore,pgCpuAfter),xpAwards:expectedTotal,leagueProjections:expectedTotal,loyaltyAwards:expectedTotal,parity:'exact'}));
           env.uow.setTestOnlyDeferredVerificationCandidate(false);
         }
         return;

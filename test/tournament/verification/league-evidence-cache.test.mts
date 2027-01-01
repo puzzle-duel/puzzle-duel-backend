@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {projectionDigest} from '../../../src/tournament/league/league-store.mts';
-import {leagueEvidenceCacheMetrics,readRevisionVerifiedLeagueBoard} from '../../../src/tournament/league/league-evidence-cache.mts';
+import {leagueEvidenceCacheMetrics,readRevisionVerifiedLeagueBoard,withFullLeagueEvidenceBenchmark} from '../../../src/tournament/league/league-evidence-cache.mts';
 import {SUMMIT_REVISION_HEADER_SQL,SUMMIT_REVISION_FULL_SQL,LEAGUE_GROUP_REVISION_HEADER_SQL,LEAGUE_GROUP_REVISION_FULL_SQL} from '../../../src/tournament/league/summit-top20.mts';
 
 type Row=Record<string,unknown>;
@@ -60,4 +60,17 @@ test('cache header SQL reads revision and current metadata, not full evidence',(
   for(const query of [SUMMIT_REVISION_FULL_SQL,LEAGUE_GROUP_REVISION_FULL_SQL]){
     assert.match(query,/league_evidence_revision/);assert.match(query,/league_verified_score_projection/);
   }
+});
+test('full evidence control validates every read without replacing warm facts or changing another scope',async()=>{
+  const row=proof('p1'),{f,db,read}=fixture([row]);
+  await read();
+  const [control,normal]=await Promise.all([withFullLeagueEvidenceBenchmark(db,()=>read()),read()]);
+  assert.deepEqual(control,[row]);assert.deepEqual(normal,[header(row)]);
+  assert.deepEqual(leagueEvidenceCacheMetrics(db),{headerHits:1,headerMisses:1,fullReads:2,rowsValidated:2});
+  f.full=[{...row,evidence:[]}];
+  await assert.rejects(withFullLeagueEvidenceBenchmark(db,()=>read()),/PROJECTION_TAMPERED/);
+  const other=fixture([row]);
+  await withFullLeagueEvidenceBenchmark(db,()=>other.read());
+  assert.deepEqual(other.f.queries,['header','full']);
+  assert.deepEqual(await read(),[header(row)]);
 });

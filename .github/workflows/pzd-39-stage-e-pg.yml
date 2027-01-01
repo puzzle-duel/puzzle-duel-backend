@@ -65,6 +65,7 @@ jobs:
           assert all(all(isinstance(v,(int,float)) and v>=0 for v in r['pgContainerCpuMs'].values()) for r in rows)
           assert all(r['readReplays']==0 and r['jobs']==r['proofs']>0 and 0<r['workerQuotaCores']<=0.25 and r['workerCpuMs']>0 and r['workerElapsedMs']>0 and r['xpAwards']==r['leagueProjections']==r['loyaltyAwards']==r['players'] for r in rows)
           PY
+          python3 test/tournament/verification/validate-pzd79-performance.py /tmp/pzd66-load.log 25 100
   pzd66-scale-load:
     name: pzd66-scale-load
     runs-on: ubuntu-latest
@@ -113,6 +114,7 @@ jobs:
           assert all(all(isinstance(v,(int,float)) and v>=0 for v in r['pgContainerCpuMs'].values()) for r in rows)
           assert all(r['readReplays']==0 and r['jobs']==r['proofs']>0 and 0<r['workerQuotaCores']<=0.25 and r['workerCpuMs']>0 and r['workerElapsedMs']>0 and r['xpAwards']==r['leagueProjections']==r['loyaltyAwards']==r['players'] for r in rows)
           PY
+          python3 test/tournament/verification/validate-pzd79-performance.py /tmp/pzd66-load.log 500 1000
   stage-e-pg:
     name: stage-e-pg
     runs-on: ubuntu-latest

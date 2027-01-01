@@ -1,4 +1,5 @@
 import { SummitProjectionIntegrityError, validateLeagueEvidence } from './summit-top20.mts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 type Row=Record<string,unknown>;
 type Queryable={query(sql:string,params?:readonly unknown[]):Promise<{rows:Row[]}>};
@@ -7,6 +8,13 @@ type Metrics={headerHits:number;headerMisses:number;fullReads:number;rowsValidat
 const maxEntries=4096;
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const states=new WeakMap<Queryable,{entries:Map<string,string>;metrics:Metrics}>();
+// Only the disposable HTTP benchmark calls this scope. It is not an env,
+// HTTP or product switch: the comparison executes full proof validation on
+// the same pool, with fresh metadata and identical viewer authorization.
+const benchmarkFullRead=new AsyncLocalStorage<Queryable>();
+export function withFullLeagueEvidenceBenchmark<T>(db:Queryable,work:()=>T):T{
+  return benchmarkFullRead.run(db,work);
+}
 
 function state(db:Queryable){
   let s=states.get(db);
@@ -57,6 +65,15 @@ export async function readRevisionVerifiedLeagueBoard(
   digest:Digest,allowInactive:boolean,max:number,
 ):Promise<Row[]>{
   const s=state(db);
+  if(benchmarkFullRead.getStore()===db){
+    const complete=(await db.query(sql.full,params)).rows;
+    s.metrics.fullReads++;
+    const rows=populated(complete,max);
+    for(const row of rows){key(row,allowInactive);validateLeagueEvidence(row,digest,allowInactive);}
+    s.metrics.rowsValidated+=rows.length;
+    // Deliberately neither read nor populate cache entries in the control.
+    return complete;
+  }
   const header=(await db.query(sql.header,params)).rows;
   const headerRows=populated(header,max);
   const keys=headerRows.map(row=>key(row,allowInactive));

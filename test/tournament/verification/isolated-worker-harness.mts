@@ -20,7 +20,11 @@ async function main(){
   assert.ok(['127.0.0.1','localhost'].includes(url.hostname));
   assert.match(url.pathname,/^\/pzd_celestial_http_[0-9a-f]{32}$/);
   assert.ok(!['staging','production'].includes(process.env.PZD_RUNTIME_PROFILE??''));
+  const rawExpected=process.env.PZD_ASYNC_TEST_EXPECTED_ARRIVALS;
+  const expected=rawExpected?Number(rawExpected):null;
+  if(expected!==null)assert.ok(Number.isSafeInteger(expected)&&expected>0&&expected<=100);
   const pool=new pg.Pool({connectionString:raw,max:2,connectionTimeoutMillis:3000,
+    ...(expected===null?{}:{application_name:'pzd79-paced-verification-test'}),
     statement_timeout:60000,lock_timeout:10000});
   try{
     const database=await pool.query('SELECT current_database() AS name, current_setting(\'server_version_num\')::int AS version');
@@ -55,13 +59,13 @@ async function main(){
     });
     const cpu=process.cpuUsage(),started=performance.now();
     const port=createCommittedWorkerPortCandidate(pool,publisher,(event,_cpuMs,elapsedMs)=>{
-      if(event==='job_finished'){jobs++;maxJobMs=Math.max(maxJobMs,elapsedMs);}
+      if(event==='job_finished'){jobs++;maxJobMs=Math.max(maxJobMs,elapsedMs);if(jobs===expected)stop.abort();}
       else{errors++;stop.abort();}
     });
     await runVerificationWorker({
       ...port,claim:async()=>{
         const lease=await port.claim();
-        if(!lease)stop.abort();
+        if(!lease&&expected===null)stop.abort();
         return lease;
       },
       verifyAndFinalize:async lease=>{
@@ -97,6 +101,7 @@ async function main(){
       cpuMs:(usage.user+usage.system)/1000,elapsedMs:performance.now()-started,maxJobMs,first25:summarize(first25),last25:summarize(last25)}));
     assert.equal(errors,0);
     assert.equal(jobs,proofs);
+    if(expected!==null)assert.equal(jobs,expected);
   }finally{await pool.end();}
 }
 main().catch(error=>{
