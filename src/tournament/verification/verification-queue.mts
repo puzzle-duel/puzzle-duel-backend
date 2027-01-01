@@ -116,7 +116,8 @@ export async function markVerificationPublished(
   }
   const result = await tx.query(
     `UPDATE public.tournament_verification_job SET state='published',
-      certificate_key_id=$5,finished_at=clock_timestamp(),lease_id=NULL,lease_until=NULL
+      certificate_key_id=$5,badge_projection_pending=TRUE,
+      finished_at=clock_timestamp(),lease_id=NULL,lease_until=NULL
       WHERE ${OWNED_LEASE}`, [...leaseParams(lease),certificateKeyId],
   );
   if (result.rowCount !== 1) throw new Error('VERIFICATION_LEASE_LOST');

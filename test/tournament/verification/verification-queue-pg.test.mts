@@ -65,7 +65,7 @@ test('PZD-79 durable queue: concurrent claim, replay identity, retry fencing and
       await tx.query('COMMIT');
       assert.equal(await claimVerification(pool),null);
       assert.equal((await pool.query('SELECT * FROM public.test_award')).rowCount,1);
-      assert.equal((await pool.query('SELECT state FROM public.tournament_verification_job')).rows[0]?.state,'published');
+      assert.deepEqual((await pool.query('SELECT state,badge_projection_pending FROM public.tournament_verification_job')).rows[0],{state:'published',badge_projection_pending:true});
       await tx.query('BEGIN');
       assert.equal(await enqueueVerification(tx,identity),'existing');
       await tx.query('COMMIT');

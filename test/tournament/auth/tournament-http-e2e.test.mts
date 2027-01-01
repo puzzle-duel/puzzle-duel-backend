@@ -10,7 +10,7 @@ import { generateKeyPairSync, sign, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { ControllableClock, SystemUtcClock } from '../../../src/tournament/ingress/clock.mts';
 import { PostgresAdmissionJournal } from '../../../src/tournament/ingress/postgres-journal.mts';
-import { PostgresSeriesFenceStore } from '../../../src/tournament/ingress/series-fence.mts';
+import { PostgresSeriesFenceStore, lockWeeklySettlement, lockSeriesForTransaction } from '../../../src/tournament/ingress/series-fence.mts';
 import { PinnedRs256JwtVerifier } from '../../../src/tournament/auth/pinned-jwt-verifier.mts';
 import { PostgresVerifiedIdentitySessionStore } from '../../../src/tournament/auth/postgres-verified-sessions.mts';
 import { PostgresSeriesWriterStore } from '../../../src/tournament/auth/series-writer-binding.mts';
@@ -39,6 +39,9 @@ import { F2CRankingService, formatUtcDate } from '../../../src/tournament/result
 import { utcWeekMondayMs } from '../../../src/tournament/claims/hard-cutoff.mts';
 import { loadPersonalRecordsSnapshot } from '../../../src/tournament/results/player-personal-records.mts';
 import { F2BPublicationService } from '../../../src/tournament/results/f2b-publication.mts';
+import { enqueueCommittedVerificationCandidate } from '../../../src/tournament/verification/committed-evidence.mts';
+import { claimVerification } from '../../../src/tournament/verification/verification-queue.mts';
+import { createCommittedWorkerPortCandidate } from '../../../src/tournament/verification/committed-worker-candidate.mts';
 import { assertEvidenceQueryParityCandidate, explainVerifiedEvidenceCandidate, issuePrototypeCertificate, verifyPrototypeCertificate, verifyPrototypeCertificates, verifiedEvidenceDigests, persistVerifiedCertificateCandidate, readVerifiedCertificateBatchCandidate, persistRotatedCertificateCandidate, readRotatedCertificateBatchCandidate } from '../../../src/tournament/results/verified-evidence-certificate.mts';
 import { CertificateKeyPolicy, type CertificateKeyConfig } from '../../../src/tournament/results/certificate-key-policy.mts';
 import { backfillCertificateBatchCandidate, auditCertificateCoverageCandidate } from '../../../src/tournament/results/certificate-backfill-candidate.mts';
@@ -398,17 +401,19 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       assert.equal(rank.rows[0]!.playerId,session.playerId);assert.equal(rank.rows[0]!.score,results.all);
     }finally{await env.close();}
   });
-  for (const scenario of ['historical','concurrent','forced'] as const) it(scenario==='forced'
+  for (const scenario of ['historical','concurrent','forced','deferred'] as const) it(scenario==='deferred'
+    ? 'PZD-79 Celestial: committed H1 stays pending, deferred replay and certificate publish atomically'
+    : scenario==='forced'
     ? 'PZD-66 Celestial: forced RR conflict and post-commit response loss recover the exact H1 command'
     : scenario==='concurrent'
       ? 'PZD-66 Celestial: overlapping H1 finalizations and same-command retry preserve exactly-once publication'
       : 'Celestial: two authenticated players complete all six shared boards and publish equal replay-verified scores', async () => {
-    const concurrentFinalization=scenario!=='historical';
+    const concurrentFinalization=scenario==='concurrent'||scenario==='forced';
     const env = await boot(true);
     const previousProgressionFlag=process.env.PZD_PLAYER_PROGRESSION_ENABLED;
     const atomicRotation=[{id:'cert-v1',state:'active',secretHex:'11'.repeat(32)}] as const;
     try {
-      if(scenario==='forced'){
+      if(scenario==='forced'||scenario==='deferred'){
         const rotationIdentity=await env.pool.query<{name:string}>('SELECT current_database() AS name');
         assert.match(rotationIdentity.rows[0]!.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
         await env.pool.query(readFileSync(join(__dirname,'../../../migrations/stage_f2/proposals/0017_rotatable_evidence_certificate.sql'),'utf8'));
@@ -418,7 +423,9 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         const identity=await env.pool.query<{name:string}>('SELECT current_database() AS name');
         const name=identity.rows[0]?.name;
         assert.ok(name && /^pzd_celestial_http_[0-9a-f]{32}$/.test(name));
-        for(const file of ['0011_player_badge_awards.sql','0014_player_progression.sql']){
+        for(const file of (scenario==='deferred'
+          ? ['0010_player_personal_best.sql','0011_player_badge_awards.sql','0014_player_progression.sql','0018_adaptive_league_engine.sql']
+          : ['0011_player_badge_awards.sql','0014_player_progression.sql'])){
           const original=readFileSync(join(__dirname,'../../../migrations/staging',file),'utf8');
           const guard="current_database() <> 'pzd_staging'";
           assert.equal(original.split(guard).length,2);
@@ -434,6 +441,9 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         `);
         assert.equal(ready.rows[0]?.ready,true);
         process.env.PZD_PLAYER_PROGRESSION_ENABLED='true';
+        if(scenario==='deferred') {
+          await env.pool.query(readFileSync(join(__dirname,'../../../migrations/stage_f2/proposals/pzd79_async_verification_queue.sql'),'utf8'));
+        }
       }
       async function open(sub: string) {
         const authorization = env.bearer(sub);
@@ -545,7 +555,109 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             move:{offerIndex:move.offerIndex,tap:[move.tap.row,move.tap.column],
               expectedBoardRevision:view.boardRevision,writerGeneration:view.writerGeneration}}));
           let receipts: WireMove[];
-          if (ordinal===6 && best.state.board.status==='ended' && concurrentFinalization) {
+          if (ordinal===6 && best.state.board.status==='ended' && scenario==='deferred') {
+            // Test-only narrow bridge: H1 is still server-adjudicated, but no
+            // publication/replay is performed on its HTTP request.
+            env.uow.setSixGamePublisher(null);
+            receipts=await Promise.all(players.map((p,i)=>command(p,bodies[i])));
+            for(const profile of env.profiles.filter(p=>p.kind==='command').slice(-2)){
+              assert.equal(profile.stages.publication,undefined);
+              assert.equal(profile.stages.publication_proof,undefined);
+            }
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,0);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_progression_award')).rows[0].n,0);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_personal_best')).rows[0].n,0);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM league_score_projection_outbox')).rows[0].n,0);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_badge_award')).rows[0].n,0);
+            for(const [i,player] of players.entries()){
+              const tx=await env.pool.connect();
+              try {
+                await tx.query('BEGIN');
+                await lockWeeklySettlement(tx);
+                await lockSeriesForTransaction(tx,player.seriesId);
+                const row=await tx.query('SELECT admission_id FROM command_admission_journal WHERE series_key=$1 AND player_id=$2 AND idempotency_key=$3 AND outcome=$4',
+                  [player.seriesId,player.playerId,bodies[i]!.idempotencyKey,'applied']);
+                assert.equal(row.rowCount,1);
+                // Explicit fixture seam. Wiring enqueue into H1 UoW before
+                // commit remains a subsequent integration/release gate.
+                assert.equal(await enqueueCommittedVerificationCandidate(tx,player.seriesId,row.rows[0].admission_id),'inserted');
+                assert.equal(await enqueueCommittedVerificationCandidate(tx,player.seriesId,row.rows[0].admission_id),'existing');
+                await tx.query('COMMIT');
+              } finally {try{await tx.query('ROLLBACK');}finally{tx.release();}}
+            }
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM tournament_verification_job WHERE state='pending'")).rows[0].n,2);
+            const key='test-only-celestial-http-publication-key';
+            const workerPublisher=new F2BPublicationService(env.pool,{
+              provenanceKey:key,manifests:buildManifest(),enableUtcDailyManifests:true,
+              testOnlyAtomicCertificateCandidate:true,testOnlyRotation:atomicRotation,
+            });
+            const lease=await claimVerification(env.pool);
+            assert.ok(lease);
+            // A change to any sealed input must prevent using a stale proof.
+            await env.pool.query('UPDATE series_fence_state SET score=score+1 WHERE series_key=$1',[lease.seriesId]);
+            try {
+              await assert.rejects(workerPublisher.verifyAndPublishCommittedCandidate(lease),/VERIFICATION_EVIDENCE_CHANGED/);
+              assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,0);
+            } finally {
+              await env.pool.query('UPDATE series_fence_state SET score=score-1 WHERE series_key=$1',[lease.seriesId]);
+            }
+            // Publication transaction fault: no certificate/XP intent/league
+            // intent or record may escape the rollback. Reusing the still-live
+            // lease here is a deliberate fault test, not the normal worker loop.
+            const rollbackPublisher=new F2BPublicationService(env.pool,{
+              provenanceKey:key,manifests:buildManifest(),enableUtcDailyManifests:true,
+              testOnlyAtomicCertificateCandidate:true,testOnlyRotation:atomicRotation,
+              hooks:{inject:point=>{if(point==='before_commit')throw new Error('deferred commit fault');}},
+            });
+            await assert.rejects(rollbackPublisher.verifyAndPublishCommittedCandidate(lease),/deferred commit fault/);
+            const empty=await env.pool.query(`
+              SELECT (SELECT count(*)::int FROM tournament_daily_series_completion) AS publications,
+                (SELECT count(*)::int FROM tournament_rotatable_evidence_certificate) AS certificates,
+                (SELECT count(*)::int FROM player_progression_live_recovery) AS xp_intents,
+                (SELECT count(*)::int FROM league_score_projection_outbox) AS league_intents,
+                (SELECT count(*)::int FROM player_personal_best) AS records`);
+            assert.deepEqual(empty.rows[0],{publications:0,certificates:0,xp_intents:0,league_intents:0,records:0});
+            const perf=createRequestPerformance();
+            await withRequestPerformance(perf,()=>workerPublisher.verifyAndPublishCommittedCandidate(lease));
+            assert.equal(finishRequestPerformance(perf).publication_proof?.count,1);
+            await assert.rejects(workerPublisher.verifyAndPublishCommittedCandidate(lease),/VERIFICATION_LEASE_LOST/);
+            const worker=createCommittedWorkerPortCandidate(env.pool,workerPublisher,()=>undefined);
+            const next=await worker.claim();
+            assert.ok(next);
+            const nextPerf=createRequestPerformance();
+            await withRequestPerformance(nextPerf,()=>worker.verifyAndFinalize(next));
+            assert.equal(finishRequestPerformance(nextPerf).publication_proof?.count,1);
+            assert.equal(await claimVerification(env.pool),null);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM tournament_verification_job WHERE state='published' AND badge_projection_pending")).rows[0].n,2);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_progression_award')).rows[0].n,0);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM player_progression_live_recovery')).rows[0].n,2);
+            assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM league_score_projection_outbox')).rows[0].n,2);
+            assert.equal((await env.pool.query("SELECT count(*)::int AS n FROM player_personal_best WHERE source='tournament'")).rows[0].n,6);
+            // Existing recovery is still strict-replay based; future certificate
+            // authority wiring is deliberately NOT claimed by this fixture.
+            const recoveryEnv={PZD_PLAYER_PROGRESSION_ENABLED:'true'};
+            const options={env:recoveryEnv,provenanceKey:key,nowMs:Date.now()+1000};
+            await Promise.all([runOfficialSeriesLiveRecoveryBatch(env.pool,options),runOfficialSeriesLiveRecoveryBatch(env.pool,options)]);
+            for(const player of players){
+              const receipt=await progressionAwardWireForOfficialSeries(env.pool,player.playerId,player.seriesId,recoveryEnv);
+              assert.equal(receipt?.xpDelta,100);
+              assert.equal(receipt?.awardedTotalXP,100);
+              const xp=await env.pool.query('SELECT xp::int,revision::int FROM player_progression WHERE player_id=$1',[player.playerId]);
+              assert.deepEqual(xp.rows,[{xp:100,revision:1}]);
+            }
+            const reader=await env.pool.connect();
+            try{
+              await reader.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+              const verified=await readRotatedCertificateBatchCandidate(reader,players.map(p=>p.seriesId),new CertificateKeyPolicy(atomicRotation,key),atomicRotation[0].id);
+              assert.equal(verified.length,2);
+              assert.ok(verified.every(result=>result.all===scores.reduce((a,b)=>a+b,0)+best!.state.board.score));
+              await reader.query('COMMIT');
+            }finally{try{await reader.query('ROLLBACK');}finally{reader.release();}}
+            // Existing board/result procedures remain authoritative for parity,
+            // and the original H1 receipt is immutable.
+            env.setCandidatePublisher(false);
+            console.log('PZD79_DEFERRED_CANDIDATE '+JSON.stringify({pendingNoRewards:true,staleEvidence:'denied',rollback:'atomic',published:2,certificates:2,xpPerSeries:100,leagueIntents:2,badgeIntents:2}));
+          } else if (ordinal===6 && best.state.board.status==='ended' && concurrentFinalization) {
             env.setCandidatePublisher(true,scenario==='forced'?atomicRotation:undefined);
             const certTable=scenario==='forced'?'tournament_rotatable_evidence_certificate':'tournament_verified_evidence_certificate';
             // Same immutable command is sent twice for player A, while B
@@ -802,6 +914,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
       }
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_daily_series_completion')).rows[0].n,2);
       assert.equal((await env.pool.query('SELECT count(*)::int AS n FROM tournament_celestial_row_plan')).rows[0].n,6);
+      if(scenario==='deferred') return;
       if(concurrentFinalization){
         const reader=await env.pool.connect();
         try{

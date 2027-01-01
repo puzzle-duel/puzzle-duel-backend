@@ -164,3 +164,46 @@ policy. Any change to that claim policy is an explicit separate decision.
 The design intentionally changes the server adjudication timing described in
 ADR-T02 TD-09/10 only after review of client/backend contract and security
 invariants. Existing runtime remains unchanged until the remaining gates pass.
+
+## Increment 2 — deferred committed-evidence bridge (test-only, NOT runtime activation)
+
+A narrow migration step now connects the queue to the actual F2-B canonical
+`loadProof` and existing private certificate issuer. It intentionally assumes
+**all six boards were already server-adjudicated and H1 was durably applied**.
+It is not the final client-first move protocol. The final receipt is not copied
+from an untrusted request: the PG evidence query binds owner, writer, final
+admission, both trusted cutoff timestamps, fence, six bindings/snapshots, ledger,
+journal, immutable manifest and private plans. It hashes the canonical PG18
+representation server-side and returns only the bounded identity.
+No future supply leaks. Lease identity is checked in the read-only replay
+snapshot and again in the final publication transaction after canonical locks.
+Any digest/owner/generation/lease mismatch aborts; no arbitrary score accepted.
+The proof object stays internal to the publisher; no exposed signing API.
+One canonical six-board proof runs outside the weekly/series publication locks;
+the final transaction consumes the private prepared proof without calling
+`loadProof` again. The existing F2-B writer and private rotatable certificate
+issuer are reused; the job, verified rows, claim/fence status, existing personal
+best projection, required XP and league outbox records, and durable
+`badge_projection_pending` intent commit together. Missing XP/league outbox
+is an operational failure rather than silent reward loss. The worker adapter
+calls this gated method using the queue, not an arbitrary client result.
+
+A new isolated PostgreSQL 18 HTTP scenario explicitly disables the publisher
+only for the final H1 in a test fixture, asserts the HTTP action has no
+publication proof and creates no confirmed result or rewards, enqueues from the
+committed receipt under canonical locks, tests changed evidence and commit
+rollback, checks exactly one proof on successful worker calls, certificate
+read authorization and existing XP recovery (100 XP exactly once), record
+projection/league intent and badge recovery marker. It does not prove atomic
+H1 enqueue in the live UoW: fixture enqueue is a separate transaction.
+The normal production/staging HTTP handler is untouched. The badge marker does
+not yet have a drain adapter. Existing XP, league, GET /results, weekly settlement
+authorization still use their strict existing replay paths; they must be moved
+to validated certificate reads, with historical coverage and repair, before
+claiming one end-to-end replay or activating the worker. The exact digest
+currently scans and hashes referenced evidence; PostgreSQL CPU and lock duration
+must be measured under scale, including this cost, not assumed free. The worker
+uses the existing canonical RR/row-lock pattern: real PG concurrent mutations,
+settlement barriers and failure recovery must pass before runtime activation.
+No migration apply, role provisioning, runtime claim transition, hard CPU quota,
+client package or deployment is part of this increment.
