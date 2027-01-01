@@ -539,6 +539,24 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
         process.env.PZD_PLAYER_PROGRESSION_ENABLED='true';
         if(scenario==='deferred') {
           await env.pool.query(readFileSync(join(__dirname,'../../../migrations/stage_f2/proposals/pzd79_async_verification_queue.sql'),'utf8'));
+          // Test-only role/DB substitution in this exact UUID-named disposable
+          // PG18 database. The separate role PG test runs the full owner/role
+          // guard too; benchmark must exercise actual 0026 indexed paths.
+          const identity=await env.pool.query<{name:string;role:string;version:number}>(`SELECT current_database() AS name,
+              current_user AS role,current_setting('server_version_num')::int AS version`);
+          const owner=identity.rows[0]!;
+          assert.equal(owner.name,name);assert.match(owner.name,/^pzd_celestial_http_[0-9a-f]{32}$/);
+          assert.match(owner.role,/^[a-z][a-z0-9_]{0,62}$/);
+          assert.ok(owner.version>=180000&&owner.version<190000);
+          const isolatedHotPath=(suffix:string)=>{
+            const original=readFileSync(join(__dirname,'../../../migrations/staging/0026_league_indexed_hot_path'+suffix),'utf8');
+            assert.ok(original.includes("current_database() <> 'pzd_staging'"));
+            return original.replaceAll("current_database() <> 'pzd_staging'",`current_database() <> '${owner.name}'`)
+              .replaceAll('pzd_migration_owner',owner.role);
+          };
+          await env.pool.query(isolatedHotPath('.sql'));
+          const indexedCheck=await env.pool.query(isolatedHotPath('.verify.sql'));
+          assert.ok(Array.isArray(indexedCheck)&&indexedCheck.some(result=>result.rows[0]?.['?column?']==='PASS'));
         }
       }
       async function open(sub: string) {
@@ -887,7 +905,29 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             await bootstrapInitialLeagueSeason(env.pool,{weekStart,nowMs:Date.now()});
             const leaguePerf=createRequestPerformance();
             await withRequestPerformance(leaguePerf,async()=>{
-              assert.equal(await drainLeagueProjectionOutbox(env.pool,25,key,certificateAuthority),2);
+              // The immutable 0026 membership/seat/projection path can write
+              // unrelated players concurrently while FINAL remains fenced.
+              const shared=await env.pool.connect();
+              let inFlight:Promise<unknown>|undefined;
+              let timeout:ReturnType<typeof setTimeout>|undefined;
+              try{
+                await shared.query('BEGIN');
+                await shared.query('SELECT 1 FROM league_season WHERE week_start=$1::date FOR SHARE',[weekStart]);
+                const writes=Promise.all([
+                  writeVerifiedLeagueProjection(env.pool,players[0]!.seriesId,key,certificateAuthority),
+                  writeVerifiedLeagueProjection(env.pool,players[1]!.seriesId,key,certificateAuthority),
+                  writeVerifiedLeagueProjection(env.pool,players[0]!.seriesId,key,certificateAuthority),
+                ]);
+                inFlight=writes;
+                const outcomes=await Promise.race([writes,new Promise<never>((_,reject)=>{
+                  timeout=setTimeout(()=>reject(new Error('LEAGUE_SHARED_SEASON_LOCK_REGRESSION')),15000);
+                })]);
+                assert.deepEqual(outcomes.sort(),['duplicate','written','written']);
+              }finally{
+                if(timeout)clearTimeout(timeout);
+                await shared.query('ROLLBACK').catch(()=>undefined);shared.release();
+                await inFlight?.catch(()=>undefined);
+              }
               assert.equal(await drainLeagueProjectionOutbox(env.pool,25,key,certificateAuthority),0);
               assert.equal(await weekLeagueProjectionComplete(env.pool,weekStart,key,certificateAuthority),true);
               const summaryBefore=await env.pool.query(
@@ -1353,6 +1393,14 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
             };
             // Verify each real competition group using its own authorized
             // viewer; verify inclusion/exclusion at the Summit boundary.
+            const indexedIntegrity=await env.pool.query(`SELECT
+              NOT EXISTS(SELECT 1 FROM league_group_seat s WHERE s.seats_used<>
+                (SELECT count(*) FROM league_player_membership m WHERE (m.season_id,m.group_id)=(s.season_id,s.group_id)))
+              AND NOT EXISTS(SELECT 1 FROM league_weekly_score_projection w JOIN league_player_membership m USING(season_id,player_id)
+                WHERE w.tier_index<>m.tier_index OR w.group_id<>m.group_id)
+              AND to_regclass('public.league_weekly_tier_score_idx') IS NOT NULL
+              AND to_regclass('public.league_open_seat_idx') IS NOT NULL AS ready`);
+            assert.equal(indexedIntegrity.rows[0]?.ready,true);
             for(const group of groups.values()){
               await leagueLoadPacer.beforeRequest(group[0]!.player_id);
               await fetchBoard('standings',getFresh(group[0]!.player_id));
@@ -1407,7 +1455,7 @@ describe('PZD-40 authenticated tournament HTTP E2E (candidate OpenAPI)', () => {
               const pgCpuAfterRead=await pgContainerCpuUsec();
               const latency=latencySummary(latencySamples);
               assert.equal(latency.n,requests);
-              console.log('PZD79_ASYNC_LOAD '+JSON.stringify({players:target,board,eligiblePlayers:eligible.length,groups:groups.size,
+              console.log('PZD79_ASYNC_LOAD '+JSON.stringify({players:target,board,leagueIndexedMigrationVerified:true,eligiblePlayers:eligible.length,groups:groups.size,
                 summitRows:top20.length,jobs:metrics.jobs,proofs:metrics.proofs,workerQuotaCores:metrics.quotaCores,workerCpuMs:metrics.cpuMs,workerElapsedMs:metrics.elapsedMs,
                 workerFirst25:metrics.first25,workerLast25:metrics.last25,
                 pgSamples:{before:pgBefore,afterIngress:pgAfterIngress,afterWorker:pgAfterWorker,beforeRead:pgBeforeRead,afterRead:await pgLoadSample(env.pool)},

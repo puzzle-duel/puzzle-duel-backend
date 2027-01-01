@@ -4,6 +4,12 @@ import type pg from 'pg';
 import { assertStagingVerificationProfile } from './staging-verification-config.mts';
 
 const capability = Symbol('pzd79-staging-verification-api');
+// Only actual guarded startup may pin capabilities for its exact pool.
+// Other pools (legacy test harnesses, different runtime) inspect schema.
+const indexedLeaguePools=new WeakSet<pg.Pool>();
+export function hasVerifiedLeagueHotPath(pool:unknown):boolean {
+  return typeof pool==='object'&&pool!==null&&indexedLeaguePools.has(pool as pg.Pool);
+}
 
 export class StagingVerificationApiAuthority {
   readonly #pool: pg.Pool;
@@ -38,6 +44,18 @@ export class StagingVerificationApiAuthority {
         AND NOT has_any_column_privilege(current_user,'public.tournament_verification_job','UPDATE')
         AND NOT has_table_privilege(current_user,'public.tournament_verification_job','DELETE,TRUNCATE')
         AND has_table_privilege(current_user,'public.tournament_rotatable_evidence_certificate','SELECT')
+        AND to_regclass('public.league_weekly_tier_score_idx') IS NOT NULL
+        AND to_regclass('public.league_open_seat_idx') IS NOT NULL
+        AND (SELECT count(*) FROM pg_index WHERE indisvalid AND indisready AND indexrelid IN
+          (to_regclass('public.league_weekly_tier_score_idx'),to_regclass('public.league_open_seat_idx')))=2
+        AND (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgenabled IN('O','A')
+          AND tgname IN('trg_pzd_league_group_seat','trg_pzd_league_member_seat',
+            'trg_pzd_league_group_immutable','trg_pzd_league_member_immutable','trg_pzd_league_weekly_tier'))=5
+        AND to_regclass('public.league_tier_group_cursor') IS NOT NULL
+        AND has_table_privilege(current_user,'public.league_group_seat','SELECT')
+        AND has_table_privilege(current_user,'public.league_tier_group_cursor','SELECT')
+        AND NOT has_any_column_privilege(current_user,'public.league_group_seat','UPDATE,INSERT')
+        AND NOT has_any_column_privilege(current_user,'public.league_tier_group_cursor','UPDATE,INSERT')
         AS ready
     `);
     if (result.rows[0]?.ready !== true) throw new Error('VERIFICATION_API_SCHEMA_OR_ROLE_NOT_READY');
@@ -50,6 +68,7 @@ export class StagingVerificationApiAuthority {
       WHERE verification_protocol <> 'deferred_v1' LIMIT 1
     `);
     if (incompatible.rows.length !== 0) throw new Error('VERIFICATION_CLEAN_STAGING_REQUIRED');
+    indexedLeaguePools.add(pool);
     return new StagingVerificationApiAuthority(capability, pool);
   }
 

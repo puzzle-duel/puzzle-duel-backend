@@ -5,3 +5,4 @@
 0023_tournament_verification_worker_grants
 0024_tournament_verification_protocol
 0025_wombo_durable_verification
+0026_league_indexed_hot_path
